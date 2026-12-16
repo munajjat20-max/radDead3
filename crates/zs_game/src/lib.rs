@@ -1,0 +1,245 @@
+//! RadDead test room.
+//!
+//! This is the library, so Android can load it as `libzs_game.so`; the desktop
+//! program in `main.rs` just calls [`main`].
+//!
+//! A grey room for tuning first-person movement and zombie senses before any
+//! real map exists. All rules live in `zs_core`; this crate only reads input,
+//! runs the core every frame and draws the result.
+
+mod audio;
+mod blood;
+mod bodycam_film;
+mod bullets;
+mod credits;
+mod daynight;
+mod dev;
+mod extra_sounds;
+mod flashlight;
+mod heart_monitor;
+mod house;
+mod hud;
+mod left_eye_squint;
+mod menu;
+mod mobile;
+mod music;
+mod player;
+mod player_health;
+mod settings;
+mod shared;
+mod shot_alert;
+mod shots;
+mod ambience;
+mod map;
+mod map_visuals;
+mod nav_stream;
+mod terrain;
+mod throwables;
+mod touch;
+mod weapons;
+mod weather;
+mod fx;
+mod props;
+mod world;
+mod zombies;
+
+use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
+use bevy::prelude::*;
+use zs_core::{Arena, CrowdConfig, NavGrid, ZombieConfig};
+
+use shared::{
+    ArenaRes, CrowdConfigRes, GunSound, JointShaping, MoveConfigRes, NavRes, NoiseBus, SightRay,
+    SurfaceShot, SwayConfigRes, ZombieConfigRes, ZombieShot,
+};
+
+/// Side length of one navigation cell in metres.
+const NAV_CELL_SIZE: f32 = 0.5;
+/// How far route cells stay from walls, in metres. A little more than a zombie's radius.
+const NAV_CLEARANCE: f32 = 0.45;
+
+/// Zombies move at the pace of the walk clip, so their feet stay on the ground:
+/// roaming plays it at 0.125 times, investigating at 0.175 (half the old pace), chasing at 0.6.
+fn zombie_config() -> ZombieConfigRes {
+    ZombieConfigRes(ZombieConfig {
+        walk_speed: 0.175 * zombies::CLIP_GROUND_SPEED,
+        roam_speed: 0.125 * zombies::CLIP_GROUND_SPEED,
+        chase_speed: 0.6 * zombies::CLIP_GROUND_SPEED,
+        ..ZombieConfig::default()
+    })
+}
+
+/// A hit has to give the other zombie almost a metre per second to knock it down: a sprinter or
+/// a brute does, an ordinary zombie bumping into another does not.
+fn crowd_config() -> CrowdConfigRes {
+    CrowdConfigRes(CrowdConfig {
+        knock_speed: 0.95,
+        ..CrowdConfig::default()
+    })
+}
+
+/// Starts the game. On Android the `bevy_main` attribute makes this the app's entry point.
+#[bevy_main]
+pub fn main() {
+    // map: RADDEAD_MAP puts the whole island under the player instead of the test room.
+    let (arena, nav, interiors) = if map::is_on() {
+        let arena = map::island();
+        let nav = map::nav(&arena, map::start(&arena), NAV_CELL_SIZE, NAV_CLEARANCE);
+        (arena, nav, map::interiors())
+    } else {
+        let arena = house::arena_with_house();
+        let nav = NavGrid::build(&arena, NAV_CELL_SIZE, NAV_CLEARANCE);
+        (arena, nav, house::interiors())
+    };
+
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            title: "RadDead test room".into(),
+            ..default()
+        }),
+        ..default()
+    }))
+    .insert_resource(ClearColor(Color::srgb(0.03, 0.035, 0.04)))
+    .insert_resource(ArenaRes(arena))
+    .insert_resource(interiors)
+    .insert_resource(NavRes(nav))
+    .init_resource::<MoveConfigRes>()
+    .init_resource::<player::StanceEyes>()
+    .insert_resource(zombie_config())
+    .insert_resource(crowd_config())
+    .init_resource::<JointShaping>()
+    .init_resource::<NoiseBus>()
+    .init_resource::<zombies::CapsRes>()
+    .init_resource::<throwables::Holding>()
+    .init_resource::<throwables::LureBus>()
+    .add_event::<GunSound>()
+    .add_event::<ZombieShot>()
+    .add_event::<SurfaceShot>()
+    .init_resource::<SwayConfigRes>()
+    .init_resource::<settings::Settings>()
+    .init_resource::<credits::CreditsPage>()
+    .insert_resource(settings::Screen::MainMenu)
+    .insert_resource(settings::SettingsFrom(settings::Screen::MainMenu))
+    .init_resource::<SightRay>()
+    .add_plugins(left_eye_squint::LeftEyeSquintPlugin)
+    .add_plugins(heart_monitor::HeartMonitorPlugin)
+    .add_plugins(player_health::PlayerHealthPlugin)
+    .add_plugins(shot_alert::ShotAlertPlugin)
+    .add_plugins(blood::BloodPlugin)
+    .add_plugins(bodycam_film::BodycamFilmPlugin)
+    .add_plugins(flashlight::FlashlightPlugin)
+    .add_plugins(house::HousePlugin)
+    .add_plugins(daynight::DayNightPlugin)
+    .add_plugins(weather::WeatherPlugin)
+    .add_plugins(fx::FxPlugin)
+    .add_plugins(ambience::AmbiencePlugin)
+    .add_plugins(nav_stream::NavStreamPlugin)
+    .add_plugins(map_visuals::MapVisualsPlugin)
+    .add_plugins(touch::TouchPlugin)
+    .add_plugins(menu::MenuPlugin)
+    .add_plugins(music::MusicPlugin)
+    .add_plugins(dev::DevPlugin)
+    .add_plugins(mobile::MobileQualityPlugin)
+    .add_plugins(terrain::TerrainPlugin)
+    .add_plugins(FrameTimeDiagnosticsPlugin::default())
+    .add_plugins(shots::ShotsPlugin)
+    .add_systems(
+        Startup,
+        (
+            world::setup_world,
+            (
+                player::spawn_player,
+                weapons::spawn_weapons,
+                weapons::spawn_scope,
+                bullets::spawn_muzzle_flash,
+            )
+                .chain(),
+            zombies::spawn_zombies,
+            audio::load_sfx,
+            audio::start_ambience,
+            extra_sounds::load_extra_sounds,
+            props::load_throwables,
+            hud::spawn_hud,
+        ),
+    )
+    // One chain: the player moves and makes noise, then zombies react to it
+    // in the same frame, then colours and text show the result.
+    .add_systems(
+        Update,
+        (
+            (player::bind_soldier, weapons::seat_guns_in_hand).chain(),
+            player::cursor_grab,
+            // The dead cannot move or shoot.
+            player::drive_player.run_if(player_health::alive),
+            weapons::drive_weapons.run_if(player_health::alive),
+            weapons::update_gun_visibility,
+            weapons::update_scope,
+            weapons::update_sight_ray,
+            bullets::fire_bullets,
+            bullets::move_bullets,
+            bullets::animate_muzzle_flash,
+            (
+                throwables::hold_and_throw.run_if(player_health::alive),
+                throwables::advance_throw.run_if(player_health::alive),
+                throwables::fly_thrown,
+                throwables::clear_resting,
+                throwables::lure_zombies,
+            )
+                .chain(),
+            // The hands' goals, then the soldier posed onto them (the gun hangs from the right
+            // hand), then the magazine that the left hand carries.
+            (
+                player::animate_hands,
+                throwables::pose_hands,
+                player::pose_soldier,
+                weapons::update_magazines,
+                weapons::drop_magazines,
+            )
+                .chain(),
+            throwables::show_landing,
+            (
+                zombies::disable_zombie_culling,
+                zombies::think_zombies,
+                zombies::clean_corpses,
+                zombies::remove_far_zombies,
+                zombies::refill_zombies,
+                zombies::crowd_zombies,
+                zombies::knock_over_on_key,
+                zombies::toggle_joint_shaping,
+                zombies::place_zombies,
+                zombies::attach_animation,
+                zombies::drive_animation,
+                zombies::drive_berserker,
+                zombies::update_attack_blend,
+                zombies::update_motion,
+                zombies::drive_ragdoll,
+                zombies::pose_zombies,
+                zombies::tint_zombies,
+                zombies::update_zombie_colors,
+            )
+                .chain(),
+            (
+                audio::add_listener,
+                audio::give_voices,
+                audio::play_gun_sounds,
+                audio::fade_ambience,
+                audio::play_zombie_voices,
+                audio::play_hit_sounds,
+                extra_sounds::zombie_footsteps,
+            )
+                .chain(),
+        )
+            .chain()
+            // A menu stops the whole game.
+            .run_if(settings::playing),
+    )
+    .add_systems(
+        Update,
+        (
+            hud::update_hud.run_if(settings::developer),
+            hud::update_rec_stamp,
+        ),
+    );
+    zombies::add_joint_shaping(&mut app);
+    app.run();
+}

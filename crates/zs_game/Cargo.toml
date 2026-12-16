@@ -1,0 +1,23 @@
+[package]
+name = "zs_game"
+description = "RadDead Bevy shell: window, input and drawing. All game rules live in zs_core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# The game is a library so Android can load it as `libzs_game.so`; `src/main.rs` is the desktop wrapper.
+[lib]
+name = "zs_game"
+crate-type = ["lib", "cdylib"]
+
+[[bin]]
+name = "zs_game"
+path = "src/main.rs"
+
+[dependencies]
+zs_core = { path = "../zs_core" }
+bevy.workspace = true
+
+[lints]
+workspace = true

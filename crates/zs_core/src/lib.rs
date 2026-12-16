@@ -1,0 +1,76 @@
+//! Pure game logic for RadDead.
+//!
+//! Everything here is plain Rust with no engine dependency, so it can be
+//! tested on any machine without a window or a GPU. The Bevy crate `zs_game`
+//! is a thin shell that feeds input in and draws what comes out.
+//!
+//! The ground plane uses [`Vec2`] where `x` is world x and `y` is world z.
+//! Yaw 0 faces world north (`-z`) and a positive yaw turns left.
+
+#![forbid(unsafe_code)]
+
+pub mod aim;
+pub mod arena;
+pub mod attack;
+pub mod bodycam;
+pub mod crowd;
+pub mod fp_rig;
+pub mod health;
+pub mod hit;
+pub mod ik;
+pub mod math;
+pub mod math3;
+pub mod motion;
+pub mod movement;
+pub mod nav;
+pub mod perception;
+pub mod pick;
+pub mod population;
+pub mod ragdoll;
+pub mod reload;
+pub mod rng;
+pub mod skeleton;
+pub mod soldier_data;
+pub mod solid;
+pub mod sway;
+pub mod throwable;
+pub mod touch;
+pub mod variation;
+pub mod viewmodel;
+pub mod walk;
+mod walk_table;
+pub mod water;
+pub mod weapon;
+pub mod weapon_hold;
+pub mod weather;
+pub mod zombie;
+
+pub use aim::Aim;
+pub use arena::{Aabb, Arena, Obstacle};
+pub use bodycam::{Bodycam, BodycamInput, BodycamPose};
+pub use crowd::{Body, CrowdConfig, Knockdown};
+pub use health::PlayerHealth;
+pub use hit::{Hit, HitReport, Reaction, Zone};
+pub use math::Vec2;
+pub use weather::{Front, Weather};
+pub use motion::{Motion, motion_offset, style_of};
+pub use movement::{BobOffset, Gait, HeadBob, MoveConfig, MoveInput, Noise, PlayerBody};
+pub use nav::NavGrid;
+pub use pick::NoRepeat;
+pub use ragdoll::Ragdoll;
+pub use fp_rig::{BodyState, Feet, FootGoal, Grip, HandGoal, RigInput, RigOutput, StanceMix};
+pub use math3::{Pose, Quat, Vec3};
+pub use reload::{ReloadBlend, ReloadMotion, reload_motion, shell_motion};
+pub use rng::Rng;
+pub use skeleton::{BoneId, Joint, JointLimit, Side};
+pub use solid::{Solid, parse_solids};
+pub use sway::{SightInput, SightOutput, Spring, SwayConfig, Viewport, WeaponSway};
+pub use touch::{
+    Button as TouchButton, Frame as TouchFrame, Layout as TouchLayout,
+    SIZE_RANGE as TOUCH_SIZE_RANGE, SLOTS as WEAPON_SLOTS, Touchpad, Tweaks as TouchTweaks,
+};
+pub use variation::{Archetype, Variant};
+pub use viewmodel::{Hand, HandPose, HandSway, SwayInput};
+pub use water::{Breath, WaterConfig, WaterEffect, WaterField, Wetness};
+pub use weapon::{Armory, FireMode, Held, Shot, SprintPose, WeaponClass, WeaponKind, WeaponSpec};
+pub use zombie::{Posture, Stimuli, Zombie, ZombieConfig, ZombieState};

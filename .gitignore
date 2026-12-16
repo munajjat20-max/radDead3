@@ -1,0 +1,15 @@
+/target
+*.pdb
+.idea/
+.vscode/
+__pycache__/
+
+# build output, and the old asset backup that holds licensed packs
+/apk/
+/android/.gradle/
+/android/app/build/
+/android/app/src/main/jniLibs/
+/tools/backup/
+
+# sounds stay local: they may not be shared as loose files (ElevenLabs terms)
+/crates/zs_game/assets/audio/
