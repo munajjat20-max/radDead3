@@ -34,9 +34,9 @@
 
 const MAP_SIDE: f32 = 5000.0;
 const TILE_METRES: f32 = 6.0;
-// Where the patch noise turns to dirt: a quarter of the grass and dirt ground is dirt
-// (measured over the island with tools/grow_island.py's splat map).
-const DIRT_LINE: f32 = 0.648;
+// Where the patch noise turns to dirt: a few stray patches, about 3% of the land; the rest of the
+// brown (towns, fields, quarry, river mud) comes from the splat map, 7% in all (tools/rework_map.py).
+const DIRT_LINE: f32 = 0.765;
 
 // Hash without sin: the sin hash loses precision on phone GPUs at map-sized coordinates and
 // drew the ground patches as blocks.
@@ -107,8 +107,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let wet = smoothstep(0.72, 0.86, vnoise(mp / 38.0 + vec2<f32>(17.0, 3.0)));
     albedo = mix(albedo, albedo * 0.45, wet);
 
-    // Grade: a little desaturated, more contrast.
-    albedo = mix(vec3<f32>(luma(albedo)), albedo, 0.8);
+    // Grade: drained of some colour, more contrast, for the dead island.
+    albedo = mix(vec3<f32>(luma(albedo)), albedo, 0.74);
     albedo = pow(albedo, vec3<f32>(1.12));
 
     pbr_input.material.base_color = vec4<f32>(albedo, 1.0);

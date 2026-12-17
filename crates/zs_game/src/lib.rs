@@ -32,6 +32,7 @@ mod shots;
 mod ambience;
 mod map;
 mod map_visuals;
+mod grass;
 mod nav_stream;
 mod terrain;
 mod throwables;
@@ -129,6 +130,7 @@ pub fn main() {
     .add_plugins(bodycam_film::BodycamFilmPlugin)
     .add_plugins(flashlight::FlashlightPlugin)
     .add_plugins(house::HousePlugin)
+    .add_plugins(grass::GrassPlugin)
     .add_plugins(daynight::DayNightPlugin)
     .add_plugins(weather::WeatherPlugin)
     .add_plugins(fx::FxPlugin)

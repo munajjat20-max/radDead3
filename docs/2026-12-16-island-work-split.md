@@ -9,6 +9,25 @@
 
 Spec: `RadDead_Master_Island_Development_Report_v2_Blender_Assets.docx`. This is a split with order and done-checks, not a step-by-step plan. Each Opus task writes its own detailed plan before code.
 
+> **Taller blocks (O4, first part).** `tools/add_blocks.py` puts 3 and 5 storey blocks on two of every three city apartment plots.
+> Run order: `rework_map.py`, `add_blocks.py`, `add_services.py`, `add_landmarks.py`, `scatter.py`, `make_trees.py`, `forests.py`, `map_windows.py`, `make_grass_mask.py`. No furniture inside them yet, no LOD, not seen on the phone.
+>
+> **Services.** `tools/add_services.py` adds 1 hospital, 3 clinics, 2 police, 1 fire station and 7 fuel stations on road-side plots (13 houses cleared). Empty inside; pumps and signs are plain boxes.
+>
+> **Trees.** `tools/make_trees.py` now has 9 kinds, chosen by height, river and shore. Tree triangles over the whole map went from 0.92M to 1.61M, so check the frame rate on the phone.
+
+> **Added 2026-12-17.** `add_landmarks.py`: container yards, cranes, jetties and boats, quarry plant, lumber yards, outpost, comm tower, 1,400 boulders, 450 logs, 7 ponds, a mountain lake with a stream. New blocks have furniture. `grass.rs` grows tufts 30 m round the player on phone (45 m desktop). `terrain.rs` now draws the water surface at sea level.
+>
+> **For polishing.** All new models are plain boxes and low-poly shapes built in `add_blocks.py`, `add_services.py`, `add_landmarks.py` and `make_trees.py`; change the shape there and rerun the chain from `rework_map.py`. Kit nodes: `Svc_*`, `Lm_*`, `Block*`, `tree_*`. Not yet on the phone: frame rate (grass, 1.6M tree triangles, the water sheet), swimming, walking the new buildings. The lumber yards and quarry sit among trees; the containers are in the port town rather than on the quay.
+
+> **Polish pass 2026-12-17.** Roads: fixed a junction bug (every junction lost one road mouth, leaving 2-5 m of grass), roads that "join the nearest road" now join near the end of their trace, and new links City A-Clinic North, Port-West Farms, Prison-City A road, Prison-Quarry, plus spurs to Fuel Central, Fuel North West, Junction South and Airstrip Village; every town is on one network, steepest road 16%. Ground (`rework_map.py` splat + `terrain.wgsl` DIRT_LINE 0.765): 89% grass, 7.0% brown (towns, farm fields, quarry, prison yard, river mud), 2% rock on cliffs, 1.5% beach, measured as the shader blends it. `scatter.py`: 3,700 rocks (5 new mossy two-tone shapes; mountain outcrops, rocky headlands, lone boulders), rubble at buildings, 55 wreck pile-ups, 42 barricades, verge and yard junk; town cars mostly rusted or burnt. Services and landmarks use the kit's grimy textures tinted (`add_blocks.weathered`). `daynight.rs`: overcast day, red dusk, more haze, dimmer sun.
+
+> **Bigger towns, forests, port, airport (2026-12-17).** `rework_map.py` clones every town building twice (with its walls, furniture, room and door route) before the layout and places 2.6x the buildings per settlement (`GROWTH`, `COPIES`): 1,141 buildings, City A 250, City B 187; leftovers stand in the countryside. `forests.py`: Northwood and Southern Woods, about 14,000 trees and 29,000 bushes. Port (`add_landmarks.py`): 140 m container pier with two gantry cranes, a container ship, a tug, three warehouses, more container yards, a road to the pier. Airport (`landmarks.airport` + `add_landmarks.py`): taxiway, links, apron, hangar apron, threshold stripes, edge lights, three hangars, terminal (walkable), control tower, two airliners, two light planes, a crash site, a road to the apron. Not measured on a phone: the extra buildings, trees and bushes are the biggest frame-rate risk on the whole map.
+
+> **Beach resorts (2026-12-17).** `resorts.py` (called from `add_landmarks.py`) finds the three longest quiet sandy shores at least 1.8 km apart, flattens each site and builds: Palm Cove Resort (east coast; timber lodge with thatched roof, eight stilt bungalows, boardwalk, pool, thatched bar), Grand Seaview Hotel (north-east; eight-storey white tower with glass balconies and blue fins, pool deck, cabanas) and Villa Azure (north coast; three cream villas with terracotta roofs and blue shutters, pergola, mosaic pool). Each has umbrellas and loungers on the beach in its own colour, palms, and a road to the network. Lodge, tower and villas are walkable and in the stairs test. `make_trees.py` now leaves palms alone.
+
+> **Draw load (2026-12-17).** `map_visuals.rs`: trees, bushes, debris and rocks are merged per 128 m square and material when the square spawns (forest spots went from ~9,000 entities to ~300, same picture); house furniture (`Int_` kinds) is drawn within 80 m on phone (120 m desktop); buildings within 320 m on phone (420 m desktop). Worst spots by count within range: City A ~1,900 entities and ~1.0M triangles (before culling), forests ~300 entities and ~0.6M. Still to measure on the phone.
+
 ## Where the game is today (checked in the repo)
 
 | Area | Today | Report wants |

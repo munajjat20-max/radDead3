@@ -3,8 +3,8 @@
 //! `assets/models/map/map_kit.glb` holds one mesh per kind of thing and `map_instances.csv` says
 //! where each one stands. The map is cut into 128 m squares; the squares within each kind's range
 //! are spawned and the ones that fall behind are removed, so the phone never holds the whole
-//! island. Map mode only. Instances are plain meshes (no scenes), so the same kind shares its
-//! mesh and draws in one batch.
+//! island. Map mode only. Buildings and cars are plain meshes (no scenes), so the same kind shares
+//! its mesh and draws in one batch; small things are merged per square (`Cat::merged`).
 
 use std::collections::HashMap;
 
@@ -12,6 +12,10 @@ use bevy::{
     gltf::{Gltf, GltfMesh, GltfNode},
     pbr::{DistanceFog, FogFalloff, NotShadowCaster},
     prelude::*,
+    render::{
+        mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
+        render_asset::RenderAssetUsages,
+    },
 };
 
 use crate::map;
@@ -36,6 +40,9 @@ const FOG_DENSITY: f32 = 0.0045;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Cat {
     Building,
+    /// The furniture inside a house (`Int_` kinds): only seen through windows and doors, so
+    /// only drawn near. A third of a town's triangles are furniture.
+    Interior,
     Car,
     Prop,
     Debris,
@@ -60,7 +67,10 @@ impl Cat {
     fn range(self) -> f32 {
         let phone = cfg!(target_os = "android");
         match self {
+            Self::Building if phone => 320.0,
             Self::Building => 420.0,
+            Self::Interior if phone => 80.0,
+            Self::Interior => 120.0,
             Self::Car => 200.0,
             Self::Prop => 150.0,
             Self::Debris => 100.0,
@@ -71,9 +81,16 @@ impl Cat {
         }
     }
 
+    /// Small, many things (trees, bushes, debris, rocks) are merged per square and material
+    /// into one mesh when the square spawns: a forest square is then dozens of entities, not
+    /// thousands. Buildings and cars stay instances of the shared kit meshes, which costs far
+    /// less memory for big meshes.
+    fn merged(self) -> bool {
+        matches!(self, Self::Prop | Self::Debris | Self::Foliage | Self::Tree)
+    }
     /// Only the big things cast shadows: every shadow is another pass over the thing.
     fn casts_shadow(self) -> bool {
-        matches!(self, Self::Building | Self::Car)
+        matches!(self, Self::Building | Self::Interior | Self::Car)
     }
 }
 
@@ -124,6 +141,7 @@ fn load(mut commands: Commands, assets: Res<AssetServer>) {
         if n.len() != 7 {
             continue;
         }
+        let cat = if cat == Cat::Building && f[1].starts_with("Int_") { Cat::Interior } else { cat };
         let kind = names.iter().position(|name| name == f[1]).unwrap_or_else(|| {
             names.push(f[1].to_string());
             names.len() - 1
@@ -161,6 +179,7 @@ fn stream(
     gltfs: Res<Assets<Gltf>>,
     nodes: Res<Assets<GltfNode>>,
     gltf_meshes: Res<Assets<GltfMesh>>,
+    mut meshes: ResMut<Assets<Mesh>>,
     player: Single<&Player>,
 ) {
     visuals.since_tick += time.delta_secs();
@@ -208,18 +227,28 @@ fn stream(
             }
         } else if !live && distance <= cat.range() && spawned < SPAWNS_PER_TICK {
             spawned += 1;
-            let entity = spawn_cell(&mut commands, &visuals, key);
+            let entity = spawn_cell(&mut commands, &visuals, key, &mut meshes);
             visuals.live.insert(key, entity);
         }
     }
 }
 
-fn spawn_cell(commands: &mut Commands, visuals: &Visuals, key: (i32, i32, Cat)) -> Entity {
+fn spawn_cell(commands: &mut Commands, visuals: &Visuals, key: (i32, i32, Cat), meshes: &mut Assets<Mesh>) -> Entity {
     let cat = key.2;
     let parts = visuals.parts.as_ref().expect("kit is loaded before cells spawn");
+    let merged = if cat.merged() { merge(&visuals.cells[&key], parts, meshes) } else { Vec::new() };
     commands
         .spawn((Transform::default(), Visibility::default()))
         .with_children(|parent| {
+            for (mesh, material) in &merged {
+                let mut part = parent.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Transform::default()));
+                if !cat.casts_shadow() {
+                    part.insert(NotShadowCaster);
+                }
+            }
+            if cat.merged() {
+                return;
+            }
             for instance in &visuals.cells[&key] {
                 for (mesh, material) in &parts[instance.kind] {
                     let mut part = parent.spawn((
@@ -238,6 +267,74 @@ fn spawn_cell(commands: &mut Commands, visuals: &Visuals, key: (i32, i32, Cat)) 
             }
         })
         .id()
+}
+
+/// One mesh per material holding every instance of a square, each part moved into place.
+fn merge(instances: &[Instance], parts: &[Parts], meshes: &mut Assets<Mesh>) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>)> {
+    struct Build {
+        material: Handle<StandardMaterial>,
+        positions: Vec<[f32; 3]>,
+        normals: Vec<[f32; 3]>,
+        uvs: Vec<[f32; 2]>,
+        colours: Vec<[f32; 4]>,
+        coloured: bool,
+        indices: Vec<u32>,
+    }
+    let mut builds: HashMap<AssetId<StandardMaterial>, Build> = HashMap::new();
+    for instance in instances {
+        let place = Mat4::from_scale_rotation_translation(instance.scale, Quat::from_rotation_y(instance.yaw), instance.at);
+        let turn = Mat3::from_mat4(place).inverse().transpose();
+        for (mesh, material) in &parts[instance.kind] {
+            let Some(source) = meshes.get(mesh) else { continue };
+            let (Some(VertexAttributeValues::Float32x3(p)), Some(VertexAttributeValues::Float32x3(n))) =
+                (source.attribute(Mesh::ATTRIBUTE_POSITION), source.attribute(Mesh::ATTRIBUTE_NORMAL))
+            else {
+                continue;
+            };
+            let build = builds.entry(material.id()).or_insert_with(|| Build {
+                material: material.clone(),
+                positions: Vec::new(),
+                normals: Vec::new(),
+                uvs: Vec::new(),
+                colours: Vec::new(),
+                coloured: false,
+                indices: Vec::new(),
+            });
+            let base = build.positions.len() as u32;
+            build.positions.extend(p.iter().map(|v| place.transform_point3(Vec3::from(*v)).to_array()));
+            build.normals.extend(n.iter().map(|v| (turn * Vec3::from(*v)).normalize_or_zero().to_array()));
+            match source.attribute(Mesh::ATTRIBUTE_UV_0) {
+                Some(VertexAttributeValues::Float32x2(uv)) => build.uvs.extend_from_slice(uv),
+                _ => build.uvs.extend(std::iter::repeat_n([0.0, 0.0], p.len())),
+            }
+            // bushes take their green from vertex colours; white where a part has none
+            match source.attribute(Mesh::ATTRIBUTE_COLOR) {
+                Some(VertexAttributeValues::Float32x4(c)) => {
+                    build.colours.extend_from_slice(c);
+                    build.coloured = true;
+                }
+                _ => build.colours.extend(std::iter::repeat_n([1.0; 4], p.len())),
+            }
+            match source.indices() {
+                Some(indices) => build.indices.extend(indices.iter().map(|i| base + i as u32)),
+                None => build.indices.extend(base..base + p.len() as u32),
+            }
+        }
+    }
+    builds
+        .into_values()
+        .map(|b| {
+            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, b.positions)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, b.normals)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, b.uvs)
+                .with_inserted_indices(Indices::U32(b.indices));
+            if b.coloured {
+                mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, b.colours);
+            }
+            (meshes.add(mesh), b.material)
+        })
+        .collect()
 }
 
 /// Haze that swallows the distance, so things are not seen popping in at the edge of their range.

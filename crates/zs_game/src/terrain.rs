@@ -172,6 +172,7 @@ fn spawn_terrain(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<TerrainMaterial>>,
+    mut standard: ResMut<Assets<StandardMaterial>>,
     assets: Res<AssetServer>,
 ) {
     let mut h = heights();
@@ -201,6 +202,20 @@ fn spawn_terrain(
             haze: Vec4::new(0.05, 0.052, 0.058, 0.0045),
         },
     });
+
+    // The sea, the rivers and the lakes: one sheet at the level the player swims at (`map.rs`).
+    if crate::map::is_on() {
+        commands.spawn((
+            Mesh3d(meshes.add(Plane3d::default().mesh().size(8000.0, 8000.0))),
+            MeshMaterial3d(standard.add(StandardMaterial {
+                base_color: Color::linear_rgba(0.012, 0.045, 0.06, 0.82),
+                perceptual_roughness: 0.12,
+                alpha_mode: AlphaMode::Blend,
+                ..default()
+            })),
+            NotShadowCaster,
+        ));
+    }
 
     // Lay the ground 4 cm over the room's floor at the spawn point, so the dirt hides the grey floor without fighting it.
     let spawn_height = h[(SPAWN_SOUTH / CELL).round() as usize * GRID + (SPAWN_EAST / CELL).round() as usize];

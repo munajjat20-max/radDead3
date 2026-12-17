@@ -23,20 +23,21 @@ const START_HOUR: f32 = 8.0;
 const HAZE_EVERY: f32 = 0.5;
 
 /// Sun at noon and the moon at midnight, in lux.
-const SUN_LUX: f32 = 9000.0;
+const SUN_LUX: f32 = 7500.0;
 const MOON_LUX: f32 = 260.0;
-const AMBIENT_DAY: f32 = 320.0;
+const AMBIENT_DAY: f32 = 280.0;
 const AMBIENT_NIGHT: f32 = 45.0;
 
-/// Sky and haze colours (linear) for the middle of the day, sunset and the middle of the night.
-const SKY_DAY: Vec3 = Vec3::new(0.24, 0.30, 0.40);
-const SKY_DUSK: Vec3 = Vec3::new(0.36, 0.17, 0.08);
+/// Sky and haze colours (linear) for the middle of the day, sunset and the middle of the night:
+/// an overcast, washed-out day and a blood-red dusk, for the dead island.
+const SKY_DAY: Vec3 = Vec3::new(0.20, 0.225, 0.25);
+const SKY_DUSK: Vec3 = Vec3::new(0.40, 0.13, 0.05);
 const SKY_NIGHT: Vec3 = Vec3::new(0.010, 0.012, 0.022);
 /// Sky straight up, by day and by night (the constants above are the sky at the horizon).
-const ZENITH_DAY: Vec3 = Vec3::new(0.07, 0.15, 0.36);
+const ZENITH_DAY: Vec3 = Vec3::new(0.07, 0.095, 0.15);
 const ZENITH_NIGHT: Vec3 = Vec3::new(0.002, 0.003, 0.010);
 /// Haze over the far land, per metre: clearer by day, thick at night.
-const HAZE_DAY: f32 = 0.0022;
+const HAZE_DAY: f32 = 0.003;
 const HAZE_NIGHT: f32 = 0.0045;
 /// Added at dawn and dusk (ground mist), and under a full downpour.
 const HAZE_MIST: f32 = 0.0035;

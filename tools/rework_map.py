@@ -2,7 +2,9 @@
 """Moves the island onto the layout of the concept map (`concept.py`): mountains, towns, roads,
 the tunnel through the north-east range, the runway and the prison yard.
 
-    python tools/rework_map.py && python tools/map_windows.py
+    python tools/rework_map.py && python tools/add_blocks.py && python tools/add_services.py
+    python tools/add_landmarks.py && python tools/make_trees.py && python tools/map_windows.py
+    python tools/make_grass_mask.py
 
 Run after grow_island.py, fix_buildings.py and rebuild_roads.py. Nothing is remade: every
 building, car, prop, tree and plant of the current map is moved, with its colliders, rooms
@@ -45,6 +47,10 @@ PLACES = {"City A": ((450, 522), -8, 96), "City B": ((978, 705), 28, 72), "Port"
           "Junction South": ((310, 700), -55, 8), "West Farms": ((150, 785), 15, 7), "Southwest Village": ((268, 862), -35, 14),
           "Fuel South": ((425, 1035), 20, 7), "South Mid": ((585, 965), -10, 7), "Clinic South": ((915, 895), -30, 10),
           "Fuel South East": ((1085, 862), 40, 5), "Airstrip Village": ((735, 615), 80, 6)}
+# Every settlement is this many times the size the first concept rework gave it; the extra
+# buildings are copies of the island's own (`copies`).
+GROWTH = 2.6
+COPIES = 2
 # Highways: from one place to another (None: whichever road is already there), along the traced points.
 ROADS = [
     ("North Ridge", "Clinic North", [(175, 235), (300, 232)]),
@@ -67,12 +73,22 @@ ROADS = [
     ("Tunnel West", None, [(750, 365), (700, 385)]),
     ("Prison", None, [(480, 940), (505, 970)]),
     ("Quarry", None, [(765, 940)]),
-    ("Airstrip", None, [(720, 680), (760, 680)]),
+    ("Airstrip", None, [(768, 705), (770, 680)]),
+    # links the concept map shows that the first network lacked
+    ("City A", "Clinic North", [(420, 400), (352, 365), (338, 300), (360, 240), (400, 218)]),
+    ("Port", "West Farms", [(150, 650), (140, 720), (160, 770)]),
+    ("Prison", None, [(420, 800), (378, 735)]),
+    ("Prison", "Quarry", [(540, 905), (640, 900), (720, 895)]),
+    ("Fuel Central", None, [(662, 505)]),
+    ("Fuel North West", None, [(318, 348)]),
+    ("Junction South", None, [(357, 690)]),
+    ("Airstrip Village", None, [(748, 645)]),
 ]
 # Places with no houses that roads lead to.
-POINTS = {"Prison": (462, 905), "Quarry": (765, 895), "Airstrip": (700, 672)}
+POINTS = {"Prison": (462, 905), "Quarry": (765, 895), "Airstrip": (742, 722)}
 AIRSTRIP = ((600, 708), (712, 680))        # the two ends of the runway
 HELIPAD = (735, 672)
+AIRPORT_DEPTH = 235.0    # metres south of the runway's middle kept flat and clear for the airport
 PRISON = ((410, 862), 105.0, 90.0)         # centre, half width and half depth in metres
 QUARRY = ((765, 885), 170.0)
 TUNNEL_HEIGHT = 6.0
@@ -175,9 +191,9 @@ def reserved_quads():
     """Ground kept free of houses and plants: the runway and the prison yard."""
     a, b = (concept.world(p) for p in AIRSTRIP)
     d = (b - a) / np.linalg.norm(b - a)
-    n = np.array([-d[1], d[0]]) * 30.0
+    n = np.array([-d[1], d[0]])    # points south: the airport's buildings lie that side
     c, hw, hd = concept.world(PRISON[0]), PRISON[1], PRISON[2]
-    return [np.array([a - d * 20 - n, b + d * 20 - n, b + d * 20 + n, a - d * 20 + n]),
+    return [np.array([a - d * 20 - n * 30, b + d * 20 - n * 30, b + d * 20 + n * AIRPORT_DEPTH, a - d * 20 + n * AIRPORT_DEPTH]),
             c + np.array([[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]]),
             concept.world(HELIPAD) + np.array([[-14, -14], [14, -14], [14, 14], [-14, 14]])]
 
@@ -190,6 +206,43 @@ def box_distance(quad, x, z):
     s = ((x - c[0]) * u[0] + (z - c[1]) * u[1]) / hu
     t = ((x - c[0]) * v[0] + (z - c[1]) * v[1]) / hv
     return np.hypot(np.maximum(np.abs(s) - hu, 0), np.maximum(np.abs(t) - hv, 0))
+
+
+def copies(rows, solids, rooms, routes, bounds):
+    """The town buildings `COPIES` more times, each copy with its own furniture, walls, room and
+    door route, parked far off the map (20 km east per copy) so the layout below takes each one
+    for a house of its own and moves it into a town like any other."""
+    town = [r for r in rows if r[0] == "B" and r[1] != FARMHOUSE and r[1] in bounds]
+    at = np.array([[float(r[2]), float(r[4])] for r in rows])
+    near_solid = cKDTree(solids[:, :2])
+    room_xy = np.array([[float(r[0]), float(r[1])] for r in rooms[1:]])
+    new_rows, new_solids, new_rooms, new_routes = [], [], [], []
+    for r in town:
+        x, z, yaw = float(r[2]), float(r[4]), float(r[5])
+        u0, u1, v0, v1 = bounds[r[1]]
+        c, s_ = np.cos(yaw), np.sin(yaw)
+        def own(px, pz):
+            dx, dz = px - x, pz - z
+            u, v = dx * c - dz * s_, dx * s_ + dz * c
+            return (u0 - 0.5 <= u) & (u <= u1 + 0.5) & (v0 - 0.5 <= v) & (v <= v1 + 0.5)
+        mine = [k for k in near_solid.query_ball_point([x, z], 15.0) if own(*solids[k, :2])]
+        furniture = [q for q in rows if q[1].startswith("Int_") and abs(float(q[2]) - x) < 0.05 and abs(float(q[4]) - z) < 0.05]
+        room = [k for k in np.nonzero(own(room_xy[:, 0], room_xy[:, 1]))[0]] if len(room_xy) else []
+        route = [q for q in routes[1:] if abs(float(q[1]) - x) < 0.05 and abs(float(q[2]) - z) < 0.05]
+        for n in range(1, COPIES + 1):
+            dx = 20000.0 * n
+            for q in [r] + furniture:
+                new_rows.append([q[0], q[1], f"{float(q[2]) + dx:.3f}"] + q[3:])
+            for k in mine:
+                moved = solids[k].copy()
+                moved[0] += dx
+                new_solids.append(moved)
+            for k in room:
+                new_rooms.append([f"{room_xy[k, 0] + dx:.2f}", f"{room_xy[k, 1]:.2f}"] + rooms[k + 1][2:])
+            for q in route:
+                new_routes.append([q[0], f"{float(q[1]) + dx:.3f}"] + q[2:])
+    print(f"copies: {len(town)} buildings x {COPIES}, {len(new_solids)} walls, {len(new_rooms)} rooms, {len(new_routes)} routes")
+    return (rows + new_rows, np.vstack([solids, np.array(new_solids)]), rooms + new_rooms, routes + new_routes)
 
 
 def main():
@@ -206,6 +259,7 @@ def main():
     rooms = read_csv(src["house_interiors.csv"])
     routes = read_csv(src["building_routes.csv"])
     bounds = kit_bounds()
+    rows, solids, rooms, routes = copies(rows, solids, rooms, routes, bounds)
     pos = np.array([[float(r[2]), float(r[4])] for r in rows])
     gx, gz = cell_xz()
 
@@ -235,6 +289,7 @@ def main():
     rng.shuffle(low)
     share = []
     for name, (_, _, count) in PLACES.items():
+        count = int(round(count * GROWTH))
         take = []
         if name.startswith("City"):
             take, tall = tall[:len(tall) if name == "City B" else (len(tall) + 1) // 2], tall[(len(tall) + 1) // 2:]
@@ -392,7 +447,11 @@ def main():
         trace = near_trace([first, *via, last])
         starts, ga = ends_of(a, first)
         if b is None:
-            goals = set(onroad) - set(starts)
+            # join the road near the end of the trace, not the first road met (often its own town's)
+            target = concept.world(last)
+            pool = list(set(onroad) - set(starts))
+            far = np.array([np.linalg.norm(point(c) - target) for c in pool])
+            goals = {c for c, d in zip(pool, far) if d < far.min() + 90.0}
             lay_road(route(starts, goals, trace), ga, None)
         else:
             goals, gb = ends_of(b, last)
@@ -573,8 +632,9 @@ def main():
         for k, line, along in ((chain[0], p, t), (chain[-1], p[::-1], t[-1] - t[::-1])):
             if len(near[k]) > 2:
                 out = min(24.0, along[-1])
+                stub = len(net.nodes)    # before junction(k), which may add the junction's own node
                 net.nodes.append(np.array([np.interp(out, along, line[:, 0]), np.interp(out, along, line[:, 1])]))
-                net.edge(junction(k), len(net.nodes) - 1, w, m)
+                net.edge(junction(k), stub, w, m)
     radius = {k: rr.junction_radius(net, n) for k, n in ids.items()}
     parts, decks, samples = [], [], []
     for chain, pts, w, m in lines:
@@ -816,22 +876,63 @@ def main():
                 new_solids[k, :2] = p
                 new_solids[k, 5] = solids[k, 5] + y - float(r[3])
 
-    # --- ground colour: sand at the water, dirt in the towns and on steep land ------------------
+    # --- ground colour: grass nearly everywhere; dirt only where people dug, drove or farmed -----
+    # (towns, farm fields, the quarry, the prison yard, river mud); bare rock on cliffs; sand at
+    # the sea. About 7% of the land ends up brown with the shader's few stray patches (terrain.wgsl).
     drawn = H.copy()
     for r, c, h in cover:
         drawn[r, c] = h
     gy_, gx_ = np.gradient(drawn, CELL)
-    steep = np.clip((np.hypot(gx_, gy_) - 0.25) / 0.35, 0, 1)
-    dirt = 27 + 100 * steep
+    slope = np.hypot(gx_, gy_)
+    rock = np.clip((slope - 0.55) / 0.3, 0, 1) * 235
+    dirt = np.clip((slope - 0.4) / 0.3, 0, 1) * 70 * (rock < 1)
     for t in towns:
-        dirt = np.maximum(dirt, 130 * np.clip(1 - t.outside(gx, gz) / 40, 0, 1))
+        dirt = np.maximum(dirt, 150 * np.clip(1 - (t.outside(gx, gz) - 4) / 26, 0, 1))
     q = concept.world(QUARRY[0])
-    dirt = np.maximum(dirt, 200 * np.clip(1.5 - np.hypot(gx - q[0], gz - q[1]) / QUARRY[1] * 1.5, 0, 1))
-    sand = np.clip((3.0 - drawn) / 1.5, 0, 1) * 243
+    dirt = np.maximum(dirt, 220 * np.clip(1.4 - np.hypot(gx - q[0], gz - q[1]) / QUARRY[1] * 1.4, 0, 1))
+    c_, hw, hd = concept.world(PRISON[0]), PRISON[1], PRISON[2]
+    yard = np.maximum(np.abs(gx - c_[0]) - hw, 0) + np.maximum(np.abs(gz - c_[1]) - hd, 0)
+    dirt = np.maximum(dirt, 150 * np.clip(1 - yard / 12, 0, 1))
+    field_rng = np.random.default_rng(SEED + 7)
+    fields = []
+    for r in out:
+        if r[1] == FARMHOUSE:    # ploughed fields beside each farm
+            fx, fz, fyaw = float(r[2]), float(r[4]), float(r[5])
+            fields += [to_world(fx, fz, fyaw, side * 50.0, back) + (fyaw,) for side in (-1.0, 1.0) for back in (10.0, 85.0)
+                       if field_rng.random() < 0.7]
+    for t in towns:
+        if PLACES[t.name][2] <= 18:    # villages have their farmland round them, as on Erangel
+            for _ in range(5):
+                a = field_rng.uniform(0, 2 * np.pi)
+                d = field_rng.uniform(110, 220)
+                fields.append((t.c[0] + np.cos(a) * d, t.c[1] + np.sin(a) * d, field_rng.uniform(0, np.pi)))
+    for cx, cz, fyaw in fields:
+            if True:
+                u = (gx - cx) * np.cos(fyaw) - (gz - cz) * np.sin(fyaw)
+                v = (gx - cx) * np.sin(fyaw) + (gz - cz) * np.cos(fyaw)
+                edge = np.maximum(np.abs(u) - 26, np.abs(v) - 36)
+                flat_ = slope < 0.2
+                dirt = np.maximum(dirt, 200 * np.clip(-edge / 6, 0, 1) * (drawn > 1.5) * flat_)
+    wet = (drawn < 0.3).astype(np.uint8)
+    inland = cv2.connectedComponents(wet)[1]
+    sea_label = inland[0, 0]
+    # the river runs into the harbour, so it is the water along the concept's river line
+    line = np.zeros((GRID, GRID), np.uint8)
+    cv2.polylines(line, [np.round((concept.world(concept.RIVER) + SPAWN) / CELL).astype(np.int32)], False, 1, 1)
+    near_line = cv2.distanceTransform(1 - line, cv2.DIST_L2, 5) * CELL < 60
+    river = (near_line & (wet > 0)).astype(np.uint8)
+    assert river.sum() > 50, "no river found"
+    to_river = cv2.distanceTransform(1 - river, cv2.DIST_L2, 5) * CELL
+    dirt = np.maximum(dirt, 110 * np.clip(1 - (to_river - CELL) / 12, 0, 1) * (river == 0))
+    to_sea = cv2.distanceTransform((inland != sea_label).astype(np.uint8), cv2.DIST_L2, 5) * CELL
+    sand = np.clip((3.0 - drawn) / 1.5, 0, 1) * 243 * np.clip((60 - to_sea) / 20, 0, 1) * (to_river > 25)
+    dirt *= 1 - sand / 243
+    rock *= 1 - sand / 243
     splat = np.zeros((GRID, GRID, 4), np.uint8)
     splat[..., 3] = np.round(sand)
-    splat[..., 1] = np.round(dirt * (1 - sand / 243) + 10 * sand / 243)
-    splat[..., 0] = 255 - splat[..., 1] - splat[..., 3]
+    splat[..., 2] = np.round(np.minimum(rock, 255 - sand))
+    splat[..., 1] = np.round(np.minimum(dirt, 255.0 - splat[..., 2] - splat[..., 3]))
+    splat[..., 0] = 255 - splat[..., 1] - splat[..., 2] - splat[..., 3]
 
     # --- check, then write ----------------------------------------------------------------------
     small = [corners(x, z, yaw, bounds[rows[i][1]]) for i, (x, z, yaw) in placed.items()]
