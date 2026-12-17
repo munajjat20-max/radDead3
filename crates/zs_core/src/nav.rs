@@ -103,6 +103,11 @@ impl NavGrid {
     /// The route lists the points to walk through, in order, not counting the start.
     /// A start or goal inside a blocked cell is moved to the nearest free cell.
     pub fn find_path(&self, from: Vec2, to: Vec2) -> Option<Vec<Vec2>> {
+        // A straight walk needs no search (this is also what `smooth` would cut it down to),
+        // which matters when dozens of zombies ask at once.
+        if self.is_free(from) && self.is_free(to) && self.line_free(from, to) {
+            return Some(vec![to]);
+        }
         let start = self.nearest_free(self.cell_of(from))?;
         let goal = self.nearest_free(self.cell_of(to))?;
         let start_index = self.index(start.0, start.1);

@@ -538,10 +538,12 @@ pub fn update_sight_ray(
 /// Shows only the gun in hand.
 pub fn update_gun_visibility(
     player: Single<&Player>,
+    driving: Res<crate::vehicles::Driving>,
     mut guns: Query<(&GunModel, &mut Visibility)>,
 ) {
     for (gun, mut visibility) in &mut guns {
-        let shown = player.armory.equipped() == Held::Gun(gun.0);
+        // Put away at the wheel.
+        let shown = driving.car.is_none() && player.armory.equipped() == Held::Gun(gun.0);
         visibility.set_if_neq(if shown {
             Visibility::Inherited
         } else {

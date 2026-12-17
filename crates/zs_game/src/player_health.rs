@@ -114,9 +114,15 @@ fn zombies_strike(
     mut health: ResMut<PlayerHealthRes>,
     player: Single<&Player>,
     zombies: Query<(Entity, &ZombieBrain, &ZombieVariant)>,
+    driving: Res<crate::vehicles::Driving>,
     mut clocks: Local<HashMap<Entity, f32>>,
 ) {
     clocks.retain(|entity, _| zombies.contains(*entity));
+    // A car, van or pickup keeps them out.
+    if driving.covered() {
+        clocks.clear();
+        return;
+    }
     for (entity, brain, variant) in &zombies {
         let zombie = &brain.0;
         let swinging = zombie.state == ZombieState::Attack

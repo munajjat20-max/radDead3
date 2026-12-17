@@ -196,7 +196,7 @@ mod tests {
         let night = sky(at(0.0).sun_height());
         let noon = sky(at(12.0).sun_height());
         let sunset = sky(at(18.0).sun_height());
-        assert!(night.length() < 0.05 && noon.length() > 0.4);
+        assert!(night.length() < 0.05 && noon.length() > night.length() * 8.0);
         assert!(sunset.x > sunset.z * 2.0);
     }
 

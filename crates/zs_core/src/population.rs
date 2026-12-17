@@ -34,7 +34,8 @@ impl Caps {
     /// A zombie far away, unseen and not hunting the player can be removed.
     pub fn should_remove(&self, distance: f32, state: ZombieState, in_sight: bool) -> bool {
         distance > self.despawn_distance
-            && !in_sight
+            // Far enough and it goes even in plain view: it is a speck by then.
+            && (!in_sight || distance > self.despawn_distance * 1.5)
             && !matches!(state, ZombieState::Chase | ZombieState::Attack)
     }
 
@@ -47,6 +48,13 @@ impl Caps {
     pub fn corpses_to_hurry(&self, corpses: usize) -> usize {
         corpses.saturating_sub(self.max_corpses)
     }
+}
+
+/// How many zombies a place holds, from the weight of the buildings around it (a house counts 1,
+/// a tower block 3, a hospital 8): a handful in the wilds, a village's dozen or two, a city's
+/// forty and more, never above `most`.
+pub fn crowd_for(building_weight: u32, most: usize) -> usize {
+    (4 + building_weight as usize * 3 / 4).min(most)
 }
 
 /// Counts down to the next new zombie.
@@ -100,6 +108,16 @@ mod tests {
         assert!(refill.tick(1.0, 2, &caps));
         assert!(!refill.tick(5.0, 3, &caps), "full");
         assert!(!refill.tick(1.0, 2, &caps), "the wait starts over");
+    }
+
+    #[test]
+    fn busier_places_hold_more() {
+        assert_eq!(crowd_for(0, 60), 4);
+        assert!((10..=25).contains(&crowd_for(18, 60)), "village");
+        assert!(!Caps::default().should_remove(100.0, ZombieState::Idle, true));
+        assert!(Caps::default().should_remove(200.0, ZombieState::Idle, true));
+        assert!(crowd_for(52, 60) > 40, "city");
+        assert_eq!(crowd_for(500, 60), 60);
     }
 
     #[test]

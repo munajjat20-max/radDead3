@@ -48,6 +48,8 @@ pub enum Button {
     Bottle,
     /// Turns the flashlight on or off.
     Light,
+    /// Gets into a vehicle, or out of it.
+    Use,
     /// Turns the look sensitivity down a step.
     SensDown,
     /// Turns the look sensitivity up a step.
@@ -150,6 +152,7 @@ impl Layout {
             (Button::Brick, at(right(0.34), 0.17, 0.06)),
             (Button::Heal, at(right(0.48), 0.17, 0.06)),
             (Button::Light, at(right(0.62), 0.17, 0.06)),
+            (Button::Use, at(right(0.30), 0.38, 0.065)),
         ];
         for n in 0..SLOTS {
             let along = f32::from(n) - f32::from(SLOTS - 1) / 2.0;

@@ -20,6 +20,7 @@ use bevy::{
 
 use crate::map;
 use crate::player::{Player, PlayerCamera};
+use crate::vehicles::{VehicleKit, spawn_wreck};
 
 const KIT: &str = "models/map/map_kit.glb";
 /// Streets and highways, already cut into 128 m pieces in world coordinates.
@@ -181,6 +182,7 @@ fn stream(
     gltf_meshes: Res<Assets<GltfMesh>>,
     mut meshes: ResMut<Assets<Mesh>>,
     player: Single<&Player>,
+    vehicles: Res<VehicleKit>,
 ) {
     visuals.since_tick += time.delta_secs();
     if visuals.since_tick < TICK {
@@ -227,13 +229,13 @@ fn stream(
             }
         } else if !live && distance <= cat.range() && spawned < SPAWNS_PER_TICK {
             spawned += 1;
-            let entity = spawn_cell(&mut commands, &visuals, key, &mut meshes);
+            let entity = spawn_cell(&mut commands, &visuals, key, &mut meshes, &vehicles);
             visuals.live.insert(key, entity);
         }
     }
 }
 
-fn spawn_cell(commands: &mut Commands, visuals: &Visuals, key: (i32, i32, Cat), meshes: &mut Assets<Mesh>) -> Entity {
+fn spawn_cell(commands: &mut Commands, visuals: &Visuals, key: (i32, i32, Cat), meshes: &mut Assets<Mesh>, vehicles: &VehicleKit) -> Entity {
     let cat = key.2;
     let parts = visuals.parts.as_ref().expect("kit is loaded before cells spawn");
     let merged = if cat.merged() { merge(&visuals.cells[&key], parts, meshes) } else { Vec::new() };
@@ -250,6 +252,14 @@ fn spawn_cell(commands: &mut Commands, visuals: &Visuals, key: (i32, i32, Cat), 
                 return;
             }
             for instance in &visuals.cells[&key] {
+                // Two car wrecks in three become a wreck of one of the drivable models.
+                let name = &visuals.names[instance.kind];
+                let seed = seed_of(instance.at);
+                if cat == Cat::Car && name.starts_with("Car_") && seed % 3 != 0 {
+                    let length = if name.starts_with("Car_A") { 3.96 } else { 3.43 };
+                    spawn_wreck(parent, vehicles, instance.at, instance.yaw, length, seed / 3);
+                    continue;
+                }
                 for (mesh, material) in &parts[instance.kind] {
                     let mut part = parent.spawn((
                         Mesh3d(mesh.clone()),
@@ -267,6 +277,20 @@ fn spawn_cell(commands: &mut Commands, visuals: &Visuals, key: (i32, i32, Cat), 
             }
         })
         .id()
+}
+
+/// A number that is always the same for the same spot.
+fn seed_of(at: Vec3) -> u32 {
+    let mixed = (at.x * 10.0) as i32 as u32 ^ ((at.z * 10.0) as i32 as u32).rotate_left(16);
+    mixed.wrapping_mul(2_654_435_761) >> 8
+}
+
+/// Where every car on the map stands, and which way it points.
+pub fn car_spots() -> impl Iterator<Item = (zs_core::Vec2, f32)> {
+    INSTANCES.lines().filter(|line| line.starts_with("C,")).filter_map(|line| {
+        let f: Vec<f32> = line.split(',').skip(2).filter_map(|s| s.parse().ok()).collect();
+        Some((zs_core::Vec2::new(*f.first()?, *f.get(2)?), *f.get(3)?))
+    })
 }
 
 /// One mesh per material holding every instance of a square, each part moved into place.

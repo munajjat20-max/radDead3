@@ -14,6 +14,7 @@ use zs_core::{TouchButton, TouchLayout, Touchpad, Vec2 as Flat, WEAPON_SLOTS};
 
 use crate::player_health::PlayerHealthRes;
 use crate::settings::{Screen, Settings};
+use crate::vehicles::Driving;
 
 /// One pixel of finger drag turns the view like this many pixels of mouse movement, so the look
 /// code (zoom scaling, sight steering) needs no touch case: 3 is about 0.0066 radians a pixel,
@@ -276,6 +277,9 @@ fn read_touch(
             TouchButton::Light => {
                 want_keys.insert(KeyCode::KeyL);
             }
+            TouchButton::Use => {
+                want_keys.insert(KeyCode::KeyE);
+            }
             TouchButton::Slot(n) => {
                 if let Some(key) = SLOT_KEYS.get(usize::from(n)) {
                     want_keys.insert(*key);
@@ -309,6 +313,7 @@ fn label(button: TouchButton) -> String {
         TouchButton::Brick => "G".into(),
         TouchButton::Bottle => "B".into(),
         TouchButton::Light => "LIGHT".into(),
+        TouchButton::Use => "DRIVE".into(),
         TouchButton::SensDown => "-".into(),
         TouchButton::SensUp => "+".into(),
         TouchButton::Slot(n) => ((n + 1) % WEAPON_SLOTS).to_string(),
@@ -363,7 +368,9 @@ fn draw_controls(
     shown: Res<TouchShown>,
     screen: Res<Screen>,
     settings: Res<Settings>,
-    mut views: Query<(&View, &mut Node, &mut BackgroundColor, &mut Visibility)>,
+    mut views: Query<(&View, &mut Node, &mut BackgroundColor, &mut Visibility, Option<&Children>)>,
+    mut texts: Query<&mut Text>,
+    driving: Res<Driving>,
 ) {
     // Hidden behind the menus; always drawn while the player is arranging them.
     let on = match *screen {
@@ -374,7 +381,33 @@ fn draw_controls(
     let see = settings.touch_visibility;
     let layout = pad.0.layout();
     let stick = pad.0.stick();
-    for (view, mut node, mut color, mut visibility) in &mut views {
+    let riding = driving.car.is_some();
+    for (view, mut node, mut color, mut visibility, children) in &mut views {
+        // In a vehicle only the driving buttons show, and DRIVE shows only when there is one.
+        let mut wanted_button = true;
+        if let View::Pad(button) = *view {
+            if *screen == Screen::Playing {
+                wanted_button = match button {
+                    TouchButton::Use => riding || driving.near.is_some(),
+                    TouchButton::Jump | TouchButton::Light | TouchButton::SensUp | TouchButton::SensDown => true,
+                    _ => !riding,
+                };
+            }
+            let renamed = match button {
+                TouchButton::Use => Some(if riding { "EXIT" } else { "DRIVE" }),
+                TouchButton::Jump => Some(if riding { "BRAKE" } else { "JUMP" }),
+                _ => None,
+            };
+            if let Some(name) = renamed {
+                for &child in children.into_iter().flatten() {
+                    if let Ok(mut text) = texts.get_mut(child)
+                        && text.0 != name
+                    {
+                        text.0 = name.into();
+                    }
+                }
+            }
+        }
         let (center, radius, paint) = match *view {
             View::Pad(button) => {
                 let Some((_, shape)) = layout.buttons.iter().find(|(b, _)| *b == button) else {
@@ -399,7 +432,7 @@ fn draw_controls(
             ),
         };
         let wanted = match center {
-            Some(_) if on => Visibility::Inherited,
+            Some(_) if on && wanted_button => Visibility::Inherited,
             _ => Visibility::Hidden,
         };
         visibility.set_if_neq(wanted);

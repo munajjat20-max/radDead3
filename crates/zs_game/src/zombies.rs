@@ -22,7 +22,7 @@ use bevy::transform::TransformSystem;
 use zs_core::attack::attack_offset;
 use zs_core::hit::{Part, reaction_offset, root_flinch};
 use zs_core::math::forward;
-use zs_core::population::{Caps, Refill};
+use zs_core::population::{Caps, Refill, crowd_for};
 use zs_core::skeleton::{Side, bone_of, limit, personality_offset};
 use zs_core::variation::SPECIAL_BODY;
 use zs_core::walk::{cycles_per_second, stride_share, walk_pose};
@@ -479,10 +479,59 @@ impl Default for CapsRes {
         } else {
             Caps::default().max_corpses
         };
-        Self(Caps {
-            max_corpses,
-            ..Caps::default()
-        })
+        // map: how many live is set by the place (`size_crowd`); they arrive a few a second.
+        let island = if crate::map::is_on() {
+            Caps {
+                despawn_distance: 100.0,
+                respawn_distance: 20.0,
+                respawn_delay: 0.2,
+                ..Caps::default()
+            }
+        } else {
+            Caps::default()
+        };
+        Self(Caps { max_corpses, ..island })
+    }
+}
+
+/// Most zombies alive at once, however big the city.
+const MOST_ZOMBIES: usize = if cfg!(target_os = "android") { 48 } else { 64 };
+/// Buildings this near the player set how many zombies there are, in metres.
+const PLACE_RADIUS: f32 = 150.0;
+
+/// Sets the zombie cap from the buildings around the player: few in the wilds, a crowd in town.
+pub fn size_crowd(
+    mut caps: ResMut<CapsRes>,
+    player: Single<&Player>,
+    mut places: Local<Vec<(Ground, u32)>>,
+) {
+    if !crate::map::is_on() {
+        return;
+    }
+    if places.is_empty() {
+        *places = crate::map::places();
+    }
+    let you = player.body.position;
+    let weight = places
+        .iter()
+        .filter(|(at, _)| at.distance(you) < PLACE_RADIUS)
+        .map(|(_, weight)| weight)
+        .sum();
+    caps.0.max_alive = crowd_for(weight, MOST_ZOMBIES);
+}
+
+/// Zombies well behind the camera are not drawn. Culling is off for their skinned meshes (see
+/// below), so without this a whole crowd is skinned and drawn while you look the other way.
+pub fn hide_unseen(
+    camera: Single<&GlobalTransform, With<crate::player::PlayerCamera>>,
+    mut zombies: Query<(&Transform, &mut Visibility), With<ZombieBrain>>,
+) {
+    let eye = camera.translation();
+    let ahead = camera.forward().as_vec3();
+    for (place, mut visibility) in &mut zombies {
+        let away = place.translation - eye;
+        let behind = away.length() > 12.0 && away.normalize_or_zero().dot(ahead) < -0.2;
+        visibility.set_if_neq(if behind { Visibility::Hidden } else { Visibility::Inherited });
     }
 }
 
@@ -496,6 +545,7 @@ pub fn refill_zombies(
     caps: Res<CapsRes>,
     arena: Res<ArenaRes>,
     nav: Res<NavRes>,
+    rooms: Res<crate::shared::Interiors>,
     player: Single<&Player>,
     mut spawner: ResMut<ZombieSpawner>,
     zombies: Query<&ZombieBrain>,
@@ -510,7 +560,8 @@ pub fn refill_zombies(
     // map: on the island a new zombie comes out of sight on the ground around the player.
     let spot = if crate::map::is_on() {
         let rng = &mut spawner.rng;
-        crate::map::ring_spot(&arena.0, &nav.0, you, || rng.next_u32() as f32 / u32::MAX as f32)
+        let rand = || rng.next_u32() as f32 / u32::MAX as f32;
+        crate::map::hidden_spot(&arena.0, &nav.0, &rooms, you, forward(player.body.yaw), rand)
             .map(|(x, z, yaw)| (x, z, yaw, Archetype::Walker))
     } else {
         (0..SPAWNS.len())

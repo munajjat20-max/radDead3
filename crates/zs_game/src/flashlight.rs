@@ -1,5 +1,6 @@
 //! The flashlight: L (or the LIGHT button on the touch screen) turns it on and off.
 
+use bevy::pbr::NotShadowCaster;
 use bevy::prelude::*;
 
 use crate::player::PlayerCamera;
@@ -18,11 +19,25 @@ pub struct FlashlightPlugin;
 
 impl Plugin for FlashlightPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (attach_flashlight, toggle_flashlight));
+        app.add_systems(Update, (attach_flashlight, toggle_flashlight, let_light_through_glass));
     }
 }
 
-/// A warm cone that rides on the camera. It starts off, and casts no shadows so a phone can run it.
+/// Window panes cast no shadow: daylight comes in through them and the torch shines out.
+fn let_light_through_glass(
+    mut commands: Commands,
+    materials: Res<Assets<StandardMaterial>>,
+    new: Query<(Entity, &MeshMaterial3d<StandardMaterial>), Added<MeshMaterial3d<StandardMaterial>>>,
+) {
+    for (entity, material) in &new {
+        if materials.get(&material.0).is_some_and(|m| m.alpha_mode == AlphaMode::Blend) {
+            commands.entity(entity).try_insert(NotShadowCaster);
+        }
+    }
+}
+
+/// A warm cone that rides on the camera. It starts off. It casts shadows, so walls stop the beam
+/// and window panes (see above) let it through.
 fn attach_flashlight(mut commands: Commands, cameras: Query<Entity, Added<PlayerCamera>>) {
     for camera in &cameras {
         commands.entity(camera).with_child((
@@ -31,12 +46,13 @@ fn attach_flashlight(mut commands: Commands, cameras: Query<Entity, Added<Player
                 intensity: POWER,
                 range: RANGE,
                 color: Color::srgb(1.0, 0.93, 0.75),
-                shadows_enabled: false,
+                shadows_enabled: true,
                 inner_angle: 0.25,
                 outer_angle: 0.6,
                 ..default()
             },
-            Transform::from_xyz(0.1, -0.08, 0.0),
+            // At the eye, so the shadows of your own hands and gun stay hidden behind them.
+            Transform::default(),
             Visibility::Hidden,
         ));
     }

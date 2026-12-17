@@ -14,6 +14,7 @@ static SOLIDS: &str = include_str!("../assets/terrain/map_solids.csv");
 static WINDOWS: &str = include_str!("../assets/terrain/map_windows.csv");
 static BRICK: &str = include_str!("../assets/terrain/map_brick.csv");
 static HOUSES: &str = include_str!("../assets/terrain/house_interiors.csv");
+static INSTANCES: &str = include_str!("../assets/terrain/map_instances.csv");
 const SIDE_METRES: f32 = 5000.0;
 /// Reaches past every shore of the island from the town.
 const ISLAND_HALF: f32 = 3500.0;
@@ -68,19 +69,77 @@ pub fn interiors() -> Interiors {
     Interiors(zones)
 }
 
-/// A free dry spot 45 to 75 m from `you`, out of their sight and on the route grid, for a
-/// new zombie. `rand` gives numbers from 0 up to 1. Tries a dozen places.
-pub fn ring_spot(arena: &Arena, nav: &NavGrid, you: Vec2, mut rand: impl FnMut() -> f32) -> Option<(f32, f32, f32)> {
-    (0..12).find_map(|_| {
-        let angle = rand() * std::f32::consts::TAU;
-        let at = you + Vec2::new(angle.cos(), angle.sin()) * (45.0 + 30.0 * rand());
-        let fine = arena.ground(at) > DRY_LAND
-            && arena.is_walkable(at, 0.6)
-            && nav.is_free(at)
-            && !arena.sight_clear(you, at);
+/// A free dry spot for a new zombie that the player cannot see appear: 20 to 90 m from `you`
+/// and behind a wall, or well behind their back (`facing` is the way they look). Inside a house
+/// about two times in five when there is one in reach. `rand` gives numbers from 0 up to 1.
+pub fn hidden_spot(
+    arena: &Arena,
+    nav: &NavGrid,
+    rooms: &Interiors,
+    you: Vec2,
+    facing: Vec2,
+    mut rand: impl FnMut() -> f32,
+) -> Option<(f32, f32, f32)> {
+    let near: Vec<Vec2> = rooms
+        .0
+        .iter()
+        .map(|room| room.center())
+        .filter(|c| (20.0..90.0).contains(&c.distance(you)))
+        .collect();
+    let indoors = !near.is_empty() && rand() < 0.4;
+    (0..16).find_map(|_| {
+        let at = if indoors {
+            let room = near[(rand() * near.len() as f32) as usize % near.len()];
+            room + Vec2::new(rand() - 0.5, rand() - 0.5) * 3.0
+        } else {
+            let angle = rand() * std::f32::consts::TAU;
+            you + Vec2::new(angle.cos(), angle.sin()) * (20.0 + 70.0 * rand())
+        };
+        let away = at - you;
+        let unseen = !arena.sight_clear(you, at)
+            || (away.length() > 30.0 && away.normalized_or_zero().dot(facing) < -0.3);
+        let fine = unseen && arena.ground(at) > DRY_LAND && arena.is_walkable(at, 0.45) && nav.is_free(at);
         // Facing the player, so it starts out looking their way.
         fine.then(|| (at.x, at.y, (you - at).x.atan2(-(you - at).y)))
     })
+}
+
+/// Every building on the map and how many people it stands for: a house 1, a block of flats 3,
+/// a hospital 8. `zs_core::population::crowd_for` turns the sum near you into a zombie count.
+pub fn places() -> Vec<(Vec2, u32)> {
+    INSTANCES
+        .lines()
+        .filter(|line| line.starts_with("B,"))
+        .filter_map(|line| {
+            let mut f = line.split(',').skip(1);
+            let weight = weight_of(f.next()?);
+            let x: f32 = f.next()?.parse().ok()?;
+            let z: f32 = f.nth(1)?.parse().ok()?;
+            (weight > 0).then(|| (Vec2::new(x, z), weight))
+        })
+        .collect()
+}
+
+fn weight_of(name: &str) -> u32 {
+    let starts = |heads: &[&str]| heads.iter().any(|h| name.starts_with(h));
+    if starts(&["R2_", "R3_", "house_Material"]) {
+        1
+    } else if name == "Block5_A" {
+        3
+    } else if name == "Block3_A" || starts(&["building ", "Lm_warehouse", "Lm_hangar", "Lm_containers", "Lm_lumber", "Lm_ship"]) {
+        2
+    } else if name == "Svc_hospital" || name == "Lm_terminal" || name == "Lm_outpost" {
+        8
+    } else if starts(&["Svc_"]) {
+        4
+    } else if starts(&["Rs_bung", "Rs_palm_lodge", "Rs_villa", "Rs_seaview_tower"])
+        && !name.contains("trim")
+        && !name.contains("ground")
+    {
+        3
+    } else {
+        0
+    }
 }
 
 /// How much sea there is around `at`: 0 inland up to 1 on a beach. Looks at rings 40 to 240 m out.

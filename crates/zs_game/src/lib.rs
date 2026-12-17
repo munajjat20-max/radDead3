@@ -37,6 +37,8 @@ mod nav_stream;
 mod terrain;
 mod throwables;
 mod touch;
+mod vehicle_mesh;
+mod vehicles;
 mod weapons;
 mod weather;
 mod fx;
@@ -137,6 +139,7 @@ pub fn main() {
     .add_plugins(ambience::AmbiencePlugin)
     .add_plugins(nav_stream::NavStreamPlugin)
     .add_plugins(map_visuals::MapVisualsPlugin)
+    .add_plugins(vehicles::VehiclesPlugin)
     .add_plugins(touch::TouchPlugin)
     .add_plugins(menu::MenuPlugin)
     .add_plugins(music::MusicPlugin)
@@ -172,8 +175,8 @@ pub fn main() {
             (player::bind_soldier, weapons::seat_guns_in_hand).chain(),
             player::cursor_grab,
             // The dead cannot move or shoot.
-            player::drive_player.run_if(player_health::alive),
-            weapons::drive_weapons.run_if(player_health::alive),
+            player::drive_player.run_if(player_health::alive.and(vehicles::on_foot)),
+            weapons::drive_weapons.run_if(player_health::alive.and(vehicles::on_foot)),
             weapons::update_gun_visibility,
             weapons::update_scope,
             weapons::update_sight_ray,
@@ -181,7 +184,7 @@ pub fn main() {
             bullets::move_bullets,
             bullets::animate_muzzle_flash,
             (
-                throwables::hold_and_throw.run_if(player_health::alive),
+                throwables::hold_and_throw.run_if(player_health::alive.and(vehicles::on_foot)),
                 throwables::advance_throw.run_if(player_health::alive),
                 throwables::fly_thrown,
                 throwables::clear_resting,
@@ -204,6 +207,8 @@ pub fn main() {
                 zombies::think_zombies,
                 zombies::clean_corpses,
                 zombies::remove_far_zombies,
+                zombies::size_crowd,
+                zombies::hide_unseen,
                 zombies::refill_zombies,
                 zombies::crowd_zombies,
                 zombies::knock_over_on_key,
