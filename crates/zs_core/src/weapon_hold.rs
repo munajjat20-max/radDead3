@@ -79,12 +79,14 @@ pub struct GunHold {
 }
 
 /// The right hand round a pistol's grip: arm coming up from the lower right. Fitted in Blender
-/// so the hand touches the M1911 and Glock grips with at most 4 mm of skin overlap.
-const PISTOL_GRIP: Placement = Placement::new(Vec3::new(0.0526, -0.0487, 0.0161), 0.2302, 0.1132, 0.1446);
+/// so the hand touches the M1911 and Glock grips; re-fitted with a 5 mm skin overlap at most on the
+/// M1911 and 2 mm on the Glock (the arm model's fingers are baked, so only the palm can move).
+const PISTOL_GRIP: Placement = Placement::new(Vec3::new(0.0584, -0.0516, 0.0109), 0.1888, 0.0758, 0.1307);
 
 /// The left hand under and round a pistol's grip, supporting the right hand. Fitted in Blender
-/// against the M1911 and the right hand, with no part of either inside the gun.
-const PISTOL_SUPPORT: Placement = Placement::new(Vec3::new(-0.0533, -0.0448, -0.0241), -0.3597, 0.0534, 0.2327);
+/// against the M1911 and the right hand; re-fitted with at most 4 mm of the hand inside the M1911
+/// and none inside the Glock.
+const PISTOL_SUPPORT: Placement = Placement::new(Vec3::new(-0.0626, -0.0382, -0.0185), -0.4497, 0.1434, 0.2867);
 
 /// The hold of `kind`.
 #[allow(clippy::too_many_lines)] // a table of numbers, one entry per gun
@@ -121,8 +123,8 @@ pub fn hold(kind: WeaponKind) -> GunHold {
             // Held like the SMGs (the UMP9 is the reference): the left hand sits where theirs
             // does, so the arm comes up from the bottom middle.
             rest: Vec3::new(0.109, -0.130, -0.197),
-            right_hand: Placement::new(Vec3::new(0.0291, -0.0816, 0.0732), -0.0854, 0.4211, -0.3621),
-            left_hand: Placement::new(Vec3::new(0.0141, 0.0252, -0.183), -1.1008, 0.3781, 1.5984),
+            right_hand: Placement::new(Vec3::new(0.0391, -0.0887, 0.0647), -0.1754, 0.3311, -0.4521),
+            left_hand: Placement::new(Vec3::new(0.0433, 0.0271, -0.1854), -1.0799, 0.1553, 1.3709),
             ads: Vec3::new(0.0, -0.0931, -0.0553),
             ads_pitch: -0.0282,
             rest_yaw: 0.123,
@@ -135,8 +137,8 @@ pub fn hold(kind: WeaponKind) -> GunHold {
         WeaponKind::M4 => GunHold {
             // Held like the AK: the M4's trigger sits exactly where the AK's does on screen.
             rest: Vec3::new(0.122, -0.145, -0.092),
-            right_hand: Placement::new(Vec3::new(0.0331, -0.0656, 0.0276), 0.092, 0.4464, -0.0166),
-            left_hand: Placement::new(Vec3::new(-0.0037, 0.0024, -0.2877), -0.9912, 0.0571, 1.7875),
+            right_hand: Placement::new(Vec3::new(0.0345, -0.0649, 0.0293), 0.1375, 0.3982, -0.0764),
+            left_hand: Placement::new(Vec3::new(-0.0029, -0.0016, -0.2889), -1.0382, 0.0425, 1.8013),
             ads: Vec3::new(0.0, -0.1345, -0.1107),
             ads_pitch: 0.0056,
             rest_yaw: 0.123,
@@ -152,8 +154,8 @@ pub fn hold(kind: WeaponKind) -> GunHold {
         WeaponKind::Shotgun => GunHold {
             // Held like the SMGs: the pump hand in the same spot.
             rest: Vec3::new(0.156, -0.103, 0.018),
-            right_hand: Placement::new(Vec3::new(0.0454, -0.0782, -0.0334), 0.1448, 0.3548, 0.4451),
-            left_hand: Placement::new(Vec3::new(0.0171, -0.04, -0.3924), -1.0886, 0.2646, 1.5496),
+            right_hand: Placement::new(Vec3::new(0.0501, -0.0882, -0.0385), 0.1268, 0.3881, 0.4618),
+            left_hand: Placement::new(Vec3::new(0.009, -0.0481, -0.3928), -1.0339, 0.2679, 1.5579),
             ads: Vec3::new(0.0, -0.0388, -0.0996),
             ads_pitch: -0.0111,
             rest_yaw: 0.123,
@@ -170,7 +172,7 @@ pub fn hold(kind: WeaponKind) -> GunHold {
             // so the long scope stays out of the middle of the screen.
             rest: Vec3::new(0.149, -0.095, -0.0795),
             right_hand: Placement::new(Vec3::new(-0.017, -0.0403, 0.0245), 0.6137, 0.581, 0.1924),
-            left_hand: Placement::new(Vec3::new(0.0096, -0.0736, -0.2893), -1.004, 0.3957, 1.5391),
+            left_hand: Placement::new(Vec3::new(0.0196, -0.0836, -0.2942), -1.0378, 0.4857, 1.6291),
             // The scope's tube sits 3.5 mm left of the gun's middle, so the gun is moved 3.5 mm
             // right to put the scope's circle in the middle of the screen.
             ads: Vec3::new(0.0035, -0.1079, -0.0812),
@@ -185,8 +187,8 @@ pub fn hold(kind: WeaponKind) -> GunHold {
         WeaponKind::P90 => GunHold {
             // A short gun: the muzzle just right of and below the middle of the screen.
             rest: Vec3::new(0.099, -0.093, -0.27),
-            right_hand: Placement::new(Vec3::new(0.0078, -0.0159, -0.0155), 0.2395, 0.3314, -0.1544),
-            left_hand: Placement::new(Vec3::new(-0.0037, -0.015, -0.095), -1.2258, 0.2601, 1.7585),
+            right_hand: Placement::new(Vec3::new(-0.0073, -0.0135, -0.01), 0.3732, 0.0901, 0.0172),
+            left_hand: Placement::new(Vec3::new(-0.0047, -0.0174, -0.0966), -1.218, 0.2587, 1.7741),
             ads: Vec3::new(0.0, -0.1400, -0.1950),
             ads_pitch: 0.0,
             rest_yaw: 0.123,
@@ -199,8 +201,8 @@ pub fn hold(kind: WeaponKind) -> GunHold {
         },
         WeaponKind::Ump9 => GunHold {
             rest: Vec3::new(0.127, -0.155, -0.055),
-            right_hand: Placement::new(Vec3::new(-0.001, -0.0375, 0.0008), 0.3155, 0.3622, 0.1122),
-            left_hand: Placement::new(Vec3::new(0.0101, 0.0294, -0.3373), -1.4172, 0.2605, 1.8255),
+            right_hand: Placement::new(Vec3::new(-0.0105, -0.0222, 0.0191), 0.3432, 0.2128, 0.2048),
+            left_hand: Placement::new(Vec3::new(0.0118, 0.027, -0.3391), -1.3947, 0.2632, 1.8434),
             ads: Vec3::new(0.0, -0.1523, -0.1770),
             ads_pitch: -0.0236,
             rest_yaw: 0.123,
