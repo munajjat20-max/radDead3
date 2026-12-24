@@ -95,7 +95,7 @@ for path in [MODELS / f"{name}.glb" for name in names]:
     [full] = gltf["meshes"]
     far = {"name": full["name"] + "_far", "primitives": [lighten(gltf, blob, p) for p in full["primitives"]]}
     gltf["meshes"].append(far)
-    assert "male" in path.stem or triangles(gltf, far) <= MOST_TRIANGLES, f"{path.stem}: {triangles(gltf, far)} triangles"
+    assert path.stem.startswith(("zombie_male", "zombie_female")) or triangles(gltf, far) <= MOST_TRIANGLES, f"{path.stem}: {triangles(gltf, far)} triangles"
     gltf["nodes"].append({"name": far["name"], "mesh": 1, "skin": 0})
     blob.extend(b"\0" * (-len(blob) % 4))
     gltf["buffers"][0]["byteLength"] = len(blob)

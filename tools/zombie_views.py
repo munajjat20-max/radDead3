@@ -3,9 +3,10 @@
     blender --background --factory-startup --python tools/zombie_views.py -- <out> [model ...]
             [--checks] [--overview] [--selftest]
 
-A model is a file name without `zombie_` and `.glb` (`male_a`); none means all fifteen.
-Writes `<out>/sheets/<model>.png` (ten angles, face, hands, feet), `<model>_far.png` (the light
-body) and `<model>_bent.png` (elbows, knees, shoulders and hips bent 90 degrees, one at a time).
+A model is a file name without `zombie_` and `.glb` (`male_a`); none means every one.
+Writes `<out>/sheets/<model>.png` (ten angles, face, chest, hands, feet), `<model>_far.png` (the light
+body) and `<model>_bent.png` (elbows, shoulders, knees and hips bent 90 degrees and an arm straight up,
+one at a time: two rows for the left side, two for the right).
 `--checks` only measures, into `<out>/checks.json`; `--overview` only draws every model side by
 side, into `<out>/overview.png`. Anything RED is the back of a face: a hole or a flipped face.
 """
@@ -22,12 +23,13 @@ from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 MODELS = Path(__file__).resolve().parent.parent / "crates/zs_game/assets/models/zombies"
-ALL = [f"{sex}_{n}" for sex in ("male", "female") for n in "abcde"] + ["crawler", "screamer", "bloater", "riot", "berserker"]
+PEOPLE = ["walker_male_a", "walker_male_b", "walker_female_a", "walker_female_b", "brute_male", "brute_female"]
+ALL = PEOPLE + [f"{sex}_{n}" for sex in ("male", "female") for n in "abcde"] + ["crawler", "screamer", "bloater", "riot", "berserker"]
 SIZE = 400
 GREY = 0.42
 CLOTH = "cloth"
 # (joint, degrees about the zombie's left-right axis) for the bend test: the way each one folds.
-BENDS = {"elbow": ("ForeArm", -90), "shoulder": ("Arm", -90), "knee": ("Leg", 90), "hip": ("UpLeg", -90)}
+BENDS = {"elbow": ("ForeArm", -90), "shoulder": ("Arm", -90), "arm up": ("Arm", -180), "knee": ("Leg", 90), "hip": ("UpLeg", -90)}
 BERSERKER = {"Arm": "upper_arm", "ForeArm": "forearm", "Hand": "hand", "UpLeg": "thigh", "Leg": "shin", "Foot": "foot",
              "Head": "head", "HandMiddle1": "finger_middle.01"}
 
@@ -297,7 +299,7 @@ def save(rows, path):
     """Rows of pictures, top row first, with a thin line between them."""
     lined = [np.concatenate([np.pad(p, ((1, 1), (1, 1), (0, 0))) for p in row], 1) for row in rows]
     wide = max(r.shape[1] for r in lined)
-    sheet = np.concatenate([np.pad(r, ((0, 0), (0, wide - r.shape[1]), (0, 0))) for r in lined[::-1]], 0)
+    sheet = np.concatenate([np.pad(r, ((0, 0), (0, wide - r.shape[1]), (0, 0)), constant_values=GREY) for r in lined[::-1]], 0)
     image = bpy.data.images.new("sheet", sheet.shape[1], sheet.shape[0])
     image.pixels.foreach_set(np.dstack([sheet, np.ones(sheet.shape[:2])]).astype(np.float32).ravel())
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -346,6 +348,7 @@ def sheets(name, out):
     views = [over_grey(picture(camera, middle, way, wide if way[2] == 0 else 1.1)) for _, way in ANGLES]
     head = bone_at(armature, "", "Head") + Vector((0, 0, 0.06))
     views.append(over_grey(picture(camera, head, (0.25, -1, 0.05), 0.38)))
+    views.append(over_grey(picture(camera, (0, 0, 1.25), (0.25, -1, 0.05), 0.75)))
     for joint, wide_part, way in (("HandMiddle1", 0.26, (0.8, -0.8, 0.1)), ("Foot", 0.36, (0.6, -1, 0.5))):
         for side, s in (("Left", 1), ("Right", -1)):
             views.append(over_grey(picture(camera, bone_at(armature, side, joint), (s * way[0], way[1], way[2]), wide_part)))
@@ -359,16 +362,18 @@ def sheets(name, out):
     flat = [m for m in near.modifiers if m.type == "ARMATURE"]
     for m in flat:
         m.show_render = False
-    rows = [[], []]
-    for joint, degrees in BENDS.values():
-        if joint in ("Leg", "UpLeg") and not has_legs(name):
-            continue
-        moved = bent(armature, near, co, "Left", joint, degrees)
-        near.data.vertices.foreach_set("co", (moved @ inverse[:3, :3].T + inverse[:3, 3]).ravel())
-        near.data.update()
-        at = bone_at(armature, "Left", joint)
-        rows[0].append(over_grey(picture(camera, at, (1, -0.5, 0.15), 0.6)))
-        rows[1].append(over_grey(picture(camera, at, (1, 0.7, 0.15), 0.6)))
+    rows = []
+    for side, s in (("Left", 1), ("Right", -1)):
+        rows += [[], []]
+        for joint, degrees in BENDS.values():
+            if joint in ("Leg", "UpLeg") and not has_legs(name):
+                continue
+            moved = bent(armature, near, co, side, joint, degrees)
+            near.data.vertices.foreach_set("co", (moved @ inverse[:3, :3].T + inverse[:3, 3]).ravel())
+            near.data.update()
+            at = bone_at(armature, side, joint)
+            rows[-2].append(over_grey(picture(camera, at, (s, -0.5, 0.15), 0.6)))
+            rows[-1].append(over_grey(picture(camera, at, (s, 0.7, 0.15), 0.6)))
     save(rows, out / f"sheets/{name}_bent.png")
 
 

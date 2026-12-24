@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds RadDead's ten walker zombies, the crawler, screamer, bloater and riot zombie, their clip
+"""Builds RadDead's zombies: four walkers, two brutes, ten older bodies, the crawler, screamer, bloater and riot zombie, their clip
 and the shared walk cycle. All our own work.
 
     python tools/build_zombies.py [out_dir] [--only zombie_male_a]
@@ -34,6 +34,10 @@ import numpy as np
 import xatlas
 from PIL import Image
 from scipy.ndimage import distance_transform_edt
+from scipy.interpolate import PchipInterpolator
+from scipy.sparse import coo_matrix, diags
+from scipy.sparse.csgraph import connected_components
+from scipy.sparse.linalg import splu
 from skimage.measure import marching_cubes
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -852,8 +856,8 @@ def vertex_normals(v, f):
     return np.where(length > 1e-12, n / np.maximum(length, 1e-12), (0.0, 1.0, 0.0))
 
 
-def bake(pos, nor, uv, tris, tags, size, spec, seed, wounds, groups):
-    """Paints the texture: finds the point on the body under every texel and colours it."""
+def bake(pos, nor, uv, tris, tags, size, colour):
+    """Paints the texture: finds the point on the body under every texel and asks `colour` about it."""
     where, normal, tag, pixel = [], [], [], []
     px = uv * size
     for t, idx in enumerate(tris):
@@ -878,7 +882,7 @@ def bake(pos, nor, uv, tris, tags, size, spec, seed, wounds, groups):
     normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-12)
     image = np.zeros((size * size, 3), np.uint8)
     filled = np.zeros(size * size, bool)
-    image[pixel] = paint(where, tag, spec, seed, wounds, occlusion_at(where, normal, groups))
+    image[pixel] = colour(where, normal, tag)
     filled[pixel] = True
     image, filled = image.reshape(size, size, 3), filled.reshape(size, size)
     near = distance_transform_edt(~filled, return_distances=False, return_indices=True)
@@ -886,6 +890,8 @@ def bake(pos, nor, uv, tris, tags, size, spec, seed, wounds, groups):
 
 
 def build(name):
+    if name in PEOPLE:
+        return build_person(name)
     spec = ZOMBIES[name]
     female, girth, hollow, wound, features = spec[:5]
     seed = list(ZOMBIES).index(name) + 1
@@ -938,6 +944,12 @@ def build(name):
         add(v, f, tag, j, w, 1.6 if tag in (TOOTH, EYE) else 1.0)
 
     pos, tris, tags, joints, weight, scale = map(np.concatenate, (pos, tris, tags, joints, weight, scale))
+    return finish(pos, tris, tags, joints, weight, scale,
+                  lambda p, n, tag: paint(p, tag, spec, seed, wounds, occlusion_at(p, n, groups)))
+
+
+def finish(pos, tris, tags, joints, weight, scale, colour):
+    """Unfolds the whole body into one picture and paints it."""
     nor = vertex_normals(pos, tris)
 
     atlas = xatlas.Atlas()
@@ -949,8 +961,933 @@ def build(name):
     source, new_tris, uv = atlas[0]
     pos, nor, joints, weight = pos[source], nor[source], joints[source], weight[source]
     tris = new_tris.astype(int)
-    image = bake(pos, nor, uv, tris, tags, TEXTURE, spec, seed, wounds, groups)
+    image = bake(pos, nor, uv, tris, tags, TEXTURE, colour)
     return pos, nor, uv, tris, tags, joints, weight, image
+
+
+# --- people: bodies made of flesh and clothes ----------------------------------------------------
+#
+# The walkers and brutes. Flesh and each garment are fields of their own ("layers"), so a hem, a
+# cuff or a tear is a real step in the surface, and the painter asks the same layers what it is
+# painting. Bones named "Trunk" are picked by height.
+
+HEAD_AT = np.array((0, 1.600, 0.0))
+SKIN_TAG, LAYER_TAG, DRAPE_TAG, SHOE_TAG, LOCKS_TAG, TEETH_TAG, BALL_TAG, SOCKET_TAG = range(20, 28)
+
+
+class Loft:
+    """A trunk or garment: ellipses (y, half width, half depth, z) stacked up, flat at both ends.
+    `ragged` lets the lower end wander, in metres."""
+
+    def __init__(self, rings, bone="Trunk", ragged=0.0):
+        self.bone, self.rings, self.ragged = bone, np.array(sorted(map(tuple, rings)), float), ragged
+        y, wide, deep, z = self.rings.T
+        self.at = PchipInterpolator(y, self.rings[:, 1:], extrapolate=True)
+        self.lo = np.array((-wide.max(), y[0] - ragged, (z - deep).min()))
+        self.hi = np.array((wide.max(), y[-1], (z + deep).max()))
+
+    def sdf(self, p):
+        y = np.clip(p[..., 1], self.rings[0, 0], self.rings[-1, 0])
+        ring = self.at(y)
+        q = np.stack([p[..., 0], p[..., 2] - ring[..., 2]], -1)
+        r = np.maximum(ring[..., :2], 0.004)
+        a = np.linalg.norm(q / r, axis=-1)
+        d = np.where(a < 1e-4, -r.min(-1), a * (a - 1) / np.maximum(np.linalg.norm(q / r**2, axis=-1), 1e-6))
+        low = self.rings[0, 0] - self.ragged * noise(p * (1, 0.2, 1), 26, 3) if self.ragged else self.rings[0, 0]
+        return np.maximum(d, np.maximum(low - p[..., 1], p[..., 1] - self.rings[-1, 0]))
+
+
+class Sleeve(Cone):
+    """A cone cut flat at its far end: a cuff."""
+
+    def __init__(self, bone, a, b, ra, rb=None, ragged=0.0):
+        super().__init__(bone, a, b, ra, rb)
+        self.ragged = ragged
+
+    def sdf(self, p):
+        way = self.b - self.a
+        long = np.linalg.norm(way)
+        end = (p - self.a) @ (way / long) - long
+        if self.ragged:
+            end = end + self.ragged * noise(p * (1, 0.2, 1), 30, 5)
+        return np.maximum(super().sdf(p), end)
+
+
+class Between:
+    """Another shape, kept between two heights."""
+
+    def __init__(self, shape, low=-9.0, high=9.0):
+        self.shape, self.bone, self.low, self.high = shape, shape.bone, low, high
+        self.lo, self.hi = shape.lo.copy(), shape.hi.copy()
+        self.lo[1], self.hi[1] = max(self.lo[1], low), min(self.hi[1], high)
+
+    def sdf(self, p):
+        return np.maximum(self.shape.sdf(p), np.maximum(self.low - p[..., 1], p[..., 1] - self.high))
+
+
+class Opening:
+    """The front of an open garment, cut away: half as wide as `low` at height `y0`, `high` at `y1`."""
+
+    bone = "Trunk"
+
+    def __init__(self, y0, low, y1, high, z=0.0, x=0.0):
+        self.y0, self.low, self.y1, self.high, self.z, self.x = y0, low, y1, high, z, x
+        w = max(low, high)
+        self.lo, self.hi = np.array((x - w, y0 - 0.1, z)), np.array((x + w, y1 + 0.1, 0.4))
+
+    def sdf(self, p):
+        t = np.clip((p[..., 1] - self.y0) / (self.y1 - self.y0), 0, 1)
+        return np.maximum(np.abs(p[..., 0] - self.x) - (self.low + (self.high - self.low) * t), self.z - p[..., 2])
+
+
+class Layer:
+    """One material of a body. `wrinkle` is how deep its folds are, `look` how it is painted."""
+
+    def __init__(self, look, adds, cuts=(), k=0.018, wrinkle=0.0):
+        self.look, self.adds, self.cuts, self.k, self.wrinkle = look, list(adds), list(cuts), k, wrinkle
+
+    def sdf(self, p):
+        """Meant for a flat list of points."""
+        x, y = np.abs(p[:, 0]), p[:, 1]
+        # Arms and legs melt into the trunk at the joint only, never further down: a web of skin
+        # there would be torn when the limb lifts.
+        apart = np.clip((y - 1.350) / 0.05, 0.12, 1)
+        apart = np.where((x > 0.10) & (x < 0.215) & (y > 1.02) & (y < 1.40), apart, 1.0)
+        apart = np.where((x < 0.05) & (y < 0.88), 0.2, apart)
+        d = np.full(len(p), 1.0)
+
+        def near(s):
+            return np.flatnonzero(np.all((p > s.lo - self.k - 0.03) & (p < s.hi + self.k + 0.03), 1))
+
+        for s in self.adds:
+            at = near(s)
+            d[at] = smooth_min(d[at], s.sdf(p[at]), self.k * apart[at])
+        for s in self.cuts:
+            at = near(s)
+            d[at] = -smooth_min(-d[at], s.sdf(p[at]), 0.004)
+        if self.wrinkle:
+            at = np.flatnonzero(np.abs(d) < 0.03)
+            d[at] += self.wrinkle * folds(p[at])
+        return d
+
+
+def folds(p):
+    """Cloth hanging and bunching: -1 to 1."""
+    x, y, z = p.T
+    drape = noise(p * (1, 0.30, 1), 19, 40) - 0.5
+    slack = np.sin(y * 105 + 5 * noise(p, 11, 41) + 26 * np.abs(x) * np.sign(z))
+    # Bunched at elbow, knee and ankle.
+    arm = np.exp(-(((y - 1.17) / 0.07) ** 2)) * (np.abs(x) > 0.20)
+    leg = (np.exp(-(((y - 0.50) / 0.08) ** 2)) + np.exp(-(((y - 0.13) / 0.07) ** 2)) + 0.7 * np.exp(-(((y - 0.88) / 0.05) ** 2))) * (np.abs(x) < 0.21)
+    waist = 0.5 * np.exp(-(((y - 1.10) / 0.07) ** 2)) * (np.abs(x) < 0.2)
+    return np.clip(1.7 * drape + 0.55 * slack * np.clip(arm + leg + waist, 0, 1), -1, 1)
+
+
+class Slit:
+    """A thin slot cut through every layer, `at` the zombie's left at shoulder height and further out
+    below by `slope`. It parts an arm from the ribs and the legs from each other: were they one
+    piece there, lifting the limb would tear it."""
+
+    def __init__(self, s, at, slope, low, high):
+        self.s, self.at, self.slope, self.low, self.high = s, at, slope, low, high
+
+    def beyond(self, p):
+        """How far past the slot's middle a point lies, away from the body."""
+        return p[:, 0] * self.s - self.at - (AT["LeftArm"][1] - p[:, 1]) * self.slope
+
+    def sdf(self, p):
+        return np.maximum(np.abs(self.beyond(p)) - 0.007, np.maximum(self.low - p[:, 1], p[:, 1] - self.high))
+
+
+def slits(arms):
+    """`arms` is (sleeve radius, how far the arm stands off) of the left and right arm."""
+    arm, elbow = AT["LeftArm"], AT["LeftForeArm"]
+    slope = (elbow[0] - arm[0]) / (arm[1] - elbow[1])
+    return [Slit(s, arm[0] + out * 0.75 - r - 0.004, slope, 0.94, 1.365) for s, (r, out) in zip((1, -1), arms)] + [Slit(1, 0.0, 0.0, 0.10, 0.815)]
+
+
+class Wounds:
+    """Cuts through every layer, and what shows inside (`inside` layers are not cut)."""
+
+    def __init__(self, cuts=(), inside=()):
+        self.cuts, self.inside, self.gaps = list(cuts), list(inside), []
+
+
+def body_sdf(p, layers, wounds):
+    d = np.min([l.sdf(p) for l in layers], 0)
+    for w in wounds.gaps + wounds.cuts:
+        d = -smooth_min(-d, w.sdf(p), 0.006)
+    for l in wounds.inside:
+        d = smooth_min(d, l.sdf(p), 0.004)
+    return d
+
+
+def mesh_of(sdf, lo, hi, triangles, voxel):
+    """`surface`, for a field given as a function."""
+    axes = [np.arange(lo[i] - 0.03, hi[i] + 0.03 + voxel, voxel) for i in range(3)]
+    shape = [len(a) for a in axes]
+    p = np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3)
+    d = np.concatenate([sdf(part) for part in np.array_split(p, len(p) // 400000 + 1)]).reshape(shape)
+    v, f, _, _ = marching_cubes(d, 0.0, spacing=(voxel,) * 3)
+    v, f = (v + [a[0] for a in axes]).astype(np.float32), f.astype(np.int32)
+    # Crumbs of cloth smaller than a coin are no use to anyone.
+    _, piece = connected_components(coo_matrix((np.ones(len(f) * 2), (f[:, :2].ravel(), f[:, 1:].ravel())), (len(v),) * 2), directed=False)
+    size = np.bincount(piece[f[:, 0]])
+    f = f[size[piece[f[:, 0]]] > 0.02 * len(f)]
+    used, f = np.unique(f, return_inverse=True)
+    v, f = v[used], f.reshape(-1, 3).astype(np.int32)
+    if len(f) > triangles:
+        v, f = fast_simplification.simplify(v, f, 1 - triangles / len(f), agg=3)
+    v, f = v.astype(float), f.astype(int)
+    if np.einsum("ij,ij->i", v[f[:, 0]], np.cross(v[f[:, 1]], v[f[:, 2]])).sum() < 0:
+        f = f[:, ::-1]
+    return v, f
+
+
+def box_of(shapes):
+    return np.min([s.lo for s in shapes], 0), np.max([s.hi for s in shapes], 0)
+
+
+class Strap:
+    """A flat band over one shoulder, `thick` off the skin that `shapes` make when melted by `k`."""
+
+    bone = "Spine2"
+
+    def __init__(self, shapes, k, x0, x1, low, thick):
+        self.skin, self.x0, self.x1, self.low, self.thick = Layer("skin", shapes, k=k), x0, x1, low, thick
+        self.lo, self.hi = np.array((x0, low, -0.30)), np.array((x1, 1.70, 0.30))
+
+    def sdf(self, p):
+        band = np.maximum(self.x0 - p[:, 0], p[:, 0] - self.x1)
+        return np.maximum(self.skin.sdf(p) - self.thick, np.maximum(band, self.low - p[:, 1]))
+
+
+def drape(rings, around, rng, ragged=0.03, gap=0.0, tears=(), thick=0.012, flutes=0.10):
+    """A skirt or the tails of a coat: one closed thick sheet round both legs, from the first ring
+    (y, half width, half depth, z) to the last. `gap` is the opening at the front, in radians each
+    way; `tears` are (angle, height, half width) notches in the hem."""
+    rings = np.array(rings, float)
+    closed = gap == 0
+    angles = np.linspace(gap, 2 * np.pi - gap, around, endpoint=not closed)
+    deep = np.linspace(0, 1, len(rings))
+    hem = rng.uniform(-ragged, ragged, around)
+    for at, height, half in tears:
+        hem += height * np.clip(1 - np.abs(np.angle(np.exp(1j * (angles - at)))) / half, 0, 1)
+    wave = np.sin(angles * 7 + rng.uniform(0, 6)) + 0.6 * np.sin(angles * 4 + rng.uniform(0, 6))
+    layers = []
+    for inset in (0.0, thick):
+        rows = []
+        for t, (y, wide, back, z) in zip(deep, rings):
+            out = 1 + flutes * t * wave
+            rows.append(np.stack([np.sin(angles) * (wide * out - inset), y + hem * t**2, z + np.cos(angles) * (back * out - inset)], 1))
+        layers.append(np.array(rows))
+    v = np.concatenate([l.reshape(-1, 3) for l in layers])
+    rows, n = len(rings), len(rings) * around
+    f = []
+    steps = around if closed else around - 1
+
+    def quad(a, b, c, d):
+        f.extend([(a, b, c), (a, c, d)])
+
+    for j in range(rows - 1):
+        for i in range(steps):
+            a, b = j * around + i, j * around + (i + 1) % around
+            quad(a, a + around, b + around, b)
+            quad(n + a, n + b, n + b + around, n + a + around)
+        if not closed:
+            for i, flip in ((0, False), (around - 1, True)):
+                a = j * around + i
+                edge = (a, n + a, n + a + around, a + around)
+                quad(*(edge[::-1] if flip else edge))
+    for i in range(steps):
+        a, b = i, (i + 1) % around
+        quad(a, b, n + b, n + a)
+        a, b = a + (rows - 1) * around, b + (rows - 1) * around
+        quad(a, n + a, n + b, b)
+    f = np.array(f)
+    joints, weight = np.zeros((len(v), 4), int), np.zeros((len(v), 4))
+    joints[:, :3] = [NAMES.index(b) for b in ("Hips", "LeftUpLeg", "RightUpLeg")]
+    weight[:, :3] = over_legs(v, 0.32, 1.02, 0.16)
+    return v, f, joints, weight
+
+
+def over_legs(v, wide, top, deep):
+    """How much cloth round both legs follows the hips, the left and the right thigh: shared evenly
+    across `wide` metres, and from the hips at height `top` to the legs `deep` below it."""
+    left = np.clip(0.5 + v[:, 0] / wide, 0, 1)
+    legs = np.clip((top - v[:, 1]) / deep, 0, 1)
+    return np.stack([1 - legs, legs * left, legs * (1 - left)], 1)
+
+
+def even_weights(v, f, shapes, reach=1.0, arm_slits=()):
+    """Every vertex first follows the bone it lies on alone; that is then spread along the surface,
+    never through the air: by about 2 cm at an elbow and 5 cm at the armpit and hip."""
+    used = sorted({s.bone for s in shapes}, key=str)
+    d = np.stack([np.min([s.sdf(v) for s in shapes if s.bone == b], 0) for b in used], 1)
+    for slit in arm_slits:  # an arm that overlapped the ribs before the slot was cut
+        side, beside = "Left" if slit.s > 0 else "Right", (v[:, 1] < slit.high) & (v[:, 1] > slit.low)
+        of_arm = np.array([b in (side + "Arm", side + "ForeArm") for b in used])
+        d[np.ix_(beside & (slit.beyond(v) < 0), of_arm)] = 9
+        d[np.ix_(beside & (slit.beyond(v) > 0), ~of_arm)] = 9
+    nearest = d.argmin(1)
+    trunk = np.array(("Hips", "Spine", "Spine1", "Spine2", "Neck"))[np.searchsorted((1.055, 1.18, 1.30, 1.505), v[:, 1])]
+    owner = [NAMES.index(trunk[i] if used[n] == "Trunk" else used[n]) for i, n in enumerate(nearest)]
+    first = np.zeros((len(v), len(NAMES)))
+    first[np.arange(len(v)), owner] = 1
+    # Whatever hangs below the hips goes with the legs it hangs over.
+    if "Trunk" in used:
+        hangs = np.flatnonzero((nearest == used.index("Trunk")) & (v[:, 1] < 1.0))
+        first[hangs] = 0
+        first[np.ix_(hangs, [NAMES.index(b) for b in ("Hips", "LeftUpLeg", "RightUpLeg")])] = over_legs(v[hangs], 0.24, 1.0, 0.12)
+
+    def by(joint):
+        return np.min([np.linalg.norm(v - AT[side + joint], axis=1) for side in ("Left", "Right")], 0)
+
+    soft = np.full(len(v), 0.020)
+    soft = np.where(np.abs(v[:, 0]) < 0.19, np.where(v[:, 1] > 1.02, 0.036, soft), soft)
+    soft = np.maximum(soft, 0.064 * np.clip(2 - by("Arm") / 0.11, 0, 1))
+    soft = np.maximum(soft, 0.058 * np.clip(2 - by("UpLeg") / 0.13, 0, 1))
+    soft = np.where(by("HandMiddle1") < 0.13, 0.008, soft)
+    soft = np.where(v[:, 1] > 1.53, 0.012, soft) * reach
+    a, b = np.unique(np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1), axis=0).T
+    pull = (np.minimum(soft[a], soft[b]) / np.maximum(np.linalg.norm(v[a] - v[b], axis=1), 0.003)) ** 2
+    links = coo_matrix((np.concatenate([pull, pull]), (np.concatenate([a, b]), np.concatenate([b, a]))), (len(v),) * 2).tocsr()
+    system = diags(1 + np.asarray(links.sum(1)).ravel()) - links
+    full = np.clip(splu(system.tocsc()).solve(first), 0, 1)
+    joints = np.argsort(full, 1)[:, ::-1][:, :4]
+    top = np.take_along_axis(full, joints, 1)
+    top[top < 0.03] = 0
+    return joints, top / top.sum(1, keepdims=True)
+
+
+# --- people: flesh --------------------------------------------------------------------------------
+
+
+def both(make):
+    return [shape for side, s in (("Left", 1), ("Right", -1)) for shape in make(side, s)]
+
+
+def grown(rings, by, low=None, high=None, **more):
+    """A garment over a trunk: its rings `by` thicker, cut to a height."""
+    rings = np.array(sorted(rings), float)
+    at = PchipInterpolator(rings[:, 0], rings[:, 1:])
+    low, high = rings[0, 0] if low is None else low, rings[-1, 0] if high is None else high
+    ys = np.linspace(low, high, 9)
+    by = np.interp(ys, *np.array(sorted(by)).T) if isinstance(by, (list, tuple)) else by
+    out = at(np.clip(ys, rings[0, 0], rings[-1, 0]))
+    return Loft(np.column_stack([ys, out[:, 0] + by, out[:, 1] + by, out[:, 2]]), **more)
+
+
+def arm_flesh(side, s, r, out=0.0, drop=0.0):
+    """Shoulder to wrist. `r` is (shoulder, upper arm, elbow, forearm, wrist), `out` pushes the
+    flesh away from the body, `drop` lowers the shoulder."""
+    push = np.array((s * out, 0, 0))
+    arm, elbow, hand = AT[side + "Arm"] + (0, -drop, 0), AT[side + "ForeArm"], AT[side + "Hand"]
+    mid = arm + (elbow - arm) * 0.45 + push + (0, 0, 0.004)
+    fore = elbow + (hand - elbow) * 0.28 + push * 0.8
+    return [
+        Ball(side + "Arm", arm + push * 0.5 + (s * 0.004, -0.022, 0), (r[0], r[0] * 1.15, r[0] * 1.05)),
+        Cone(side + "Arm", arm + push * 0.5 + (0, -0.02, 0), mid, r[0] * 0.9, r[1]),
+        Cone(side + "Arm", mid, elbow + push * 0.5, r[1], r[2]),
+        Cone(side + "ForeArm", elbow + push * 0.5, fore, r[2], r[3]),
+        Cone(side + "ForeArm", fore, fore + (hand - fore) * 0.65, r[3], r[4] * 1.18),
+        Cone(side + "ForeArm", fore + (hand - fore) * 0.65, hand, r[4] * 1.18, r[4]),
+    ]
+
+
+def leg_flesh(side, s, r):
+    """Hip to ankle. `r` is (thigh, knee, calf, ankle)."""
+    hip, knee, foot = AT[side + "UpLeg"], AT[side + "Leg"], AT[side + "Foot"]
+    calf = knee + (foot - knee) * 0.33 + (0, 0, -0.012)
+    return [
+        Cone(side + "UpLeg", hip + (0, -0.03, -0.004), knee + (0, 0.02, 0), r[0], r[1]),
+        Ball(side + "Leg", knee + (0, 0, 0.012), r[1] * 1.03),
+        Cone(side + "Leg", knee, calf, r[1], r[2]),
+        Cone(side + "Leg", calf, foot + (0, 0.01, 0), r[2], r[3]),
+    ]
+
+
+def shoulders(rise, r, low_side=0, drop=0.0):
+    """The slope from neck to arm. The low side hangs `drop` lower."""
+    return both(lambda side, s: [
+        Cone(side + "Shoulder", (s * 0.045, 1.490 + rise, -0.022), (s * 0.165, 1.447 - drop * (s == low_side), -0.014), r, r * 0.95)])
+
+
+def trouser_leg(side, s, r, end=0.075, ragged=0.0):
+    """`r` is (thigh, knee, hem); `end` is the height of the hem."""
+    hip, knee, foot = AT[side + "UpLeg"], AT[side + "Leg"], AT[side + "Foot"]
+    out = [Cone(side + "UpLeg", hip + (0, -0.03, -0.004), knee + (0, 0.01, 0.006), r[0], r[1])]
+    if end < 0.5:
+        t = (knee[1] - end) / (knee[1] - foot[1])
+        calf = knee + (foot - knee) * 0.33 + (0, 0, -0.008)
+        if t < 0.4:
+            return out + [Sleeve(side + "Leg", knee + (0, 0.01, 0.006), knee + (foot - knee) * t + (0, 0, -0.008), r[1], r[2], ragged)]
+        return out + [Cone(side + "Leg", knee + (0, 0.01, 0.006), calf, r[1], (r[1] + r[2]) / 2), Sleeve(side + "Leg", calf, knee + (foot - knee) * t, (r[1] + r[2]) / 2, r[2], ragged)]
+    t = (hip[1] - end) / (hip[1] - knee[1])
+    return [Sleeve(side + "UpLeg", hip + (0, -0.03, -0.004), hip + (knee - hip) * t, r[0], r[2], ragged)]
+
+
+def sleeve(side, s, r, end=1.0, out=0.0, drop=0.0, ragged=0.0):
+    """`r` is (shoulder, upper arm, elbow, cuff). `end` 0 to 1 is down the upper arm, 1 to 2 down the forearm."""
+    push = np.array((s * out, 0, 0))
+    arm, elbow, hand = AT[side + "Arm"] + (0, -drop, 0), AT[side + "ForeArm"], AT[side + "Hand"]
+    top = Ball(side + "Arm", arm + push * 0.5 + (s * 0.003, -0.020, 0), (r[0], r[0] * 1.12, r[0] * 1.04))
+    start = arm + push * 0.5 + (0, -0.02, 0)
+    if end <= 1:
+        return [top, Sleeve(side + "Arm", start, start + (elbow + push - start) * end, r[0] * 0.92, r[3], ragged)]
+    mid = arm + (elbow - arm) * 0.5 + push
+    return [top, Cone(side + "Arm", start, mid, r[0] * 0.92, r[1]), Cone(side + "Arm", mid, elbow + push * 0.5, r[1], r[2]),
+            Sleeve(side + "ForeArm", elbow + push * 0.5, elbow + (hand - elbow) * (end - 1), r[2], r[3], ragged)]
+
+
+def shirt_collar(neck, r=0.0125, open_to=1.425, high=1.516):
+    """Turned down round a neck of radius `neck`, its points at the front."""
+    out, back = neck + 0.010, -0.016
+    ring = lambda a, lower=0.0, more=0.0: np.array((np.sin(a) * (out + more), high - lower, back - np.cos(a) * (out + more)))
+    return both(lambda side, s: [
+        Cone("Spine2", ring(0), ring(s * 0.8, 0.003), r), Cone("Spine2", ring(s * 0.8, 0.003), ring(s * 1.6, 0.016), r),
+        Cone("Spine2", ring(0, 0.022, 0.010), ring(s * 0.8, 0.025, 0.010), r), Cone("Spine2", ring(s * 0.8, 0.025, 0.010), ring(s * 1.6, 0.038, 0.010), r),
+        Cone("Spine2", ring(s * 1.6, 0.016), (s * 0.022, open_to + 0.022, 0.084), r),
+        Cone("Spine2", ring(s * 1.6, 0.038, 0.010), (s * 0.052, open_to - 0.016, 0.100), r, r * 0.6),
+        Cone("Spine2", (s * 0.022, open_to + 0.022, 0.084), (s * 0.052, open_to - 0.016, 0.100), r, r * 0.6)])
+
+
+def fingers(side, s, thick, claw):
+    """A hand on its own, meshed finer than the body so the fingers stay apart."""
+    at = lambda n: AT[side + n]
+    palm = at("Hand") + (s * 0.006, -0.036, -0.003)
+    adds = [Cone(side + "Hand", at("Hand") + (-s * 0.018, 0.062, -0.006), at("Hand") + (0, -0.01, 0), 0.0175 * thick, 0.0225 * thick),
+            Ball(side + "Hand", palm, (0.0155 * thick, 0.050, 0.038 * thick**0.7)),
+            Cone(side + "Hand", at("Hand") + (0, -0.012, 0.012), at("HandThumb1") + (0, -0.012, 0.004), 0.015 * thick, 0.0115 * thick)]
+    for finger in ("Index", "Middle", "Ring", "Pinky", "Thumb"):
+        joints = [at(f"Hand{finger}{i}") for i in (1, 2, 3)]
+        reach = 0.85 if finger != "Pinky" else 0.7
+        tip = joints[2] + (joints[2] - joints[1]) * reach
+        size = min(thick, 1.24) * {"Pinky": 0.85, "Thumb": 1.15}.get(finger, 1.0)
+        if finger != "Thumb":
+            adds.append(Cone(side + "Hand", at("Hand") + (joints[0] - at("Hand")) * 0.5, joints[0], 0.0105 * size, 0.0098 * size))
+        for i, (a, b, ra, rb) in enumerate(zip(joints, joints[1:] + [tip], (0.0098, 0.0086, 0.0078), (0.0086, 0.0078, 0.0062))):
+            adds.append(Cone(f"{side}Hand{finger}{i + 1}", a, b, ra * size, rb * size))
+        way = (tip - joints[2]) / np.linalg.norm(tip - joints[2])
+        adds.append(Cone(f"{side}Hand{finger}3", tip, tip + way * claw + (-s * claw * 0.25, 0, claw * 0.2), 0.0060 * size, 0.0036))
+    return adds
+
+
+def bare_foot(side, s, size=1.0):
+    ankle, ball = AT[side + "Foot"], AT[side + "ToeBase"]
+    adds = [Cone(side + "Leg", ankle + (0, 0.085, 0.003), ankle + (0, 0.02, 0), 0.029 * size, 0.031 * size),
+            Ball(side + "Foot", ankle + (0, -0.048, -0.022), (0.031 * size, 0.040, 0.034 * size)),
+            Cone(side + "Foot", ankle + (0, -0.012, 0.005), ball + (0, 0.002, -0.012), 0.032 * size, 0.026 * size),
+            Cone(side + "Foot", ball + (s * 0.016, -0.008, -0.055), ball + (s * 0.020, -0.012, 0.0), 0.020 * size),
+            Cone(side + "Foot", ball + (-s * 0.018, -0.004, -0.02), ball + (-s * 0.018, -0.010, 0.012), 0.022 * size)]
+    for i, (x, z, r) in enumerate(((-0.024, 0.080, 0.0125), (-0.004, 0.078, 0.0085), (0.012, 0.068, 0.0082), (0.026, 0.055, 0.0078), (0.039, 0.040, 0.0078))):
+        root = ball + (s * x * 0.85 * size, -0.012, 0.008)
+        adds.append(Cone(side + "ToeBase", root, ball + (s * x * size, -0.020, z), r * 1.1 * size, r * size))
+    return [Between(a, low=0.002) for a in adds]
+
+
+def shoe(side, s, size=1.0, shaft=0.15):
+    """A worn work boot with a thick sole; `shaft` is how high it goes."""
+    ankle, ball, toe = AT[side + "Foot"], AT[side + "ToeBase"], AT[side + "Toe_End"]
+    heel = ankle + (0, -0.045, -0.018)
+    upper = [Cone(side + "Foot", heel, ball + (0, 0.012, -0.01), 0.041 * size, 0.043 * size),
+             Cone(side + "Foot", ankle + (0, -0.015, 0.0), ball + (0, 0.020, -0.02), 0.043 * size, 0.034 * size),
+             Cone(side + "ToeBase", ball + (0, 0.010, 0.0), toe + (-s * 0.002, 0.008, -0.022), 0.043 * size, 0.036 * size),
+             Between(Cone(side + "Leg", ankle + (0, 0.13, 0.0), ankle + (0, -0.02, 0.0), 0.045 * size, 0.042 * size), high=shaft)]
+    sole = [Cone(side + "Foot", heel + (0, -0.035, 0), ball + (0, -0.02, 0), 0.046 * size, 0.050 * size),
+            Cone(side + "ToeBase", ball + (0, -0.02, 0), toe + (-s * 0.002, -0.015, -0.018), 0.050 * size, 0.043 * size)]
+    return [Between(a, low=0.004) for a in upper], [Between(a, low=0.0, high=0.030) for a in sole]
+
+
+# What makes a face. Lengths in metres at the size of the head before `size`.
+FACE = {"wide": 1.0, "long": 0.0, "brow": 0.013, "cheek": 0.017, "hollow": 0.8, "nose": 1.0, "nose_x": 0.0, "jaw": 1.0, "chin": 0.017,
+        "open": 5.0, "mouth": 0.026, "ears": 1.0, "size": 1.0, "neck": 0.050, "wounds": (), "eyes": (1, -1), "at": (0, 0, 0)}
+
+
+def face_place(face):
+    """Where a point of the plain head goes on this one."""
+    return lambda p: HEAD_AT + face["at"] + (np.asarray(p, float) - HEAD_AT) * face["size"]
+
+
+def swing_jaw(p, degrees):
+    hinge, a = np.array((0, 1.650, 0.008)), np.radians(degrees)
+    x, y, z = np.asarray(p, float) - hinge
+    return hinge + (x, y * np.cos(a) - z * np.sin(a), y * np.sin(a) + z * np.cos(a))
+
+
+def face_shapes(face):
+    """(adds, cuts, wounds) of a head in one piece: skull, nose, lips, jaw, ears and neck."""
+    w, down, jaw = face["wide"], -face["long"], face["jaw"]
+    move = lambda p: swing_jaw(np.array(p, float) + (0, down * 0.6, 0), face["open"])
+    adds = [
+        Ball("Head", (0, 1.714, -0.004), (0.073 * w, 0.086, 0.091)),
+        Ball("Head", (0, 1.662, 0.034), (0.058 * w, 0.066, 0.056)),
+        Cone("Head", (-0.040 * w, 1.703, 0.074), (0.040 * w, 1.703, 0.074), face["brow"]),
+        Cone("Head", (0, 1.697, 0.084), (face["nose_x"], 1.662, 0.099), 0.0075, 0.0105 * face["nose"]),
+        Ball("Head", (0, 1.634 + down * 0.5, 0.070), (0.031, 0.020, 0.026)),
+        Cone("Head", (-face["mouth"] * 0.8, 1.6265 + down * 0.6, 0.086), (face["mouth"] * 0.8, 1.6265 + down * 0.6, 0.086), 0.0072),
+        Ball("Jaw", move((0, 1.604, 0.044)), (0.040 * jaw, 0.022, 0.044)),
+        Ball("Jaw", move((0, 1.583, 0.076)), face["chin"]),
+        Cone("Jaw", move((-face["mouth"] * 0.7, 1.609, 0.084)), move((face["mouth"] * 0.7, 1.609, 0.084)), 0.0078),
+        Cone("Neck", (0, 1.462, -0.020), (0, 1.560, -0.010), face["neck"] * 1.04, face["neck"]),
+        Cone("Neck", (0, 1.560, -0.010), (0, 1.640, -0.014), face["neck"], face["neck"] * 0.96),
+    ]
+    cuts = [Ball("Head", (0, 1.6175 + down * 0.6 - face["open"] * 0.0006, 0.080),
+                 (face["mouth"] * 1.02, 0.0035 + face["open"] * 0.00085, 0.030))]
+    for s in (1, -1):
+        adds += [
+            Ball("Head", (s * 0.046 * w, 1.664, 0.064), face["cheek"]),
+            Ball("Head", (face["nose_x"] + s * 0.0095, 1.6585, 0.092), 0.0078 * face["nose"]),
+            Cone("Jaw", move((s * 0.055 * jaw, 1.645, 0.010)), move((s * 0.045 * jaw, 1.598, 0.036)), 0.0155),
+            Cone("Jaw", move((s * 0.045 * jaw, 1.598, 0.036)), move((s * 0.014, 1.583, 0.076)), 0.0155, 0.0135),
+            Ball("Head", (s * 0.074 * w, 1.674, -0.004), (0.009 * face["ears"], 0.025 * face["ears"], 0.015)),
+        ]
+        cuts += [Ball("Head", (s * 0.031, 1.684, 0.098), (0.0195, 0.0135, 0.027)),
+                 Ball("Head", (s * 0.074 * w, 1.632, 0.066), (0.012 + 0.012 * face["hollow"], 0.024, 0.030))]
+    place, size = face_place(face), face["size"]
+    wounds = [Ball("Head", c, r) for c, r in face["wounds"]]
+    for shape in adds + cuts + wounds:
+        if isinstance(shape, Cone):
+            shape.__init__(shape.bone, place(shape.a) if shape.bone != "Neck" else shape.a, place(shape.b) if shape.bone != "Neck" else shape.b,
+                           shape.ra * (size if shape.bone != "Neck" else 1), shape.rb * (size if shape.bone != "Neck" else 1))
+        else:
+            shape.__init__(shape.bone, place(shape.c), shape.r * size)
+    return adds, cuts, wounds
+
+
+def face_bits(face, rng):
+    """(vertices, triangles, tag, bone): teeth and eyes."""
+    place, down, out = face_place(face), -face["long"] * 0.6, []
+    for bone, y, way, count in (("Head", 1.6235, -1, 7), ("Jaw", 1.6095, 1, 6)):
+        for x in np.linspace(-0.82, 0.82, count) * face["mouth"]:
+            if rng.random() < 0.16:
+                continue
+            z = 0.0835 - 14 * x * x
+            path = [(x, y + down - way * 0.004, z - 0.003), (x * 1.02, y + down + way * rng.uniform(0.0055, 0.0085), z)]
+            if bone == "Jaw":
+                path = [swing_jaw(p, face["open"]) for p in path]
+            v, f = tube(path, [0.0044, 0.0026], 4)
+            out.append((place(v), f, TEETH_TAG, bone))
+    for s in face["eyes"]:
+        eye = np.array((s * 0.031, 1.6845, 0.066))
+        out.append((*tube(place([eye, eye + (0, 0, 0.008), eye + (0, -0.0005, 0.0125)]), np.array((0.0145, 0.0125, 0.0055)) * face["size"], 8), BALL_TAG, "Head"))
+        out.append((*tube(place([eye + (0, -0.0005, 0.010), eye + (0, -0.0008, 0.0145)]), np.array((0.0066, 0.0046)) * face["size"], 7), EYE, "Head"))
+    return out
+
+
+def locks(cap, clumps, face, clear=0.030):
+    """Hair: a cap over the skull and big clumps, (points, thickness), melted into one closed shape."""
+    place, size = face_place(face), face["size"]
+    w = face["wide"]
+    adds = [Ball("Head", place((0, 1.717, -0.009)), np.array((0.073 * w + cap, 0.086 + cap, 0.090 + cap)) * size)]
+    for points, thick in clumps:
+        points = place(smooth_path(points, 2)) if len(points) > 2 else place(points)
+        r = np.interp(np.linspace(0, 1, len(points)), (0, 0.35, 1), (0.8, 1.0, 0.28)) * thick * size
+        adds += [Cone("Head", a, b, ra, rb) for a, b, ra, rb in zip(points, points[1:], r, r[1:])]
+    # Clear of the face, the ears and the inside of the head.
+    cuts = [Ball("Head", place((0, 1.655, 0.100)), np.array((0.062 * w, 0.075 - clear + 0.03, 0.085)) * size)]
+    return adds, cuts
+
+
+# --- people: the six ------------------------------------------------------------------------------
+
+# Trunks, as (height, half width, half depth, z).
+MAN = [(0.880, 0.135, 0.098, -0.012), (0.955, 0.160, 0.112, -0.010), (1.060, 0.148, 0.106, -0.004), (1.160, 0.143, 0.104, -0.004),
+       (1.270, 0.154, 0.112, -0.008), (1.360, 0.158, 0.110, -0.012), (1.430, 0.142, 0.088, -0.016), (1.490, 0.080, 0.062, -0.018)]
+WOMAN = [(0.880, 0.142, 0.100, -0.014), (0.950, 0.163, 0.112, -0.014), (1.050, 0.136, 0.096, -0.006), (1.140, 0.118, 0.086, -0.004),
+         (1.250, 0.130, 0.094, -0.008), (1.340, 0.140, 0.098, -0.012), (1.420, 0.126, 0.078, -0.016), (1.480, 0.070, 0.054, -0.018)]
+
+
+def chest(size, y=1.318, x=0.060, z=0.072):
+    return both(lambda side, s: [Ball("Trunk", (s * x, y, z), (size, size * 0.95, size * 0.85))])
+
+
+def ribs(side, ys, wide, deep, r=0.0085):
+    """Bare ribs across a hole, both ends sunk in the flesh."""
+    out = []
+    for y in ys:
+        path = smooth_path([(side * 0.012, y - 0.016, deep * 0.90), (side * wide * 0.55, y - 0.004, deep), (side * wide, y + 0.008, deep * 0.62)], 2)
+        out += [Cone("Trunk", a, b, r) for a, b in zip(path, path[1:])]
+    return out
+
+
+def entrails(centre, radius, count, rng, r=0.015):
+    """A tangle of gut that fills a hole and slides out of it."""
+    c = np.array(centre, float)
+    path = [c + rng.uniform(-1, 1, 3) * radius + (0, -i * 0.012, 0) for i in range(count)]
+    path = smooth_path(path, 3)
+    return [Cone("Trunk", a, b, r * (0.85 + 0.3 * rng.random())) for a, b in zip(path, path[1:])]
+
+
+def walker_male_a(rng):
+    """A working man of forty: check shirt hanging out, sleeves rolled, loose trousers, boots."""
+    low = dict(drop=0.026)
+    trunk = [(y, wide + 0.004, deep + 0.006 + 0.016 * np.exp(-((y - 1.08) / 0.09) ** 2), z + 0.010 * np.exp(-((y - 1.08) / 0.09) ** 2)) for y, wide, deep, z in MAN]
+    flesh = [Loft(trunk)] + shoulders(0.0, 0.040, 1, 0.026)
+    flesh += both(lambda side, s: arm_flesh(side, s, (0.049, 0.043, 0.035, 0.039, 0.0185), **(low if s == 1 else {})) + leg_flesh(side, s, (0.072, 0.047, 0.043, 0.028)))
+    trousers = [grown(trunk, 0.006, 0.890, 1.05)] + both(lambda side, s: trouser_leg(side, s, (0.088, 0.066, 0.064 if s == 1 else 0.060), 0.055, 0.02))
+    shirt = [grown(trunk, [(0.86, 0.040), (0.95, 0.031), (1.08, 0.019), (1.2, 0.017), (1.5, 0.010)], 0.865, 1.478, ragged=0.045)] + shoulders(0.0, 0.049, 1, 0.026)
+    shirt += both(lambda side, s: sleeve(side, s, (0.058, 0.054, 0.051, 0.052), 1.16 if s == 1 else 1.04, ragged=0.02, **(low if s == 1 else {})))
+    rolled = both(lambda side, s: [Sleeve(side + "ForeArm" if s == 1 else side + "Arm", *([AT[side + "ForeArm"] + (AT[side + "Hand"] - AT[side + "ForeArm"]) * t for t in ((0.05, 0.17) if s == 1 else (-0.09, 0.03))]), 0.0555)])
+    wound = Ball("Trunk", (-0.078, 1.265, 0.100), (0.058, 0.066, 0.060))
+    return {
+        "arms": ((0.062, 0), (0.055, 0)), "skin": (108, 97, 84), "hair": (38, 31, 25), "hand": (1.08, 0.004), "shoes": (1.02, 1.02), "shaft": 0.16,
+        "looks": {"trousers": ((44, 47, 52), "work"), "shirt": ((86, 50, 42), "check"), "collar": ((66, 38, 33), "plain"), "shoe": ((42, 33, 25), "leather")},
+        "layers": [Layer("skin", flesh, k=0.022), Layer("trousers", trousers, wrinkle=0.010, k=0.012),
+                   Layer("shirt", shirt + rolled, [Ball("Trunk", (-0.055, 0.875, 0.13), (0.055, 0.085, 0.08)), Opening(1.40, 0.004, 1.49, 0.034, 0.03)], wrinkle=0.009),
+                   Layer("collar", shirt_collar(0.053)),
+                   Layer("skin", [Cone("Neck", (0, 1.44, -0.018), (0, 1.52, -0.016), 0.050)])],
+        "wounds": Wounds([wound], [Layer("bone", ribs(-1, (1.295, 1.262, 1.229), 0.118, 0.106), k=0.004)]),
+        "face": FACE | {"brow": 0.0155, "nose": 1.2, "nose_x": 0.004, "jaw": 1.10, "chin": 0.019, "open": 6, "hollow": 0.6, "neck": 0.053,
+                        "wounds": (((0.050, 1.622, 0.070), (0.021, 0.015, 0.026)),)},
+        "locks": locks(0.011, [([(0.04, 1.795, 0.030), (0.055, 1.775, 0.055), (0.052, 1.752, 0.070)], 0.013), ([(-0.03, 1.80, 0.02), (-0.02, 1.79, 0.055), (0.0, 1.772, 0.078)], 0.015),
+                               ([(0.0, 1.70, -0.085), (0.01, 1.655, -0.082), (0.0, 1.615, -0.070)], 0.026)], FACE),
+    }
+
+
+def walker_male_b(rng):
+    """Thin, long-faced, in an open jacket much too big for him; opened belly, one trouser leg and shoe gone."""
+    trunk = [(y, wide - 0.018, deep - 0.012 - 0.012 * np.exp(-((y - 1.12) / 0.07) ** 2), z) for y, wide, deep, z in MAN]
+    flesh = [Loft(trunk)] + shoulders(0.0, 0.034, -1, 0.026)
+    side_drop = lambda s: 0.026 if s == -1 else 0.0
+    flesh += both(lambda side, s: arm_flesh(side, s, (0.042, 0.035, 0.030, 0.033, 0.0165), drop=side_drop(s)) + leg_flesh(side, s, (0.066, 0.045, 0.043, 0.026)))
+    trousers = [grown(trunk, 0.006, 0.890, 1.045)] + trouser_leg("Left", 1, (0.074, 0.055, 0.050), 0.055, 0.02) + trouser_leg("Right", -1, (0.074, 0.055, 0.062), 0.40, 0.05)
+    vest = [grown(trunk, 0.010, 0.985, 1.470, ragged=0.05)] + shoulders(0.0, 0.037, -1, 0.026)
+    coat = [grown(trunk, [(0.79, 0.060), (0.95, 0.046), (1.1, 0.045), (1.25, 0.036), (1.36, 0.030), (1.5, 0.018)], 0.790, 1.482, ragged=0.03)] + shoulders(0.004, 0.052, -1, 0.026)
+    coat += both(lambda side, s: sleeve(side, s, (0.064, 0.058, 0.055, 0.050), 1.90 if s == 1 else 1.62, drop=side_drop(s), ragged=0.03))
+    lapels = both(lambda side, s: [Cone("Trunk", (s * 0.062, 1.490, 0.010), (s * 0.075, 1.400, 0.092), 0.014, 0.017), Cone("Trunk", (s * 0.075, 1.400, 0.092), (s * 0.070, 1.255, 0.105), 0.017, 0.009),
+                                   Cone("Spine2", (0, 1.512, -0.068), (s * 0.055, 1.506, -0.040), 0.017), Cone("Spine2", (s * 0.055, 1.506, -0.040), (s * 0.062, 1.490, 0.010), 0.017, 0.015)])
+    belly = Ball("Trunk", (0.012, 1.105, 0.085), (0.062, 0.070, 0.062))
+    return {
+        "arms": ((0.058, 0), (0.065, 0)), "skin": (99, 96, 88), "hair": (58, 52, 44), "hand": (0.98, 0.010), "shoes": (0.98, None), "shaft": 0.10,
+        "looks": {"trousers": ((62, 55, 42), "work"), "vest": ((104, 98, 84), "plain"), "coat": ((40, 46, 38), "heavy"), "shoe": ((30, 27, 25), "leather")},
+        "layers": [Layer("skin", flesh, k=0.020), Layer("trousers", trousers, wrinkle=0.008, k=0.012), Layer("vest", vest, wrinkle=0.006),
+                   Layer("coat", coat + lapels, [Opening(0.78, 0.085, 1.40, 0.060, 0.0)], wrinkle=0.012),
+                   Layer("skin", [Cone("Neck", (0, 1.43, -0.018), (0, 1.52, -0.016), 0.043)])],
+        "wounds": Wounds([belly], [Layer("gut", entrails((0.012, 1.110, 0.082), (0.036, 0.034, 0.012), 9, rng) + [Cone("Trunk", (0.03, 1.07, 0.09), (0.036, 0.985, 0.112), 0.014, 0.012), Cone("Trunk", (0.036, 0.985, 0.112), (0.016, 0.955, 0.112), 0.012, 0.010)], k=0.004)]),
+        "face": FACE | {"wide": 0.93, "long": 0.012, "brow": 0.0125, "cheek": 0.018, "hollow": 1.25, "nose": 0.95, "jaw": 0.92, "chin": 0.015, "open": 17, "mouth": 0.025, "neck": 0.043, "ears": 1.1},
+        "locks": locks(0.006, [([(0.045, 1.79, -0.01), (0.079, 1.745, 0.005), (0.081, 1.690, -0.005)], 0.015), ([(-0.045, 1.79, -0.01), (-0.079, 1.745, 0.0), (-0.080, 1.675, -0.012)], 0.017),
+                               ([(0.03, 1.74, -0.085), (0.034, 1.65, -0.092), (0.026, 1.565, -0.080)], 0.030), ([(-0.03, 1.74, -0.085), (-0.036, 1.65, -0.090), (-0.034, 1.545, -0.078)], 0.030),
+                               ([(-0.02, 1.80, 0.02), (0.02, 1.795, 0.060), (0.042, 1.755, 0.078)], 0.013)], FACE | {"wide": 0.93}),
+    }
+
+
+def walker_female_a(rng):
+    """A woman in a long open cardigan over a vest and trousers; long hair over her face."""
+    trunk = WOMAN
+    flesh = [Loft(trunk)] + shoulders(-0.004, 0.033, 1, 0.018) + chest(0.044)
+    drop = lambda s: 0.018 if s == 1 else 0.0
+    flesh += both(lambda side, s: arm_flesh(side, s, (0.041, 0.035, 0.029, 0.031, 0.0155), drop=drop(s)) + leg_flesh(side, s, (0.075, 0.044, 0.038, 0.025)))
+    trousers = [grown(trunk, 0.005, 0.890, 1.05)] + both(lambda side, s: trouser_leg(side, s, (0.080, 0.055, 0.044), 0.10 if s == 1 else 0.16, 0.03))
+    vest = [grown(trunk, 0.007, 0.960, 1.400, ragged=0.03)] + chest(0.050) + both(lambda side, s: [Cone("Spine2", (s * 0.075, 1.38, 0.070), (s * 0.085, 1.46, 0.0), 0.017), Cone("Spine2", (s * 0.085, 1.46, 0.0), (s * 0.075, 1.39, -0.085), 0.017)])
+    knit = [grown(trunk, [(0.93, 0.034), (1.05, 0.042), (1.14, 0.046), (1.3, 0.030), (1.5, 0.018)], 0.930, 1.474)] + shoulders(-0.002, 0.048, 1, 0.018) + chest(0.056)
+    knit += both(lambda side, s: sleeve(side, s, (0.056, 0.053, 0.052, 0.054), 1.97 if s == 1 else 1.86, drop=drop(s), ragged=0.02))
+    edge = both(lambda side, s: [Cone("Trunk", (s * 0.058, 1.480, -0.035), (s * 0.068, 1.440, 0.050), 0.016), Cone("Trunk", (s * 0.068, 1.440, 0.050), (s * 0.078, 1.300, 0.118), 0.016),
+                                 Cone("Trunk", (s * 0.078, 1.300, 0.118), (s * 0.080, 1.100, 0.118), 0.016), Cone("Trunk", (s * 0.080, 1.100, 0.118), (s * 0.084, 0.945, 0.124), 0.016), Cone("Trunk", (s * 0.058, 1.480, -0.035), (0, 1.488, -0.066), 0.016)])
+    side = Ball("Trunk", (0.112, 1.165, 0.062), (0.052, 0.062, 0.055))
+    return {
+        "arms": ((0.061, 0), (0.054, 0)), "skin": (112, 103, 90), "hair": (46, 32, 24), "hand": (0.90, 0.008), "shoes": (0.93, 0.93), "shaft": 0.085,
+        "looks": {"trousers": ((38, 40, 50), "denim"), "vest": ((112, 104, 92), "plain"), "knit": ((82, 72, 60), "knit"), "shoe": ((52, 46, 42), "leather")},
+        "layers": [Layer("skin", flesh, k=0.020), Layer("trousers", trousers, wrinkle=0.006, k=0.012), Layer("vest", vest, wrinkle=0.005),
+                   Layer("knit", knit + edge, [Opening(0.92, 0.080, 1.40, 0.062, 0.0)], wrinkle=0.009),
+                   Layer("skin", [Cone("Neck", (0, 1.42, -0.018), (0, 1.52, -0.016), 0.041)])],
+        "wounds": Wounds([side], [Layer("bone", ribs(1, (1.195, 1.165), 0.150, 0.085, 0.0075), k=0.004)]),
+        "drape": ("knit", dict(rings=[(1.020, 0.172, 0.126, -0.013), (0.930, 0.202, 0.150, -0.014), (0.780, 0.212, 0.162, -0.016), (0.610, 0.220, 0.172, -0.020), (0.440, 0.228, 0.180, -0.026)],
+                               around=22, gap=0.50, ragged=0.035, tears=((2.2, 0.15, 0.25), (4.4, 0.10, 0.2)), flutes=0.055)),
+        "face": FACE | {"wide": 0.96, "brow": 0.010, "cheek": 0.0195, "hollow": 0.55, "nose": 0.85, "jaw": 0.90, "chin": 0.0145, "open": 3, "mouth": 0.022, "neck": 0.042, "ears": 0.8},
+        "locks": locks(0.012, [([(0.035, 1.80, 0.02), (0.086, 1.72, 0.040), (0.090, 1.600, 0.035), (0.083, 1.470, 0.055)], 0.024), ([(-0.03, 1.80, 0.02), (-0.074, 1.735, 0.062), (-0.066, 1.620, 0.082), (-0.060, 1.450, 0.092)], 0.025),
+                               ([(0.05, 1.77, -0.05), (0.092, 1.67, -0.040), (0.098, 1.53, -0.045), (0.088, 1.370, -0.075)], 0.034), ([(-0.05, 1.77, -0.05), (-0.092, 1.67, -0.040), (-0.100, 1.52, -0.040), (-0.095, 1.400, -0.070)], 0.034),
+                               ([(0.0, 1.78, -0.08), (0.02, 1.66, -0.105), (0.02, 1.52, -0.115), (0.015, 1.345, -0.130)], 0.046), ([(-0.04, 1.74, -0.085), (-0.05, 1.62, -0.100), (-0.05, 1.50, -0.110), (-0.045, 1.375, -0.125)], 0.038)], FACE | {"wide": 0.96}, 0.024),
+    }
+
+
+def walker_female_b(rng):
+    """A summer dress, torn and stiff with dirt; bare arms and legs, one shoe, hair in a coming-down knot."""
+    trunk = [(y, wide - 0.004, deep - 0.002, z) for y, wide, deep, z in WOMAN]
+    flesh = [Loft(trunk)] + shoulders(-0.004, 0.032, -1, 0.024) + chest(0.041, z=0.068)
+    drop = lambda s: 0.024 if s == -1 else 0.0
+    flesh += both(lambda side, s: arm_flesh(side, s, (0.041, 0.034, 0.028, 0.030, 0.0155), drop=drop(s)) + leg_flesh(side, s, (0.076, 0.047, 0.048, 0.026)))
+    dress = [grown(trunk, [(1.0, 0.012), (1.1, 0.008), (1.5, 0.008)], 1.000, 1.455)] + shoulders(-0.004, 0.039, -1, 0.024) + chest(0.048, z=0.068)
+    dress += [grown(trunk, 0.004, 0.880, 1.010)] + both(lambda side, s: trouser_leg(side, s, (0.081, 0.06, 0.066), 0.70))  # a slip under the skirt
+    dress += sleeve("Left", 1, (0.050, 0.05, 0.05, 0.054), 0.42, ragged=0.02) + sleeve("Right", -1, (0.050, 0.05, 0.05, 0.053), 0.22, drop=0.024, ragged=0.03)
+    belt = [grown(trunk, 0.016, 1.090, 1.130)]
+    arm = AT["LeftForeArm"] + (AT["LeftHand"] - AT["LeftForeArm"]) * 0.40
+    return {
+        "arms": ((0.044, 0), (0.049, 0)), "skin": (108, 101, 92), "hair": (74, 60, 40), "hand": (0.90, 0.012), "shoes": (None, 0.93), "shaft": 0.075,
+        "looks": {"dress": ((78, 40, 40), "plain"), "belt": ((40, 30, 26), "leather"), "shoe": ((58, 44, 38), "leather")},
+        "layers": [Layer("skin", flesh, k=0.020), Layer("dress", dress, [Ball("Trunk", (0, 1.475, 0.070), (0.062, 0.060, 0.060))], wrinkle=0.006), Layer("belt", belt)],
+        "wounds": Wounds([Ball("LeftForeArm", arm + (0.022, 0, 0.014), (0.026, 0.055, 0.026)), Ball("RightLeg", (-0.125, 0.36, 0.030), (0.030, 0.060, 0.032)), Ball("Trunk", (-0.105, 1.395, 0.062), (0.045, 0.042, 0.040))],
+                         [Layer("bone", [Cone("LeftForeArm", arm + (-0.012, 0.062, 0.004), arm + (0.017, -0.062, 0.004), 0.0095)], k=0.004)]),
+        "drape": ("dress", dict(rings=[(1.095, 0.124, 0.090, -0.005), (1.000, 0.172, 0.126, -0.012), (0.880, 0.196, 0.148, -0.014), (0.740, 0.214, 0.166, -0.014), (0.560, 0.236, 0.186, -0.014)],
+                                around=26, ragged=0.030, tears=((0.7, 0.17, 0.28), (3.6, 0.10, 0.22)), flutes=0.085)),
+        "face": FACE | {"wide": 1.0, "long": -0.004, "brow": 0.0105, "cheek": 0.0175, "hollow": 1.0, "nose": 0.8, "nose_x": -0.003, "jaw": 0.96, "chin": 0.0135, "open": 11, "mouth": 0.025, "neck": 0.040, "ears": 0.85,
+                        "wounds": (((-0.052, 1.640, 0.074), (0.026, 0.030, 0.026)),)},
+        "locks": locks(0.010, [([(0.03, 1.76, -0.07), (0.02, 1.775, -0.125), (-0.005, 1.745, -0.135)], 0.046), ([(0.04, 1.80, 0.02), (0.080, 1.735, 0.045), (0.084, 1.630, 0.036), (0.078, 1.555, 0.048)], 0.017),
+                               ([(-0.03, 1.80, 0.01), (-0.076, 1.755, 0.020), (-0.084, 1.700, -0.010)], 0.017), ([(-0.03, 1.72, -0.09), (-0.045, 1.62, -0.080), (-0.050, 1.50, -0.075)], 0.020),
+                               ([(0.0, 1.80, 0.03), (-0.030, 1.785, 0.062), (-0.052, 1.745, 0.072)], 0.014)], FACE),
+    }
+
+
+def brute_male(rng):
+    """All back, neck and arms on short thick legs; the vest has burst and hangs from one shoulder."""
+    trunk = [(0.830, 0.130, 0.115, -0.010), (0.920, 0.178, 0.142, -0.002), (1.030, 0.186, 0.158, 0.006), (1.140, 0.190, 0.158, 0.000), (1.250, 0.198, 0.160, -0.014),
+             (1.340, 0.205, 0.164, -0.028), (1.420, 0.205, 0.146, -0.040), (1.500, 0.150, 0.108, -0.045), (1.560, 0.092, 0.080, -0.036)]
+    hump = [Ball("Spine2", (0.05, 1.430, -0.125), (0.130, 0.105, 0.075)), Ball("Spine2", (-0.075, 1.415, -0.115), (0.110, 0.095, 0.070))]
+    slope = both(lambda side, s: [Cone(side + "Shoulder", (s * 0.060, 1.545, -0.035), (s * 0.200, 1.475, -0.022), 0.060, 0.074)])
+    pecs = both(lambda side, s: [Ball("Trunk", (s * 0.080, 1.350, 0.098), (0.084, 0.064, 0.046))])
+    arms = arm_flesh("Left", 1, (0.092, 0.080, 0.062, 0.078, 0.032), out=0.050) + arm_flesh("Right", -1, (0.100, 0.092, 0.070, 0.090, 0.034), out=0.058)
+    flesh = [Loft(trunk)] + hump + slope + pecs + arms + both(lambda side, s: leg_flesh(side, s, (0.098, 0.066, 0.070, 0.044)))
+    trousers = [grown(trunk, 0.010, 0.840, 1.010)] + both(lambda side, s: trouser_leg(side, s, (0.112, 0.090, 0.084), 0.20 if s == 1 else 0.13, 0.05))
+    vest = [grown(trunk, [(0.90, 0.024), (1.0, 0.018), (1.4, 0.011)], 0.900, 1.400, ragged=0.06)] + [Ball("Trunk", s.c, s.r + 0.010) for s in pecs] + [Strap([Loft(trunk)] + hump + slope + pecs, 0.034, 0.082, 0.142, 1.36, 0.013)]
+    vest += [Ball("Trunk", s.c, s.r + 0.009) for s in hump]
+    tears = [Ball("Trunk", (-0.150, 1.330, 0.130), (0.115, 0.100, 0.110)), Ball("Trunk", (-0.100, 1.440, -0.170), (0.130, 0.095, 0.100)), Ball("Trunk", (0.130, 1.050, 0.140), (0.060, 0.050, 0.070))]
+    return {
+        "arms": ((0.086, 0.050), (0.096, 0.058)), "skin": (90, 76, 67), "hair": (30, 26, 24), "hand": (1.60, 0.012), "shoes": (1.22, 1.22), "shaft": 0.19,
+        "looks": {"trousers": ((52, 50, 40), "work"), "vest": ((60, 62, 63), "plain"), "shoe": ((34, 29, 25), "leather")},
+        "layers": [Layer("skin", flesh, k=0.034), Layer("trousers", trousers, wrinkle=0.011, k=0.014), Layer("vest", vest, tears, wrinkle=0.007),
+                   Layer("skin", [Cone("Neck", (0, 1.50, -0.030), (0, 1.60, -0.012), 0.088, 0.076)])],
+        "wounds": Wounds([Ball("Trunk", (-0.115, 1.205, 0.140), (0.062, 0.070, 0.055)), Ball("RightArm", (-0.360, 1.350, 0.040), (0.050, 0.075, 0.050))],
+                         [Layer("bone", ribs(-1, (1.232, 1.195), 0.168, 0.148, 0.010), k=0.004)]),
+        "face": FACE | {"wide": 1.02, "brow": 0.0185, "cheek": 0.018, "hollow": 0.35, "nose": 1.35, "nose_x": -0.004, "jaw": 1.22, "chin": 0.022, "open": 7, "mouth": 0.029, "neck": 0.066, "ears": 0.8, "size": 0.90, "at": (0, -0.012, 0.018),
+                        "wounds": (((-0.040, 1.755, 0.062), (0.030, 0.026, 0.030)),)},
+        "locks": None,
+    }
+
+
+def brute_female(rng):
+    """Heavy from the hips up: a burst sweatshirt over a huge sloping back, one swollen arm, cut-off trousers."""
+    trunk = [(0.800, 0.150, 0.120, -0.016), (0.890, 0.212, 0.168, -0.012), (0.990, 0.232, 0.180, 0.000), (1.090, 0.216, 0.176, 0.010), (1.200, 0.190, 0.158, 0.000),
+             (1.310, 0.178, 0.152, -0.020), (1.410, 0.168, 0.136, -0.040), (1.490, 0.128, 0.104, -0.046), (1.545, 0.080, 0.076, -0.036)]
+    hump = [Ball("Spine2", (0.0, 1.400, -0.130), (0.150, 0.135, 0.090))]
+    slope = both(lambda side, s: [Cone(side + "Shoulder", (s * 0.050, 1.520, -0.035), (s * 0.190, 1.440, -0.020), 0.054, 0.062)])
+    bust = chest(0.082, 1.285, 0.088, 0.098)
+    arms = arm_flesh("Left", 1, (0.092, 0.094, 0.076, 0.094, 0.028), out=0.060) + arm_flesh("Right", -1, (0.072, 0.064, 0.050, 0.062, 0.027), out=0.034)
+    flesh = [Loft(trunk)] + hump + slope + bust + arms + both(lambda side, s: leg_flesh(side, s, (0.108, 0.070, 0.072, 0.042)))
+    trousers = [grown(trunk, 0.008, 0.810, 1.000)] + both(lambda side, s: trouser_leg(side, s, (0.121, 0.092, 0.096), 0.36 if s == 1 else 0.42, 0.06))
+    top = [grown(trunk, [(0.92, 0.020), (1.1, 0.016), (1.5, 0.012)], 0.925, 1.500, ragged=0.07)] + [Ball("Trunk", s.c, s.r + 0.012) for s in hump + bust]
+    top += both(lambda side, s: [Cone(side + "Shoulder", (s * 0.050, 1.505, -0.035), (s * 0.190, 1.440, -0.020), 0.068, 0.078)])
+    top += sleeve("Left", 1, (0.102, 0.10, 0.09, 0.104), 0.34, out=0.060, ragged=0.05) + sleeve("Right", -1, (0.083, 0.078, 0.066, 0.066), 1.45, out=0.034, ragged=0.04)
+    tears = [Ball("Trunk", (0.060, 1.420, -0.215), (0.080, 0.130, 0.070)), Ball("Trunk", (-0.170, 0.960, 0.110), (0.080, 0.070, 0.090)), Ball("Trunk", (0, 1.500, 0.060), (0.075, 0.075, 0.070))]
+    return {
+        "arms": ((0.098, 0.060), (0.076, 0.034)), "skin": (94, 86, 75), "hair": (40, 30, 26), "hand": (1.38, 0.014), "shoes": (None, 1.10), "shaft": 0.13,
+        "looks": {"trousers": ((40, 42, 50), "denim"), "top": ((66, 70, 62), "heavy"), "shoe": ((40, 34, 30), "leather")},
+        "layers": [Layer("skin", flesh, k=0.034), Layer("trousers", trousers, wrinkle=0.009, k=0.014), Layer("top", top, tears, wrinkle=0.012),
+                   Layer("skin", [Cone("Neck", (0, 1.48, -0.030), (0, 1.58, -0.014), 0.072, 0.062)])],
+        "wounds": Wounds([Ball("Trunk", (0.110, 1.090, 0.165), (0.070, 0.060, 0.060)), Ball("LeftArm", (0.345, 1.260, 0.050), (0.045, 0.080, 0.045))],
+                         [Layer("gut", entrails((0.110, 1.095, 0.160), (0.040, 0.026, 0.012), 8, rng, 0.016), k=0.004)]),
+        "face": FACE | {"wide": 1.05, "long": -0.006, "brow": 0.013, "cheek": 0.022, "hollow": 0.1, "nose": 1.0, "jaw": 1.12, "chin": 0.018, "open": 14, "mouth": 0.028, "neck": 0.056, "ears": 0.8, "size": 0.90, "at": (0, -0.010, 0.016),
+                        "eyes": (1,), "wounds": (((-0.036, 1.690, 0.082), (0.024, 0.024, 0.028)),)},
+        "locks": locks(0.009, [([(0.0, 1.79, -0.05), (0.0, 1.80, -0.095), (0.01, 1.765, -0.120)], 0.034), ([(0.05, 1.78, 0.0), (0.082, 1.71, 0.030), (0.084, 1.620, 0.040)], 0.017),
+                               ([(-0.05, 1.78, 0.0), (-0.083, 1.70, 0.010), (-0.090, 1.590, 0.010)], 0.020), ([(0.03, 1.70, -0.09), (0.05, 1.62, -0.10), (0.05, 1.55, -0.115)], 0.022)],
+                       FACE | {"wide": 1.05, "size": 0.90, "at": (0, -0.010, 0.016)}),
+    }
+
+
+# Their files. Kept after ZOMBIES' own: a zombie's place in the list is its seed.
+PEOPLE = {f"zombie_{make.__name__}": make for make in (walker_male_a, walker_male_b, walker_female_a, walker_female_b, brute_male, brute_female)}
+ZOMBIES |= PEOPLE
+
+
+# --- people: painting -----------------------------------------------------------------------------
+
+
+def paint_skin(p, skin, seed):
+    broad, mid, fine = noise(p, 9, seed), noise(p, 38, seed + 1), noise(p, 150, seed + 2)
+    c = np.tile(np.array(skin, float), (len(p), 1))
+    c *= (0.80 + 0.40 * broad)[:, None]
+    c = blend(c, (66, 52, 62), (noise(p, 7, seed + 3) - 0.52) * 1.3)  # bruised
+    c = blend(c, (68, 70, 54), (noise(p, 6, seed + 4) - 0.55) * 1.2)  # rot
+    vein = 1 - np.abs(noise(p + (mid[:, None] - 0.5) * 0.02, 34, seed + 5) - 0.5) * 30
+    c = blend(c, (52, 44, 58), np.clip(vein, 0, 1) * 0.45 * np.clip((noise(p, 8, seed + 6) - 0.45) * 5, 0, 1))
+    c = blend(c, (38, 30, 24), (mid - 0.60) * 1.0)  # dirt
+    return c * (0.90 + 0.20 * fine)[:, None]
+
+
+def paint_cloth(p, colour, kind, seed):
+    x, y, z = p.T
+    broad, mid, fine = noise(p, 8, seed + 20), noise(p, 40, seed + 21), noise(p, 200, seed + 22)
+    c = np.tile(np.array(colour, float), (len(p), 1)) * (0.74 + 0.42 * broad + 0.16 * (fine - 0.5))[:, None]
+    round_body = np.arctan2(x, z)
+    if kind == "check":
+        across, up = (np.abs(x) % 0.056) / 0.056, (y % 0.056) / 0.056
+        c *= (1 - 0.34 * (across < 0.42) - 0.30 * (up < 0.42))[:, None]
+        c = blend(c, (112, 98, 78), 0.32 * ((np.abs(across - 0.70) < 0.06) | (np.abs(up - 0.70) < 0.06)))
+    elif kind == "knit":
+        c *= (0.86 + 0.28 * (np.sin(round_body * 46) > 0))[:, None]
+        c *= (0.92 + 0.12 * np.sin(y * 520))[:, None]
+    elif kind == "denim":
+        c = blend(c, (92, 96, 104), 0.30 * np.exp(-(((y - 0.62) / 0.14) ** 2)) * (z > 0) + (fine - 0.72))
+    if kind in ("denim", "work"):
+        side = np.minimum(np.abs(np.abs(x) - 0.180), 1)
+        c *= (1 - 0.35 * (side < 0.0035))[:, None]
+        c = blend(c, (30, 26, 22), 0.55 * (np.abs(y - 1.020) < 0.004))
+    elif kind in ("check", "heavy"):
+        c *= (1 - 0.45 * ((np.abs(x - 0.006) < 0.0035) & (z > 0.03) & (y < 1.45)))[:, None]
+    if kind == "leather":
+        c *= (1 - 0.60 * (y < 0.030))[:, None]
+    c = blend(c, (118, 108, 88), (noise(p * (1, 0.5, 1), 13, seed + 24) - 0.66) * 1.6)  # worn pale
+    return blend(c, (40, 34, 25), (mid - 0.50) * 1.2 + (noise(p, 10, seed + 25) - 0.52) * 1.6)  # ground-in dirt
+
+
+def paint_person(p, n, tag, body, seed, open_air):
+    x, y, z = p.T
+    mid, fine = noise(p, 45, seed + 30), noise(p, 170, seed + 31)
+    face, looks = body["face"], body["looks"]
+    names = ["skin", "bone", "gut", "raw"] + list(looks)
+    look = np.zeros(len(p), int)
+    look[tag == SHOE_TAG] = names.index("shoe")
+    if "drape" in body:
+        look[tag == DRAPE_TAG] = names.index(body["drape"][0])
+    layers, wounds = body["layers"], body["wounds"]
+    on = np.flatnonzero(np.isin(tag, (LAYER_TAG, SOCKET_TAG)))
+    q = p[on]
+    distance = np.stack([l.sdf(q) - (0.0025 if l.look != "skin" else 0) for l in layers])
+    look[on] = np.array([names.index(l.look) for l in layers])[distance.argmin(0)]
+    hurt = np.full(len(p), 1.0)
+    for w in wounds.cuts:
+        hurt = np.minimum(hurt, w.sdf(p))
+    hurt[np.isin(tag, (DRAPE_TAG, SHOE_TAG, LOCKS_TAG))] = 1
+    look[(hurt < 0.0035) & (tag == LAYER_TAG)] = names.index("raw")
+    if wounds.inside:
+        inside = np.stack([l.sdf(q) for l in wounds.inside])
+        deep = inside.min(0) < 0.005
+        look[on[deep]] = np.array([names.index(l.look) for l in wounds.inside])[inside.argmin(0)][deep]
+
+    c = np.zeros((len(p), 3))
+    m = look == 0
+    c[m] = paint_skin(p[m], body["skin"], seed)
+    for i, name in enumerate(names):
+        m = look == i
+        if name in looks:
+            c[m] = paint_cloth(p[m], *looks[name], seed + 7 * i)
+    meat = np.array((56, 15, 13)) + (mid[:, None] - 0.5) * (48, 14, 12) + (fine[:, None] - 0.5) * (26, 8, 6)
+    c = np.where((look == names.index("raw"))[:, None], meat, c)
+    gut = np.array((60, 25, 23)) + (mid[:, None] - 0.5) * (44, 26, 20)
+    c = np.where((look == names.index("gut"))[:, None], gut, c)
+    old_bone = blend(np.tile(np.array((122, 106, 78.0)), (len(p), 1)), (74, 28, 18), (mid - 0.38) * 3)
+    c = np.where((look == names.index("bone"))[:, None], old_bone, c)
+
+    # Old blood: a dark rim soaked into whatever is round a wound, and what ran down from it.
+    plain = np.isin(look, [0] + list(range(4, len(names))))
+    soaked = np.clip(1 - hurt / (0.030 + 0.035 * mid), 0, 1) * plain
+    c = blend(c, (40, 9, 8), soaked * 1.5)
+    for w in wounds.cuts:
+        below = np.clip((w.c[1] - y) / 0.03, 0, 1) * np.clip(1 - (w.c[1] - y) / 0.38, 0, 1) * np.clip(1.2 - np.abs(x - w.c[0]) / w.r[0], 0, 1)
+        facing = np.clip(1.4 - np.linalg.norm(p[:, [0, 2]] - w.c[[0, 2]], axis=1) / (w.r[0] + 0.05), 0, 1)
+        run = np.clip((noise(p * (1, 0.10, 1), 60, seed + 32) - 0.42) * 4, 0, 1)
+        c = blend(c, (44, 10, 9), run * below * facing * 1.1 * plain * (tag != LOCKS_TAG))
+    # Mouth, chin and chest.
+    h = (p - HEAD_AT - face["at"]) / face["size"] + HEAD_AT
+    chin = np.clip(1.25 - np.linalg.norm((h - (0.004, 1.600, 0.088)) / (0.046, 0.040, 0.05), axis=1), 0, 1)
+    c = blend(c, (44, 10, 9), chin * 2.0 * (noise(p * (1, 0.5, 1), 60, seed + 36) - 0.25) * np.isin(tag, (SKIN_TAG,)))
+    bib = np.clip((noise(p * (1, 0.13, 1), 48, seed + 33) - 0.44) * 4, 0, 1) * np.clip(1.3 - np.abs(x) / 0.055, 0, 1) * (z > 0.02) * np.clip((y - 1.24) * 7, 0, 1) * (y < 1.58)
+    c = blend(c, (46, 11, 9), bib * np.where(y > 1.47, 0.45, 0.8) * plain * (tag != LOCKS_TAG))
+    # Hands that dug in it.
+    c = blend(c, (42, 12, 10), np.clip((0.875 - y) * 10, 0, 1) * (np.abs(x) > 0.27) * np.clip(mid * 2.2 - 0.55, 0, 1) * (tag == SKIN_TAG))
+    nails = (tag == SKIN_TAG) & (np.abs(x) > 0.27) & (y < 0.735)
+    c = blend(c, (34, 27, 20), 0.8 * nails)
+    # Mud from the ground up.
+    mud = np.clip((0.40 - y) / 0.40, 0, 1) ** 1.3 * (0.35 + 1.1 * noise(p, 18, seed + 34))
+    c = blend(c, (47, 40, 29), mud * np.where(tag == SHOE_TAG, 0.45, 1.0))
+
+    head = (tag == SKIN_TAG) & (y > 1.53) & (np.abs(x) < 0.12)
+    for s in (1, -1):  # sunk, bruised eyes
+        socket = np.linalg.norm((h - (s * 0.031, 1.683, 0.080)) / (1.15, 0.85, 1.3), axis=1)
+        c = blend(c, (30, 17, 19), np.clip((0.031 - socket) / 0.012, 0, 0.92) * head)
+    c = blend(c, (26, 9, 9), np.clip((0.010 - np.abs(h[:, 1] - 1.6175 + 0.6 * face["long"] + 0.0006 * face["open"])) / 0.006, 0, 1) * (np.abs(h[:, 0]) < face["mouth"]) * (h[:, 2] > 0.02) * (h[:, 2] < 0.088) * head)
+    c = blend(c, (62, 40, 36), 0.40 * np.clip((0.0055 - np.abs(h[:, 1] - 1.6265 + 0.6 * face["long"])) / 0.003, 0, 1) * (np.abs(h[:, 0]) < face["mouth"]) * (h[:, 2] >= 0.082) * head)
+    for centre, r in face["wounds"]:
+        d = (np.linalg.norm((h - centre) / np.array(r), axis=1) - 1) * min(r)
+        c = blend(c, (46, 11, 10), np.clip(1 - d / 0.013, 0, 1) * head)
+        c = np.where(((d < 0.0015) & head)[:, None], meat * 0.9, c)
+    if body["locks"] is None:  # shaved: a shadow of stubble
+        c = blend(c, (44, 38, 34), 0.45 * np.clip((h[:, 1] - 1.725 - 0.6 * np.maximum(h[:, 2], 0) + 0.02 * mid) / 0.02, 0, 1) * head)
+
+    m = tag == LOCKS_TAG
+    around = np.arctan2(p[m, 0], p[m, 2] + 0.01) * 0.09
+    strands = noise(np.stack([around, p[m, 1] * 0.07, p[m, 2] * 0.1], 1), 150, seed + 35)
+    c[m] = np.array(body["hair"], float) * (0.45 + 1.15 * strands)[:, None]
+    m = tag == TEETH_TAG
+    c[m] = blend(np.tile(np.array((128, 112, 76.0)), (m.sum(), 1)), (58, 30, 18), (mid[m] - 0.35) * 2.5)
+    m = tag == BALL_TAG
+    c[m] = np.array((84, 70, 58)) * (0.6 + 0.6 * mid[m])[:, None]
+    # Light from above, kept in the paint: it holds the shapes together in flat light.
+    c *= (0.90 + 0.14 * n[:, 1])[:, None]
+    c *= np.where(tag == SOCKET_TAG, 0.75, 0.34 + 0.66 * open_air)[:, None]
+    c[tag == EYE] = (214, 196, 140)
+    return np.clip(c, 0, 255).astype(np.uint8)
+
+
+def openness(p, n, fields):
+    """How open each point is, 0 to 1: how near anything else is, a little way off the surface."""
+    seen = np.ones(len(p))
+    for distance, weight in ((0.010, 0.40), (0.026, 0.35), (0.060, 0.25)):
+        q = p + n * distance
+        d = np.full(len(q), 1.0)
+        for sdf, lo, hi in fields:
+            at = np.flatnonzero(np.all((q > lo - 0.07) & (q < hi + 0.07), 1))
+            d[at] = np.minimum(d[at], sdf(q[at]))
+        seen -= weight * np.clip(1 - d / distance, 0, 1)
+    return np.clip(seen, 0, 1)
+
+
+def build_person(name):
+    seed = list(ZOMBIES).index(name) + 1
+    rng = np.random.default_rng(seed)
+    body = PEOPLE[name](rng)
+    parts, fields = [], []
+
+    def field_part(sdf, shapes, triangles, voxel, tag, atlas_scale, reach=1.0, arm_slits=()):
+        lo, hi = box_of(shapes)
+        v, f = mesh_of(sdf, lo, hi, triangles, voxel)
+        parts.append((v, f, np.full(len(f), tag), *even_weights(v, f, shapes, reach, arm_slits), np.full(len(v), atlas_scale)))
+        fields.append((sdf, lo, hi))
+
+    layers, wounds = body["layers"], body["wounds"]
+    wounds.gaps = slits(body["arms"])
+    shapes = [s for l in layers for s in l.adds]
+    adds, cuts, _ = face_shapes(body["face"])
+    _, _, torn = face_shapes(body["face"])
+    head = Layer("skin", adds, cuts + torn, k=0.011)
+    field_part(head.sdf, adds, 1650, 0.0042, SKIN_TAG, 2.0)
+    thick, claw = body["hand"]
+    for side, s in (("Left", 1), ("Right", -1)):
+        hand = Layer("skin", fingers(side, s, thick, claw), k=0.0045)
+        field_part(hand.sdf, hand.adds, 560, 0.0028, SKIN_TAG, 1.25)
+        size = body["shoes"][0 if s == 1 else 1]
+        if size:
+            upper, sole = shoe(side, s, size, body["shaft"])
+            boot = [Layer("shoe", upper, k=0.012), Layer("shoe", sole, k=0.006)]
+            field_part(lambda p, boot=boot: np.minimum(boot[0].sdf(p), boot[1].sdf(p)), upper + sole, 420, 0.0045, SHOE_TAG, 1.0)
+        else:
+            foot = Layer("skin", bare_foot(side, s, 1.25 if "brute" in name else 1.0), k=0.0035)
+            field_part(foot.sdf, foot.adds, 560, 0.0030, SKIN_TAG, 1.0)
+    # A ball of the same cloth or skin hidden in each shoulder, on the joint itself: it fills the
+    # pinch when the arm is lifted straight up.
+    for side in ("Left", "Right"):
+        ball = Ball(side + "Shoulder", AT[side + "Arm"] + (0, -0.018, -0.002), 0.046 if "brute" in name else 0.029)
+        v, f = mesh_of(ball.sdf, ball.lo, ball.hi, 70, 0.007)
+        parts.append((v, f, np.full(len(f), SOCKET_TAG), np.tile([NAMES.index(ball.bone), 0, 0, 0], (len(v), 1)), np.tile([1.0, 0, 0, 0], (len(v), 1)), np.full(len(v), 0.6)))
+    if body["locks"]:
+        hair = Layer("hair", *body["locks"], k=0.012)
+        field_part(hair.sdf, hair.adds, 620, 0.0050, LOCKS_TAG, 1.0)
+        # Hair hangs from the skull and never from the neck.
+        parts[-1] = (*parts[-1][:3], np.tile([NAMES.index("Head"), 0, 0, 0], (len(parts[-1][0]), 1)), np.tile([1.0, 0, 0, 0], (len(parts[-1][0]), 1)), parts[-1][5])
+    if "drape" in body:
+        v, f, j, w = drape(rng=rng, **body["drape"][1])
+        parts.append((v, f, np.full(len(f), DRAPE_TAG), j, w, np.ones(len(v))))
+    for v, f, tag, bone in face_bits(body["face"], rng):
+        parts.append((v, f, np.full(len(f), tag), np.tile([NAMES.index(bone), 0, 0, 0], (len(v), 1)), np.tile([1.0, 0, 0, 0], (len(v), 1)), np.full(len(v), 1.6)))
+
+    # The body itself gets every triangle that is left.
+    left = MOST_TRIANGLES - 30 - sum(len(part[1]) for part in parts)
+    field_part(lambda p: body_sdf(p, layers, wounds), shapes, left, VOXEL, LAYER_TAG, 1.0, 1.75 if "brute" in name else 1.0, wounds.gaps[:2])
+
+    start = np.cumsum([0] + [len(part[0]) for part in parts])
+    pos, tris, tags, joints, weight, scale = (np.concatenate(a) for a in zip(*parts))
+    tris = np.concatenate([part[1] + at for part, at in zip(parts, start)])
+    colour = lambda p, n, tag: paint_person(p, n, tag, body, seed, openness(p, n, fields))
+    return finish(pos, tris, tags, joints, weight, scale, colour)
 
 
 # --- the clip ----------------------------------------------------------------------------------
@@ -1175,7 +2112,7 @@ THINNEST = {"Neck": 0.07, "Head": 0.11, "Arm": 0.065, "ForeArm": 0.06, "Hand": 0
 
 def hit_radii(pos, joints, weight, tris, tags):
     """For each part, the radius that holds most of the skin round its bone."""
-    body = np.unique(tris[tags == FLESH])
+    body = np.unique(tris[np.isin(tags, (FLESH, SKIN_TAG, LAYER_TAG, SHOE_TAG))])
     main = joints[body, weight[body].argmax(1)]
     out = []
     for a, b in PARTS:
@@ -1185,6 +2122,8 @@ def hit_radii(pos, joints, weight, tris, tags):
             start, end = side + a, side + b
             owners = [start] + (["Spine1"] if start == "Spine" else []) + (["Jaw"] if start == "Head" else [])
             v = pos[body][np.isin(main, [NAMES.index(n) for n in owners])]
+            if a == "UpLeg" and (tags == LAYER_TAG).any():
+                v = v[v[:, 1] < 0.70]  # not the hem of a jacket that swings with the leg
             if not len(v):
                 found.append(0.0)  # a crawler's legs
                 continue
@@ -1196,7 +2135,7 @@ def hit_radii(pos, joints, weight, tris, tags):
 
 
 def check(name, pos, tris, joints, weight, image):
-    if name in SPECIAL:
+    if name in SPECIAL or name in PEOPLE:
         assert len(tris) <= MOST_TRIANGLES, f"{len(tris)} triangles"
     assert np.allclose(weight.sum(1), 1), "weights do not add up"
     assert tris.max() < len(pos) and len(tris) < 16000, f"{len(tris)} triangles"
@@ -1214,7 +2153,7 @@ def main(args):
     for name in ZOMBIES:
         if only and name != only:
             continue
-        AT.update({n: np.array(p, float) for n, (_, p) in BONES.items()} | (GUT_REST if "stump" in ZOMBIES[name][4] else {}))
+        AT.update({n: np.array(p, float) for n, (_, p) in BONES.items()} | (GUT_REST if name == "zombie_crawler" else {}))
         pos, nor, uv, tris, tags, joints, weight, image = build(name)
         check(name, pos, tris, joints, weight, image)
         write_glb(out / f"{name}.glb", name, pos, nor, uv, tris, tags, joints, weight, image)
