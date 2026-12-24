@@ -50,9 +50,9 @@ Five types share the same ten bodies, so you cannot tell a Runner from a Walker 
 |---|---|---|---|
 | Walker | 38° | 41° | 51° |
 | Sprinter | 43° | 49° | 64° |
-| Limper | 38° | 42° | 43° |
+| Limper | 38° | 41° | 43° |
 | Listener | 38° | 41° | 48° |
-| Brute | 41° | 40° | 43° |
+| Brute | 41° | 41° | 43° |
 | Berserker | 35° | 39° | 47° |
 | Screamer | 38° | 41° | 50° |
 | Bloater | 38° | 41° | 42° |
@@ -65,10 +65,10 @@ Five types share the same ten bodies, so you cannot tell a Runner from a Walker 
 |---|---|---|
 | Chasing | You stand still: 0% off once it has turned. You strafe: over 10° off in 23 to 29% of frames for the Listener, 13 to 18% Berserker and Sprinter, 0 to 6% the rest. | Routes are redone only every 0.5 s or later, so they run to where you were. |
 | Speed | Zombies chase at 1.4 m/s; Sprinter 2.1, Berserker 2.2. You walk at 2.2 and sprint at 4.6. | Speed is tied to the old walk clip. |
-| Moonwalking | While it turns to you it slides sideways or backwards: 0.4 s from the side, 0.8 s from behind (body and movement up to 68° apart). | It walks as soon as it faces within 69° of the way. |
+| Moonwalking | It needs 0.4 s to turn to you from the side and 0.8 s from behind, and slides sideways for the last 0.3 s of that (body and movement up to 67° apart). | It walks as soon as it faces within 69° of the way. |
 | Crawler | Needs 1.2 s (side) to 2.5 s (behind) to come round, and crawls away from you first | It turns in a wide arc. |
 | Ragdoll | 92 to 98 of 100 bodies end with limbs over 2 cm inside each other, worst 13 to 17 cm | Only 4 distance rules, no body shapes. |
-| Ragdoll | 15 to 29% still move after 5 s; Berserker bones under the floor in 80% | Floor is a flat plane; no walls, slopes, steps or other bodies. |
+| Ragdoll | 15 to 27% still move after 5 s; Berserker bones under the floor in 80% | Floor is a flat plane; no walls, slopes, steps or other bodies. |
 | Hits | 7 zones, 4 ready-made flinches each. A strong hit stops the zombie. | Neck counts as head, hand as arm, foot as leg. |
 | Groups | Of 10 chasers, 2 end up inside you (0.3 to 0.4 m) | No places around you, no body for the player. |
 | Spawning | Far spots behind your back can be in plain view if you turn; no memory of kills | "Behind you" counts as unseen. |
@@ -76,12 +76,13 @@ Five types share the same ten bodies, so you cannot tell a Runner from a Walker 
 The overlap test uses simple tube shapes for the limbs, so its numbers are close, not exact.
 
 ### Speed, memory and size (PC, RTX 4050 laptop, test build, zombies all in view)
-| In view | Frame (median) | Slowest 1% | Triangles seen + shadow | Zombie posing |
+| In view | Frame (median) | Worst frame of each run | Triangles seen + shadow | Zombie posing |
 |---|---|---|---|---|
-| none | 6.4 ms | 17.2 ms | 0.27 + 1.39 M | 0 |
-| 21 | 6.6 ms | 10.4 ms | 0.39 + 1.82 M | 0.27 ms |
-| 30 | 7.4 ms | 13.6 ms | 0.42 + 1.96 M | 0.40 ms |
-| 40 + 10 bodies | 8.5 ms | 40.1 ms | 0.53 + 2.40 M | 0.82 ms |
+| none | 6.5 ms | 15, 23, 21 ms | 0.27 + 1.39 M | 0 |
+| 30 | 7.2 ms | 13, 12, 17 ms | 0.46 + 2.11 M | 0.41 ms |
+| 30 + 10 bodies | 7.7 ms | 21, 20, 20 ms | 0.51 + 2.32 M | 0.65 ms |
+
+Three runs each with `RADDEAD_LOAD`, nothing else running, 75 frames a run.
 
 - Memory peak: 716 MB with none, 755 MB with the last case.
 - Thinking costs only 0.05 ms. The cost is bones, drawing and **shadows** (+1 M triangles). Slowing distant thinking alone saves almost nothing.
