@@ -1425,6 +1425,7 @@ def shoe(side, s, size=1.0, shaft=0.15):
     the ankle is a piece of its own that stays with the shin, so a lost foot comes off clean."""
     ankle, ball, toe = AT[side + "Foot"], AT[side + "ToeBase"], AT[side + "Toe_End"]
     heel = ankle + (0, -0.045, -0.018)
+    assert shaft >= ankle[1] + 0.005, "the shin would stand on top of the shoe"
     high = shaft > 0.12
     collar = [Between(Cone(side + ("Leg" if high else "Foot"), ankle + (0, 0.13, 0.0), ankle, 0.045 * size, 0.0415 * size), high=shaft)]
     upper = [Cone(side + "Foot", heel, ball + (0, 0.012, -0.01), 0.041 * size, 0.043 * size),
@@ -1622,7 +1623,7 @@ def walker_female_a(rng):
                                  Cone("Trunk", (s * 0.078, 1.300, 0.118), (s * 0.080, 1.100, 0.118), 0.016), Cone("Trunk", (s * 0.080, 1.100, 0.118), (s * 0.084, 0.945, 0.124), 0.016), Cone("Trunk", (s * 0.058, 1.480, -0.035), (0, 1.488, -0.066), 0.016)])
     side = Ball("Trunk", (0.112, 1.165, 0.062), (0.052, 0.062, 0.055))
     return {
-        "arms": ((0.061, 0), (0.054, 0)), "drops": (0.026, 0), "skin": (112, 103, 90), "hair": (46, 32, 24), "hand": (0.90, 0.008, 0.0155), "shoes": (0.93, 0.93), "shaft": 0.085,
+        "arms": ((0.061, 0), (0.054, 0)), "drops": (0.026, 0), "skin": (112, 103, 90), "hair": (46, 32, 24), "hand": (0.90, 0.008, 0.0155), "shoes": (0.93, 0.93), "shaft": 0.115,
         "looks": {"trousers": ((38, 40, 50), "denim"), "vest": ((112, 104, 92), "plain"), "knit": ((82, 72, 60), "knit"), "shoe": ((52, 46, 42), "leather")},
         "layers": [Layer("skin", flesh, k=0.020), Layer("trousers", trousers, wrinkle=0.006, k=0.012), Layer("vest", vest, wrinkle=0.005),
                    Layer("knit", knit + edge, [Opening(0.92, 0.080, 1.40, 0.062, 0.0)], wrinkle=0.009),
@@ -1649,7 +1650,7 @@ def walker_female_b(rng):
     belt = [grown(trunk, 0.016, 1.090, 1.130)]
     arm = AT["LeftForeArm"] + (AT["LeftHand"] - AT["LeftForeArm"]) * 0.40
     return {
-        "arms": ((0.044, 0), (0.049, 0)), "drops": (0, 0.028), "skin": (108, 101, 92), "hair": (74, 60, 40), "hand": (0.90, 0.012, 0.0155), "shoes": (None, 0.93), "shaft": 0.075,
+        "arms": ((0.044, 0), (0.049, 0)), "drops": (0, 0.028), "skin": (108, 101, 92), "hair": (74, 60, 40), "hand": (0.90, 0.012, 0.0155), "shoes": (None, 0.93), "shaft": 0.115,
         "looks": {"dress": ((78, 40, 40), "plain"), "belt": ((40, 30, 26), "leather"), "shoe": ((58, 44, 38), "leather")},
         "layers": [Layer("skin", flesh, k=0.020), Layer("dress", dress, [Ball("Trunk", (0, 1.475, 0.070), (0.062, 0.060, 0.060))], wrinkle=0.006), Layer("belt", belt)],
         "wounds": Wounds([Ball("LeftForeArm", arm + (0.022, 0, 0.014), (0.026, 0.055, 0.026)), Ball("RightLeg", (-0.125, 0.36, 0.030), (0.030, 0.060, 0.032)), Ball("Trunk", (-0.105, 1.395, 0.062), (0.045, 0.042, 0.040))],

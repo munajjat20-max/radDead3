@@ -98,9 +98,13 @@ class Whole:
 
     def __init__(self, faces, positions, looks, poses):
         self.poses = poses
-        self.faces, self.positions, self.looks, self.normals = faces, positions, looks, looks[:, :3]
         # Points on one spot are one place: the picture's seams part them.
         self.place = np.unique(positions, axis=0, return_inverse=True)[1].reshape(-1)
+        a, b, c = self.place[faces].T
+        sized = (a != b) & (b != c) & (c != a)
+        if sized.mean() < 0.996:  # a few without any size do no harm; many use up the budget
+            faces = faces[sized]
+        self.faces, self.positions, self.looks, self.normals = faces, positions, looks, looks[:, :3]
         self.own = {tuple(t) for t in np.sort(self.place[faces], 1).tolist()}
         # Which way round each point's piece of the picture lies.
         self.lies = np.zeros(len(positions))
@@ -198,7 +202,7 @@ class Whole:
         return faces
 
     def behind(self, faces):
-        """How much of the insides of the faces shows, in square centimetres of picture, over eight
+        """How much of the insides of the faces shows, in square centimetres of picture, over sixteen
         views of the body at rest (which count twenty times) and in every bend."""
         a, b, c = (self.positions[faces[:, i]] for i in range(3))
         dots = np.ceil(np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2 * 4e4).astype(int)
@@ -209,10 +213,12 @@ class Whole:
         for n, points in enumerate([self.positions, *(p for p, _ in self.poses)]):
             a, b, c = (points[faces[:, i]].astype(float) for i in range(3))
             way, spots = np.cross(b - a, c - a), a[of] + u[:, None] * (b - a)[of] + v[:, None] * (c - a)[of]
-            for angle in np.arange(8) * np.pi / 4:
-                look = np.array((np.sin(angle), 0, np.cos(angle)))
-                column = ((spots @ (look[2], 0, -look[0]) + 1.5) * 100).astype(int)
-                cell, near = column * 400 + ((spots[:, 1] + 1) * 100).astype(int), spots @ look
+            for turn in range(16):  # every other one from a little above, which sees into other gaps
+                angle, above = turn * np.pi / 8, turn % 2 * 0.15
+                look = np.array((np.sin(angle) * np.cos(above), np.sin(above), np.cos(angle) * np.cos(above)))
+                up = np.array((-np.sin(angle) * np.sin(above), np.cos(above), -np.cos(angle) * np.sin(above)))
+                column = ((spots @ (np.cos(angle), 0, -np.sin(angle)) + 1.5) * 100).astype(int)
+                cell, near = column * 400 + ((spots @ up + 1) * 100).astype(int), spots @ look
                 front = (way @ look > 0)[of]
                 nearest = np.full((2, 120000), -9.0)
                 np.maximum.at(nearest[0], cell[front], near[front])
