@@ -17,12 +17,7 @@ use crate::player::{Player, PlayerCamera};
 use crate::shared::{GunSound, Interiors, MAX_STEP_SECONDS, SurfaceShot, ZombieShot};
 use crate::zombies::{ZombieBrain, ZombieVariant};
 
-/// Bodies from this number up are women (see `BODY_FILES` in `zombies.rs`).
-const FIRST_FEMALE_BODY: usize = 5;
-use zs_core::variation::{BODY_COUNT, SCREAMER_BODY};
-fn is_female(body: usize) -> bool {
-    (FIRST_FEMALE_BODY..BODY_COUNT).contains(&body) || body == SCREAMER_BODY
-}
+use zs_core::variation::is_female;
 /// Gap between the two ears for stereo placement, in metres.
 const EAR_GAP: f32 = 0.2;
 /// How far a shot's pitch and volume wander, as a fraction (0.03 is 3 per cent).

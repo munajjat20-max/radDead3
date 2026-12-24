@@ -596,27 +596,31 @@ impl BodyPart {
 /// The walkers' rows are printed by `tools/build_zombies.py`: the radius holding 90 per cent of
 /// the skin round each bone, with the thin parts padded so a thumb can still hit them. Bodies are in the order of the game's body list: male A to E, then female A to E, then the berserker.
 pub fn part_radii(body: usize) -> [f32; Part::COUNT] {
-    const RADII: [[f32; Part::COUNT]; 15] = [
+    const RADII: [[f32; Part::COUNT]; 17] = [
     // zombie_male_a
     [0.118, 0.123, 0.170, 0.070, 0.110, 0.063, 0.065, 0.060, 0.070, 0.080, 0.070, 0.072],
     // zombie_male_b
     [0.114, 0.118, 0.158, 0.070, 0.110, 0.058, 0.065, 0.060, 0.070, 0.072, 0.070, 0.071],
-    // zombie_male_c
-    [0.140, 0.140, 0.183, 0.070, 0.110, 0.089, 0.065, 0.060, 0.070, 0.090, 0.070, 0.072],
-    // zombie_male_d
-    [0.114, 0.121, 0.160, 0.070, 0.110, 0.059, 0.065, 0.060, 0.070, 0.075, 0.070, 0.071],
-    // zombie_male_e
-    [0.148, 0.152, 0.190, 0.070, 0.110, 0.089, 0.065, 0.060, 0.070, 0.098, 0.070, 0.071],
-    // zombie_female_a
-    [0.117, 0.105, 0.145, 0.070, 0.110, 0.057, 0.065, 0.060, 0.070, 0.070, 0.070, 0.072],
     // zombie_female_b
     [0.113, 0.095, 0.142, 0.070, 0.110, 0.055, 0.065, 0.060, 0.070, 0.067, 0.070, 0.071],
-    // zombie_female_c
-    [0.116, 0.101, 0.147, 0.070, 0.110, 0.059, 0.065, 0.060, 0.070, 0.074, 0.070, 0.072],
-    // zombie_female_d
-    [0.115, 0.098, 0.145, 0.070, 0.110, 0.057, 0.065, 0.060, 0.070, 0.069, 0.070, 0.070],
     // zombie_female_e
     [0.116, 0.104, 0.146, 0.070, 0.110, 0.056, 0.065, 0.060, 0.070, 0.072, 0.070, 0.075],
+    // zombie_male_d
+    [0.114, 0.121, 0.160, 0.070, 0.110, 0.059, 0.065, 0.060, 0.070, 0.075, 0.070, 0.071],
+    // zombie_female_a
+    [0.117, 0.105, 0.145, 0.070, 0.110, 0.057, 0.065, 0.060, 0.070, 0.070, 0.070, 0.072],
+    // zombie_male_c
+    [0.140, 0.140, 0.183, 0.070, 0.110, 0.089, 0.065, 0.060, 0.070, 0.090, 0.070, 0.072],
+    // zombie_female_d
+    [0.115, 0.098, 0.145, 0.070, 0.110, 0.057, 0.065, 0.060, 0.070, 0.069, 0.070, 0.070],
+    // zombie_male_a
+    [0.118, 0.123, 0.170, 0.070, 0.110, 0.063, 0.065, 0.060, 0.070, 0.080, 0.070, 0.072],
+    // zombie_female_c
+    [0.116, 0.101, 0.147, 0.070, 0.110, 0.059, 0.065, 0.060, 0.070, 0.074, 0.070, 0.072],
+    // zombie_male_e
+    [0.148, 0.152, 0.190, 0.070, 0.110, 0.089, 0.065, 0.060, 0.070, 0.098, 0.070, 0.071],
+    // zombie_female_d
+    [0.115, 0.098, 0.145, 0.070, 0.110, 0.057, 0.065, 0.060, 0.070, 0.069, 0.070, 0.070],
     // zombie_berserker: measured by hand. The head is a ball round the head bone.
     [0.160, 0.150, 0.170, 0.070, 0.160, 0.080, 0.070, 0.060, 0.060, 0.100, 0.080, 0.070],
     // zombie_crawler
@@ -965,7 +969,7 @@ mod tests {
 
     #[test]
     fn every_body_has_sensible_part_sizes() {
-        for body in 0..=10 {
+        for body in 0..=12 {
             let radii = part_radii(body);
             for (part, radius) in Part::ALL.iter().zip(radii) {
                 assert!((0.05..0.3).contains(&radius), "body {body} {part:?} {radius}");
@@ -974,7 +978,7 @@ mod tests {
             assert!(radii[Part::Chest.index()] > radii[Part::UpperArm.index()]);
             assert!(radii[Part::Head.index()] > radii[Part::Neck.index()]);
         }
-        assert_eq!(part_radii(99), part_radii(14));
+        assert_eq!(part_radii(99), part_radii(16));
     }
 
     #[test]
