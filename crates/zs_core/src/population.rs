@@ -1,6 +1,8 @@
 //! How many zombies there are: how many may live at once, when a far one is let go, and when a
 //! new one may appear. The game does the spawning and removing; this decides when.
 
+use crate::rng::Rng;
+use crate::variation::Archetype;
 use crate::zombie::ZombieState;
 
 /// Limits on the zombies and corpses in the world.
@@ -48,6 +50,21 @@ impl Caps {
     pub fn corpses_to_hurry(&self, corpses: usize) -> usize {
         corpses.saturating_sub(self.max_corpses)
     }
+}
+
+/// Most of one kind alive at once, or `None` for the common kinds.
+pub fn most_alive(kind: Archetype) -> Option<usize> {
+    match kind {
+        Archetype::Screamer | Archetype::Riot => Some(1),
+        Archetype::Bloater => Some(2),
+        _ => None,
+    }
+}
+
+/// The kind of the next new zombie, given how many of each kind are `alive`. A kind at its limit
+/// is left out and the others share its part in proportion, the same as rolling again.
+pub fn next_kind(rng: &mut Rng, alive: impl Fn(Archetype) -> usize) -> Archetype {
+    Archetype::roll_among(rng, |kind| most_alive(kind).is_none_or(|most| alive(kind) < most))
 }
 
 /// How many zombies a place holds, from the weight of the buildings around it (a house counts 1,
@@ -118,6 +135,35 @@ mod tests {
         assert!(Caps::default().should_remove(200.0, ZombieState::Idle, true));
         assert!(crowd_for(52, 60) > 40, "city");
         assert_eq!(crowd_for(500, 60), 60);
+    }
+
+    #[test]
+    fn rare_kinds_never_pass_their_alive_limits_and_the_rest_keep_their_shares() {
+        let mut rng = Rng::new(4);
+        let mut alive: Vec<Archetype> = Vec::new();
+        let count = |alive: &[Archetype], kind| alive.iter().filter(|&&k| k == kind).count();
+        let mut most = [0; Archetype::ALL.len()];
+        for round in 0..20_000 {
+            let new = next_kind(&mut rng, |kind| count(&alive, kind));
+            alive.push(new);
+            for (seen, kind) in most.iter_mut().zip(Archetype::ALL) {
+                *seen = count(&alive, kind).max(*seen);
+            }
+            // Zombies die now and then, so the rare ones come round again.
+            if alive.len() > 48 {
+                alive.remove(round % 48);
+            }
+        }
+        for (seen, kind) in most.into_iter().zip(Archetype::ALL) {
+            match most_alive(kind) {
+                Some(limit) => assert_eq!(seen, limit, "{kind:?}"),
+                None => assert!(seen >= 3, "{kind:?} {seen}"),
+            }
+        }
+        // With every rare kind full, 95 parts are left: a walker is 34 of them.
+        let full = |kind| most_alive(kind).unwrap_or(0);
+        let walkers = (0..10_000).filter(|_| next_kind(&mut rng, full) == Archetype::Walker).count();
+        assert!((walkers as f32 / 100.0 - 34.0 / 0.95).abs() < 1.5, "{walkers}");
     }
 
     #[test]

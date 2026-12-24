@@ -64,6 +64,7 @@ fn advance_film(
     film: Single<&MaterialNode<FilmMaterial>, With<Film>>,
     mut materials: ResMut<Assets<FilmMaterial>>,
     clock: Res<Clock>,
+    breathing: Res<crate::water_fx::Breathing>,
     mut last: Local<f32>,
 ) {
     let frame = (time.elapsed_secs() * FILM_FPS).floor();
@@ -73,7 +74,8 @@ fn advance_film(
     *last = frame;
     if let Some(material) = materials.get_mut(&film.0) {
         material.params.x = (frame % 2400.0) / FILM_FPS;
-        material.params.z = NIGHT_WHITE.lerp(1.0, clock.daylight());
+        // No light specks under water: over the murk they look like rain.
+        material.params.z = if breathing.head_under { 0.0 } else { NIGHT_WHITE.lerp(1.0, clock.daylight()) };
     }
 }
 

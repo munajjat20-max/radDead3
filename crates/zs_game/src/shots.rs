@@ -3,7 +3,8 @@
 //! `RADDEAD_SHOTS=<folder>` plays a script: every gun from the eyes at the hip, aimed, looking
 //! down, fired and through its reload, plus the soldier seen from outside, saving a PNG each.
 //! `RADDEAD_TOUR=<csv of name,x,z>` then flies over each place in the file and looks down its
-//! street. Neither is set in a normal game.
+//! street. Neither is set in a normal game. `RADDEAD_KINDS=crawler:4,riot:15` with `RADDEAD_EYES` also
+//! stands a zombie of each kind that many metres in front of the eyes at every place, a picture each.
 
 use std::path::PathBuf;
 
@@ -12,14 +13,15 @@ use bevy::prelude::*;
 use bevy::render::view::RenderLayers;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{CursorGrabMode, PrimaryWindow};
-use zs_core::WeaponKind;
+use zs_core::hit::Part;
+use zs_core::{Archetype, WeaponKind, ZombieState};
 
 use crate::player::{HandRig, Player, PlayerCamera, SHADOW_ONLY_LAYER, SoldierBones, SoldierRig};
 use crate::weapons::GunModel;
 use crate::player_health::PlayerHealthRes;
 use crate::settings::Screen;
-use crate::shared::ArenaRes;
-use crate::zombies::ZombieBrain;
+use crate::shared::{ArenaRes, SightRay};
+use crate::zombies::{CapsRes, HitSkeleton, ZombieBrain, ZombieVariant};
 
 /// Seconds between a step that moves things and the picture, for springs and easing to settle.
 const SETTLE: f32 = 1.2;
@@ -41,6 +43,10 @@ enum Step {
     Eyes(Vec2, f32, f32, f32),
     /// Brings the nearest zombie 8 m in front of the player and fires at it for a few seconds.
     ShootZombie,
+    /// Sends every zombie off until one of this kind turns up, and stands it this far in front.
+    Stand(Archetype, f32),
+    /// Aims at this part of the zombie in front and holds the trigger or not.
+    Fire(Part, bool),
     Exit,
 }
 
@@ -191,6 +197,15 @@ fn weapon_steps() -> Vec<Step> {
 /// game's own light, fog and film. Degrees; yaw 0 looks north, 90 west.
 fn eye_steps(csv: &str) -> Vec<Step> {
     let mut steps = vec![Step::Wait(5.0)];
+    let kinds: Vec<(Archetype, f32)> = std::env::var("RADDEAD_KINDS")
+        .iter()
+        .flat_map(|text| text.split(','))
+        .filter_map(|part| {
+            let (name, metres) = part.split_once(':')?;
+            let kind = Archetype::ALL.into_iter().find(|k| format!("{k:?}").eq_ignore_ascii_case(name.trim()))?;
+            Some((kind, metres.trim().parse().ok()?))
+        })
+        .collect();
     for line in csv.lines() {
         let parts: Vec<&str> = line.split(',').map(str::trim).collect();
         let [name, x, z, yaw, pitch, hours] = parts[..] else { continue };
@@ -203,6 +218,21 @@ fn eye_steps(csv: &str) -> Vec<Step> {
                 Step::Wait(if i == 0 { 5.0 } else { 0.8 }),
                 Step::Shot(format!("eyes_{name}_{hour:04.1}")),
             ]);
+            for (kind, metres) in &kinds {
+                let shot = format!("eyes_{name}_{hour:04.1}_{kind:?}_{metres:02}").to_lowercase();
+                steps.extend([Step::Stand(*kind, *metres), Step::Shot(shot.clone())]);
+                // `RADDEAD_FIRE`: three rounds at its chest, then at its thigh, filmed as they land.
+                if std::env::var_os("RADDEAD_FIRE").is_some() {
+                    for (part, round) in [Part::Chest, Part::Thigh].into_iter().flat_map(|part| (1..=3).map(move |n| (part, n))) {
+                        steps.push(Step::Stand(*kind, *metres));
+                        steps.extend((0..40).map(|_| Step::Fire(part, false)));
+                        steps.extend([Step::Fire(part, true), Step::Mouse(MouseButton::Left, false)]);
+                        for n in 0..12 {
+                            steps.push(Step::Shot(format!("{shot}_{part:?}{round}_{n:02}").to_lowercase()));
+                        }
+                    }
+                }
+            }
         }
     }
     steps
@@ -274,7 +304,15 @@ fn run_script(
     mut exit: EventWriter<AppExit>,
     you: Single<&Transform, With<Player>>,
     mut zombies: Query<&mut ZombieBrain>,
-    mut clock: ResMut<crate::daynight::Clock>,
+    kinds: Query<(Entity, &ZombieVariant, Has<HitSkeleton>), With<ZombieBrain>>,
+    // Together, for a system may ask for sixteen things at most.
+    (mut caps, mut clock, skeletons, places, sight): (
+        ResMut<CapsRes>,
+        ResMut<crate::daynight::Clock>,
+        Query<&HitSkeleton>,
+        Query<&GlobalTransform>,
+        Res<SightRay>,
+    ),
 ) {
     if *screen != Screen::Playing {
         *screen = Screen::Playing;
@@ -377,6 +415,52 @@ fn run_script(
                 }
             }
         }
+        Step::Stand(kind, metres) => {
+            caps.0.respawn_delay = 0.0;
+            caps.0.despawn_distance = f32::INFINITY;
+            let star = kinds.iter().filter(|(_, variant, _)| variant.0.archetype == kind).max_by_key(|(.., ready)| *ready);
+            for (other, ..) in &kinds {
+                if star.is_none_or(|(star, ..)| star != other) {
+                    commands.entity(other).despawn();
+                }
+            }
+            match star.and_then(|(star, _, ready)| Some((zombies.get_mut(star).ok()?, ready))) {
+                Some((mut zombie, true)) => {
+                    let (body, ahead) = (&player.body, zs_core::math::forward(player.body.yaw));
+                    zombie.0.position = body.position + ahead * metres;
+                    // Facing the eyes, a little turned, and not after them.
+                    zombie.0.yaw = body.yaw + std::f32::consts::PI + 0.5;
+                    zombie.0.velocity = zs_core::Vec2::ZERO;
+                    zombie.0.state = ZombieState::Idle;
+                    zombie.0.awareness = 0.0;
+                    script.waited > 1.5
+                }
+                _ => {
+                    script.waited = 0.0;
+                    false
+                }
+            }
+        }
+        Step::Fire(part, now) => {
+            // The gun points a little aside at the hip: turn until its own sight line is on the part.
+            // New zombies keep coming in; the nearest is the one that was stood there.
+            if let Some(ray) = sight.0 {
+                let ways = skeletons.iter().flat_map(|s| &s.0).filter(|limb| limb.part == part).filter_map(|limb| {
+                    let [a, b] = places.get_many([limb.a, limb.b]).ok()?;
+                    Some((a.translation() + b.translation()) * 0.5 - ray.origin)
+                });
+                if let Some(way) = ways.min_by(|a, b| a.length().total_cmp(&b.length())) {
+                    let angles = |v: Vec3| ((-v.x).atan2(-v.z), v.y.atan2(v.x.hypot(v.z)));
+                    let ((yaw, pitch), (yaw_now, pitch_now)) = (angles(way), angles(*ray.direction));
+                    player.body.yaw += 0.4 * zs_core::math::wrap_angle(yaw - yaw_now);
+                    player.pitch += 0.4 * (pitch - pitch_now);
+                }
+            }
+            if now {
+                mouse.press(MouseButton::Left);
+            }
+            true
+        }
         Step::Exit => {
             exit.write(AppExit::Success);
             false
@@ -419,7 +503,13 @@ fn light_outside_views(script: Res<Script>, mut ambient: ResMut<AmbientLight>) {
     }
 }
 
-fn log_zombie_shots(mut shots: EventReader<crate::shared::ZombieShot>) {
+fn log_zombie_shots(
+    mut shots: EventReader<crate::shared::ZombieShot>,
+    mut stopped: EventReader<crate::special_zombies::ArmourHit>,
+) {
+    for hit in stopped.read() {
+        info!("ZOMBIE TEST: armour stopped it at {:?}", hit.0);
+    }
     for shot in shots.read() {
         info!("ZOMBIE TEST: hit {:?} at {:?} killed {}", shot.zone, shot.at, shot.killed);
     }

@@ -1,7 +1,7 @@
 """Adds a light copy of each walker's body to its .glb, drawn when the zombie is far away.
 
     pip install numpy meshoptimizer
-    python tools/make_zombie_lods.py
+    python tools/make_zombie_lods.py [zombie_crawler ...]      (default: every body)
 
 The new mesh is called `<name>_far`, has about a fifth of the triangles and uses the same bones and
 material, so the game only has to swap the mesh (`zombies.rs::swap_far_bodies`). The node that
@@ -11,6 +11,7 @@ Running it again rebuilds the far mesh from the full one.
 import ctypes
 import json
 import struct
+import sys
 from pathlib import Path
 
 import meshoptimizer
@@ -25,6 +26,7 @@ simplify.restype = sizes
 
 MODELS = Path(__file__).parent.parent / "crates/zs_game/assets/models/zombies"
 SHARE = 0.20
+MOST_TRIANGLES = 2200  # of a light body; the oldest ones are a hair over
 # Furthest a surface may move, as a share of the body's size. Generous: it is seen from 14 m on.
 ERROR = 0.03
 TYPES = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
@@ -76,7 +78,8 @@ def triangles(gltf, mesh):
     return sum(gltf["accessors"][p["indices"]]["count"] // 3 for p in mesh["primitives"])
 
 
-for path in sorted(MODELS.glob("zombie_*male_?.glb")):
+names = sys.argv[1:] or [p.stem for p in sorted(MODELS.glob("zombie_*.glb")) if p.stem != "zombie_berserker"]
+for path in [MODELS / f"{name}.glb" for name in names]:
     raw = path.read_bytes()
     size = struct.unpack("<I", raw[12:16])[0]
     gltf = json.loads(raw[20:20 + size])
@@ -92,6 +95,7 @@ for path in sorted(MODELS.glob("zombie_*male_?.glb")):
     [full] = gltf["meshes"]
     far = {"name": full["name"] + "_far", "primitives": [lighten(gltf, blob, p) for p in full["primitives"]]}
     gltf["meshes"].append(far)
+    assert "male" in path.stem or triangles(gltf, far) <= MOST_TRIANGLES, f"{path.stem}: {triangles(gltf, far)} triangles"
     gltf["nodes"].append({"name": far["name"], "mesh": 1, "skin": 0})
     blob.extend(b"\0" * (-len(blob) % 4))
     gltf["buffers"][0]["byteLength"] = len(blob)

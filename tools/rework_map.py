@@ -622,7 +622,17 @@ def main():
     # --- the road mesh and the bridge decks ----------------------------------------------------
     rr.HEIGHTS = H.astype("<f4")
     drape = rr.surface
-    rr.surface = lambda x, z: np.maximum(drape(x, z), DECK + rr.LIFT)
+    ring = [(np.cos(a) * r, np.sin(a) * r) for r in (0.8, 1.5) for a in np.arange(8) * np.pi / 4]
+
+    def road_surface(x, z):
+        """The land or the deck. Where the flat deck meets a bank, the crest between two road points
+        (2 m apart) would stand out of the road, so there the highest land within 1.5 m counts."""
+        x, z = np.asarray(x, float), np.asarray(z, float)
+        y = drape(x, z)
+        round_it = np.array([rr.terrain(x + dx, z + dz) for dx, dz in ring])
+        return np.maximum(np.where(round_it.min(0) < DECK, np.maximum(y, round_it.max(0) + rr.LIFT), y), DECK + rr.LIFT)
+
+    rr.surface = road_surface
     # Each junction with a short stub along every road as it leaves, after smoothing.
     net = rr.Network()
     ids = {}
@@ -964,6 +974,9 @@ def main():
     write_csv(TERRAIN / "map_instances.csv", [header] + out)
     write_csv(TERRAIN / "house_interiors.csv", new_rooms)
     write_csv(TERRAIN / "building_routes.csv", new_routes)
+    # The decks over the river, piece after piece along each road: what `bridges.py` builds under
+    # and beside, and what the game takes for the ground there.
+    write_csv(TERRAIN / "map_decks.csv", [sol_header] + [solid_text(s) for s in decks])
     glb = Glb(rr.ROADS)
     rr.write(glb, parts)
     decks += landmarks.tunnel(glb, row, z_axis, cols, floor, covered, natural_strip, shoulders)
@@ -973,7 +986,7 @@ def main():
     write_csv(TERRAIN / "tunnel_cover.csv", [["row", "col", "height"]]
               + [[r, c, f"{h:.2f}"] for r, c, h in cover] + [[r, c, "hole"] for r, c in holes])
     write_csv(TERRAIN / "map_solids.csv", [sol_header]
-              + [[f"{v:.3f}" if j != 4 else f"{v:.4f}" for j, v in enumerate(s)] for s in list(new_solids[~stray]) + decks])
+              + [solid_text(s) for s in list(new_solids[~stray]) + decks])
     compact(glb)
     glb.save(rr.ROADS)
     MARK.write_text(hashlib.sha1((TERRAIN / "map_instances.csv").read_bytes().replace(b"\r", b"")).hexdigest())
@@ -983,6 +996,10 @@ def main():
           f"{shifted} tree and plant moves, {len(parts)} road pieces, {stray.sum()} stray walls dropped")
     for t in towns:
         print(f"  {t.name}: {len(t.buildings)} buildings at {t.c[0]:.0f}, {t.c[1]:.0f}")
+
+
+def solid_text(s):
+    return [f"{v:.3f}" if j != 4 else f"{v:.4f}" for j, v in enumerate(s)]
 
 
 if __name__ == "__main__":

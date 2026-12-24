@@ -57,6 +57,13 @@ fn grows(east: f32, south: f32) -> bool {
     col < MASK_SIDE && row < MASK_SIDE && MASK.get(bit / 8).is_some_and(|b| b >> (bit % 8) & 1 == 1)
 }
 
+/// Whether a road, yard or other bare ground lies at a point of the world. The mask leaves a square
+/// free round each road, so the road itself has no grass anywhere beside it.
+pub fn paved(at: zs_core::Vec2) -> bool {
+    let (east, south) = (at.x + SPAWN_EAST, at.y + SPAWN_SOUTH);
+    (-1..=1).all(|x| (-1..=1).all(|z| !grows(east + x as f32 * MASK_STEP, south + z as f32 * MASK_STEP)))
+}
+
 /// Height of the drawn ground (the same two triangles a cell is drawn with).
 fn height(east: f32, south: f32) -> f32 {
     let at = |r: usize, c: usize| {

@@ -8,6 +8,12 @@ use crate::math::{Vec2, forward};
 use crate::movement::Noise;
 
 const GRAVITY: f32 = 9.8;
+/// Under water a thing keeps this much of its weight, and loses speed this fast, per second: a
+/// brick sinks at about 1.2 m/s.
+const WATER_WEIGHT: f32 = 0.6;
+const WATER_DRAG: f32 = 5.0;
+/// How far a thing that ended up under water is heard, in metres: a splash, no crash.
+const SPLASH_NOISE: f32 = 10.0;
 /// How far inside the room's outer wall a throw comes to rest, in metres.
 const EDGE_MARGIN: f32 = 0.15;
 
@@ -71,8 +77,15 @@ impl Thrown {
     /// Flies one step. Returns the noise it makes on the step it lands, on the floor or on top
     /// of whatever it came down on.
     pub fn step(&mut self, dt: f32, arena: &Arena) -> Option<Noise> {
+        let mut gravity = GRAVITY;
+        if self.is_under_water(arena) {
+            let keep = (-WATER_DRAG * dt).exp();
+            self.velocity = self.velocity * keep;
+            self.rise *= keep;
+            gravity *= WATER_WEIGHT;
+        }
         let to = self.position + self.velocity * dt;
-        let rise_to = self.height + (self.rise - GRAVITY * dt) * dt;
+        let rise_to = self.height + (self.rise - gravity * dt) * dt;
         match arena.first_obstacle(self.position, to, self.height, rise_to) {
             // Into a wall: stops dead and drops.
             Some((t, _)) => {
@@ -86,7 +99,7 @@ impl Thrown {
             self.position.x.clamp(-limit, limit),
             self.position.y.clamp(-limit, limit),
         );
-        self.rise -= GRAVITY * dt;
+        self.rise -= gravity * dt;
         self.height += self.rise * dt;
         // What it comes down on: the floor or whatever is below it, not a roof above it.
         let floor = surface_height(arena, self.position, self.height + self.rise.abs() * dt + 0.05);
@@ -94,9 +107,14 @@ impl Thrown {
             self.height = floor;
             Noise {
                 position: self.position,
-                radius: self.kind.noise_radius(),
+                radius: if self.is_under_water(arena) { SPLASH_NOISE } else { self.kind.noise_radius() },
             }
         })
+    }
+
+    /// Whether it is below the surface of the sea or a river.
+    pub fn is_under_water(&self, arena: &Arena) -> bool {
+        arena.water_depth(self.position, self.height) > 0.05
     }
 }
 
@@ -268,6 +286,31 @@ mod tests {
         assert!(step(RELEASE_AT) > 0.02, "the arm stops at the release: {}", step(RELEASE_AT));
         let worst = (0..44).map(|f| step(f as f32 * frame)).fold(0.0, f32::max);
         assert!(worst < 0.07, "{worst} m in a frame");
+    }
+
+    #[test]
+    fn it_sinks_slowly_in_water_and_is_hardly_heard() {
+        let bed: Vec<u8> = (0..9).flat_map(|_| (-2.0_f32).to_le_bytes()).collect();
+        let field = crate::water::WaterField::from_f32_le(&bed, 100.0, 0.0).expect("square grid");
+        let lake = Arena::new(50.0, vec![]).with_ground(field, Vec2::new(50.0, 50.0));
+        let mut throw = Thrown::new(Kind::Bottle, Vec2::new(0.0, 0.0), 1.6, 0.0, 0.3);
+        let (mut under, mut fastest) = (0.0, 0.0_f32);
+        let noise = loop {
+            let before = throw.height;
+            if let Some(noise) = throw.step(1.0 / 60.0, &lake) {
+                break noise;
+            }
+            if throw.is_under_water(&lake) {
+                under += 1.0 / 60.0;
+                if under > 0.6 {
+                    fastest = fastest.max((before - throw.height) * 60.0);
+                }
+            }
+            assert!(under < 5.0, "it floats");
+        };
+        assert_eq!(throw.height, -2.0, "on the bed");
+        assert!(under > 0.5 && fastest < 3.0, "{under} s going down, {fastest} m/s at the end");
+        assert!(noise.radius < Kind::Brick.noise_radius());
     }
 
     #[test]

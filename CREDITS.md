@@ -50,6 +50,9 @@
 - **Walker zombies** (`zombie_male_a` to `e`, `zombie_female_a` to `e`), their idle clip and
   their walk cycle: made for RadDead by `tools/build_zombies.py`.
 
+- **Crawler, screamer, bloater and riot zombie** (`zombie_crawler`, `zombie_screamer`,
+  `zombie_bloater`, `zombie_riot`): made for RadDead by `tools/build_zombies.py`.
+
 - **Free Military Soldier (rigged)** by BAMEN
   https://sketchfab.com/3d-models/free-military-soldier-rigged-e9c56308a67d4a3db62e914fafa4d198
   Licence: **CC BY 4.0** (https://creativecommons.org/licenses/by/4.0/), so this
@@ -81,7 +84,7 @@ fits the skeleton's grips and stances to them.
 
 ## Sound and music
 
-- Sound effects (guns, reloads, zombie voices, footsteps, ambience, menu clicks, impacts,
+- Sound effects (guns, reloads, zombie voices, screams, bursts, armour, footsteps, ambience, menu clicks, impacts,
   and every `_room` version): made for RadDead by `tools/make_sounds.py`.
 - Brick and glass breaking sounds: made for RadDead by `tools/break_sounds.py`.
 - Menu music: made by Wans (`assets/audio/music/menu_theme.ogg`, currently a silent placeholder).

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use bevy::audio::Volume;
 use bevy::prelude::*;
 use zs_core::hit::Zone;
-use zs_core::{NoRepeat, Rng, WeaponKind, ZombieState};
+use zs_core::{Archetype, NoRepeat, Rng, WeaponKind, ZombieState};
 
 use crate::player::{Player, PlayerCamera};
 use crate::shared::{GunSound, Interiors, MAX_STEP_SECONDS, SurfaceShot, ZombieShot};
@@ -19,7 +19,10 @@ use crate::zombies::{ZombieBrain, ZombieVariant};
 
 /// Bodies from this number up are women (see `BODY_FILES` in `zombies.rs`).
 const FIRST_FEMALE_BODY: usize = 5;
-use zs_core::variation::BODY_COUNT;
+use zs_core::variation::{BODY_COUNT, SCREAMER_BODY};
+fn is_female(body: usize) -> bool {
+    (FIRST_FEMALE_BODY..BODY_COUNT).contains(&body) || body == SCREAMER_BODY
+}
 /// Gap between the two ears for stereo placement, in metres.
 const EAR_GAP: f32 = 0.2;
 /// How far a shot's pitch and volume wander, as a fraction (0.03 is 3 per cent).
@@ -458,8 +461,9 @@ pub fn play_zombie_voices(
                 _ => None,
             };
         }
-        let at = place.translation() + Vec3::Y * 1.5;
-        let female = (FIRST_FEMALE_BODY..BODY_COUNT).contains(&variant.0.body);
+        let mouth = if brain.0.kind() == Archetype::Crawler { 0.3 } else { 1.5 };
+        let at = place.translation() + Vec3::Y * mouth;
+        let female = is_female(variant.0.body);
         if down && !voice.down {
             let thud = if indoors(&interiors, place.translation()) {
                 Key::ThudRoom
@@ -494,7 +498,8 @@ pub fn play_zombie_voices(
                 });
             }
         }
-        let Some(cue) = cue else { continue };
+        // Its breath is for the scream (`special_zombies.rs`).
+        let Some(cue) = cue.filter(|_| !brain.0.scream().is_on()) else { continue };
         if let Some((handle, speed, gain)) = sfx.roll(
             voice_key(indoors(&interiors, at), female, cue),
             VOICE_PITCH_SPREAD,
@@ -558,7 +563,7 @@ pub fn play_hit_sounds(
         };
         if let (Some(cue), false) = (cue, cried) {
             cried = true;
-            let female = (FIRST_FEMALE_BODY..BODY_COUNT).contains(&shot.body);
+            let female = is_female(shot.body);
             if let Some(clip) = sfx.roll(
                 voice_key(indoors(&interiors, shot.at), female, cue),
                 VOICE_PITCH_SPREAD,

@@ -6,7 +6,7 @@
 //! uses, so the two line up.
 
 use zs_core::placements::Placements;
-use zs_core::{read_solids, Aabb, Arena, NavGrid, Vec2, WaterField};
+use zs_core::{parse_solids, read_solids, Aabb, Arena, NavGrid, Vec2, WaterField};
 
 use crate::shared::Interiors;
 use crate::terrain::{HEIGHTFIELD, SPAWN_EAST, SPAWN_SOUTH};
@@ -17,6 +17,8 @@ static WINDOWS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/map_windows.bi
 static BRICK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/map_brick.bin"));
 static INSTANCES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/map_instances.bin"));
 static HOUSES: &str = include_str!("../assets/terrain/house_interiors.csv");
+/// The bridge decks (they are among the solids too).
+static DECKS: &str = include_str!("../assets/terrain/map_decks.csv");
 const SIDE_METRES: f32 = 5000.0;
 /// Reaches past every shore of the island from the town.
 const ISLAND_HALF: f32 = 3500.0;
@@ -35,6 +37,7 @@ pub fn island() -> Arena {
     Arena::new(ISLAND_HALF, Vec::new())
         .with_ground(field, Vec2::new(SPAWN_EAST, SPAWN_SOUTH))
         .with_solids(read_solids(SOLIDS))
+        .with_decks(parse_solids(DECKS))
         .with_windows(read_solids(WINDOWS))
         .with_brick(read_solids(BRICK))
 }

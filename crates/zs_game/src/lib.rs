@@ -30,6 +30,7 @@ mod settings;
 mod shared;
 mod shot_alert;
 mod shots;
+mod special_zombies;
 mod ambience;
 mod map;
 mod map_visuals;
@@ -41,11 +42,13 @@ mod throwables;
 mod touch;
 mod vehicle_mesh;
 mod vehicles;
+mod water_fx;
 mod weapons;
 mod weather;
 mod fx;
 mod props;
 mod world;
+mod zombie_motion;
 mod zombies;
 
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
@@ -134,6 +137,7 @@ pub fn main() {
     .add_plugins(player_health::PlayerHealthPlugin)
     .add_plugins(shot_alert::ShotAlertPlugin)
     .add_plugins(blood::BloodPlugin)
+    .add_plugins(special_zombies::SpecialZombiesPlugin)
     .add_plugins(bodycam_film::BodycamFilmPlugin)
     .add_plugins(flashlight::FlashlightPlugin)
     .add_plugins(house::HousePlugin)
@@ -141,6 +145,7 @@ pub fn main() {
     .add_plugins(daynight::DayNightPlugin)
     .add_plugins(weather::WeatherPlugin)
     .add_plugins(fx::FxPlugin)
+    .add_plugins(water_fx::WaterFxPlugin)
     .add_plugins(ambience::AmbiencePlugin)
     .add_plugins(nav_stream::NavStreamPlugin)
     .add_plugins(map_visuals::MapVisualsPlugin)
@@ -256,6 +261,7 @@ pub fn main() {
         ),
     );
     zombies::add_joint_shaping(&mut app);
+    app.add_plugins(zombie_motion::ZombieMotionPlugin);
     perf::mark("plugins");
     app.run();
 }

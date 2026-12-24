@@ -20,7 +20,7 @@ const SHRINK: f32 = 0.25;
 /// The road surface lies this far over the land (`LIFT` in `tools/rebuild_roads.py`).
 /// shortcut: added everywhere on bare land, so off the road pieces rest this much high; ask the
 /// road mesh if that ever shows.
-const ROAD_LIFT: f32 = 0.06;
+pub const ROAD_LIFT: f32 = 0.06;
 /// Break sounds started in one frame at most.
 const MAX_SOUNDS: usize = 3;
 
@@ -32,6 +32,9 @@ pub enum Stuff {
     Blood,
     Dust,
     Spark,
+    /// A big lump of a body that burst, and the red mist it leaves in the air.
+    Gib,
+    Mist,
 }
 
 /// How one kind of piece behaves.
@@ -56,6 +59,8 @@ fn kind(stuff: Stuff) -> Kind {
         Stuff::Blood => (Vec3::new(0.012, 0.012, 0.03), (0.4, 1.0), 1.0, 1.2, 0.0),
         Stuff::Dust => (Vec3::splat(0.07), (0.5, 1.1), -0.04, 3.0, 0.0),
         Stuff::Spark => (Vec3::new(0.008, 0.008, 0.04), (0.12, 0.3), 0.6, 1.0, 0.4),
+        Stuff::Gib => (Vec3::new(0.14, 0.10, 0.17), (2.5, 4.0), 1.0, 0.4, 0.0),
+        Stuff::Mist => (Vec3::splat(0.30), (0.35, 0.75), 0.05, 3.5, 0.0),
     };
     Kind { size, life, fall, drag, bounce }
 }
@@ -68,16 +73,22 @@ pub struct Burst {
     along: Vec3,
     count: usize,
     speed: f32,
+    /// Pieces start anywhere this near to `at`.
+    spread: f32,
 }
 
 impl Burst {
     pub fn new(stuff: Stuff, at: Vec3, along: Vec3, count: usize, speed: f32) -> Self {
-        Self { stuff, at, along, count, speed }
+        Self { stuff, at, along, count, speed, spread: 0.0 }
+    }
+
+    pub fn spread(self, spread: f32) -> Self {
+        Self { spread, ..self }
     }
 }
 
 #[derive(Component, Clone, Copy)]
-struct Piece {
+pub(crate) struct Piece {
     stuff: Stuff,
     velocity: Vec3,
     /// Turning, in radians per second.
@@ -120,20 +131,22 @@ fn step(piece: &mut Piece, at: &mut Vec3, dt: f32) {
 /// How big a piece is drawn: it shrinks at the end of its life, and dust swells as it goes.
 fn scale(piece: &Piece) -> Vec3 {
     let left = 1.0 - piece.age / piece.life;
-    let swell = if piece.stuff == Stuff::Dust { 1.0 + piece.age * 3.0 } else { 1.0 };
-    let shrink = if piece.stuff == Stuff::Dust { left } else { left / SHRINK };
+    let cloud = matches!(piece.stuff, Stuff::Dust | Stuff::Mist);
+    let swell = if cloud { 1.0 + piece.age * 3.0 } else { 1.0 };
+    let shrink = if cloud { left } else { left / SHRINK };
     piece.size * swell * shrink.clamp(0.0, 1.0)
 }
 
 type Look = (Handle<Mesh>, Handle<StandardMaterial>);
 
 #[derive(Resource)]
-struct FxAssets {
+pub(crate) struct FxAssets {
     brick: [Look; 2],
     glass: Look,
     flesh: [Look; 2],
     blood: Look,
     dust: Look,
+    mist: Look,
     spark: Look,
     brick_sounds: Vec<Handle<AudioSource>>,
     glass_sounds: Vec<Handle<AudioSource>>,
@@ -189,6 +202,12 @@ fn load(
         alpha_mode: AlphaMode::Blend,
         ..default()
     });
+    let mist = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.24, 0.01, 0.015, 0.32),
+        perceptual_roughness: 1.0,
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    });
     let spark = materials.add(StandardMaterial {
         base_color: Color::srgb(1.0, 0.8, 0.3),
         unlit: true,
@@ -203,14 +222,15 @@ fn load(
         glass: (shard, glass),
         flesh: [(lump.clone(), meat), (lump.clone(), gristle)],
         blood: (block.clone(), blood),
-        dust: (lump, dust),
+        dust: (lump.clone(), dust),
+        mist: (lump, mist),
         spark: (block, spark),
         brick_sounds: sounds("brick_break"),
         glass_sounds: sounds("glass_break"),
     });
 }
 
-fn throw_pieces(
+pub(crate) fn throw_pieces(
     mut commands: Commands,
     fx: Res<FxAssets>,
     arena: Res<ArenaRes>,
@@ -240,17 +260,19 @@ fn throw_pieces(
                 Stuff::Brick => &fx.brick[i % 2],
                 Stuff::Glass => &fx.glass,
                 // Mostly meat, now and then something paler.
-                Stuff::Flesh => &fx.flesh[usize::from(i % 4 == 3)],
+                Stuff::Flesh | Stuff::Gib => &fx.flesh[usize::from(i % 4 == 3)],
                 Stuff::Blood => &fx.blood,
                 Stuff::Dust => &fx.dust,
+                Stuff::Mist => &fx.mist,
                 Stuff::Spark => &fx.spark,
             };
             let turn = Quat::from_scaled_axis(spin);
+            let start = from + Vec3::new(rng.signed(), rng.signed(), rng.signed()) * burst.spread;
             commands.spawn((
                 piece,
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material.clone()),
-                Transform { translation: from, rotation: turn, scale: size },
+                Transform { translation: start, rotation: turn, scale: size },
                 NotShadowCaster,
                 NotShadowReceiver,
             ));
@@ -315,7 +337,7 @@ mod tests {
 
     #[test]
     fn pieces_come_to_rest_on_the_floor_and_dust_does_not() {
-        for stuff in [Stuff::Brick, Stuff::Glass, Stuff::Flesh, Stuff::Blood] {
+        for stuff in [Stuff::Brick, Stuff::Glass, Stuff::Flesh, Stuff::Blood, Stuff::Gib] {
             let (piece, at) = run(stuff, 3.0);
             assert_eq!(piece.velocity, Vec3::ZERO, "{stuff:?}");
             assert!(at.y < 2.1);

@@ -144,6 +144,9 @@ pub struct Arena {
     /// Holes in the solids that shots pass through.
     windows: Vec<Solid>,
     window_grid: SolidGrid,
+    /// Bridge decks (they are among the solids too): over them the deck is the ground.
+    decks: Vec<Solid>,
+    deck_grid: SolidGrid,
     /// Where the walls are brick, so a shot into one throws chips.
     brick: Vec<Solid>,
     brick_grid: SolidGrid,
@@ -160,6 +163,8 @@ impl Arena {
             grid: SolidGrid::default(),
             windows: Vec::new(),
             window_grid: SolidGrid::default(),
+            decks: Vec::new(),
+            deck_grid: SolidGrid::default(),
             brick: Vec::new(),
             brick_grid: SolidGrid::default(),
         }
@@ -183,6 +188,15 @@ impl Arena {
     pub fn with_windows(mut self, windows: Vec<Solid>) -> Self {
         self.window_grid = SolidGrid::build(&windows);
         self.windows = windows;
+        self
+    }
+
+    /// Says which places are bridge decks. A body whose height nobody keeps (a zombie, a car, a
+    /// route) is on the deck there, never in the river under it. The decks hold nobody up by
+    /// themselves: they must be among the solids as well.
+    pub fn with_decks(mut self, decks: Vec<Solid>) -> Self {
+        self.deck_grid = SolidGrid::build(&decks);
+        self.decks = decks;
         self
     }
 
@@ -244,6 +258,43 @@ impl Arena {
             .map_or(0.0, |g| g.field.ground_at(point + g.origin))
     }
 
+    /// The ground of a body whose height nobody keeps: the land at `point`, or the bridge deck
+    /// over it.
+    pub fn footing(&self, point: Vec2) -> f32 {
+        self.deck_grid
+            .candidates(point, point)
+            .map(|i| &self.decks[i])
+            .filter(|d| d.contains(point))
+            .map(Solid::top)
+            .fold(self.ground(point), f32::max)
+    }
+
+    /// Height of the water surface at `point`, or `None` where the land is dry.
+    pub fn water_level(&self, point: Vec2) -> Option<f32> {
+        let level = self.ground.as_ref()?.field.level();
+        (self.ground(point) < level).then_some(level)
+    }
+
+    /// Metres of water above feet `feet` metres up at `at`: 0 on dry land and on a bridge.
+    pub fn water_depth(&self, at: Vec2, feet: f32) -> f32 {
+        match &self.ground {
+            // Feet over the surface need no look at the land: this runs for every cell of a route grid.
+            Some(ground) if feet < ground.field.level() => self.water_level(at).map_or(0.0, |level| level - feet),
+            _ => 0.0,
+        }
+    }
+
+    /// How far along a flight from `from` at `rise_from` to `to` at `rise_to` (0 to 1) it goes
+    /// through the surface of the water from above.
+    pub fn water_entry(&self, from: Vec2, to: Vec2, rise_from: f32, rise_to: f32) -> Option<f32> {
+        let level = self.ground.as_ref()?.field.level();
+        if rise_from <= level || rise_to > level {
+            return None;
+        }
+        let t = (rise_from - level) / (rise_from - rise_to);
+        self.water_level(from + (to - from) * t).map(|_| t)
+    }
+
     /// The highest thing under `point`: land, obstacle or solid, at any height.
     pub fn surface_at(&self, point: Vec2) -> f32 {
         self.surface_below(point, f32::INFINITY)
@@ -273,10 +324,10 @@ impl Arena {
             .fold(f32::INFINITY, f32::min)
     }
 
-    /// The floor a body on the ground stands on at `point`: the land, or a floor, step or
-    /// threshold built on it.
+    /// The floor a body on the ground stands on at `point`: the land or a bridge deck, or a
+    /// floor, step or threshold built on it.
     pub fn floor_at(&self, point: Vec2) -> f32 {
-        self.top_under(point, self.ground(point))
+        self.top_under(point, self.footing(point))
     }
 
     fn solids_near(&self, point: Vec2, reach: f32) -> impl Iterator<Item = &Solid> {
@@ -330,12 +381,19 @@ impl Arena {
     /// Whether a body of the given `clearance` can stand on the ground at `point`. Floors and
     /// steps low enough to step onto and anything overhead do not count against it.
     pub fn is_walkable(&self, point: Vec2, clearance: f32) -> bool {
+        self.standing_depth(point, clearance).is_some()
+    }
+
+    /// How deep the water is for a body standing at `point`, or `None` where one of the given
+    /// `clearance` cannot stand (see [`Arena::is_walkable`]).
+    pub fn standing_depth(&self, point: Vec2, clearance: f32) -> Option<f32> {
         let limit = self.half_extent - clearance;
         if point.x.abs() > limit || point.y.abs() > limit {
-            return false;
+            return None;
         }
-        let feet = self.ground(point);
-        self.obstacles
+        let feet = self.footing(point);
+        let fits = self
+            .obstacles
             .iter()
             .filter(|o| o.height > feet + STEP_UP)
             .all(|obstacle| !obstacle.bounds.expanded(clearance).contains(point))
@@ -343,7 +401,8 @@ impl Arena {
                 // The corner of a turned box grown by `clearance` reaches this much further.
                 .solids_near(point, clearance * std::f32::consts::SQRT_2)
                 .filter(|s| blocks_body(s, feet, feet + BODY_HEIGHT))
-                .all(|s| !s.local_bounds(clearance).contains(s.to_local(point)))
+                .all(|s| !s.local_bounds(clearance).contains(s.to_local(point)));
+        fits.then(|| self.water_depth(point, feet))
     }
 
     /// Pushes a circle of `radius` standing on the ground out of every obstacle and back
@@ -501,7 +560,7 @@ impl Arena {
             && self
                 .solids_along(from, to)
                 .filter(|s| {
-                    let eye = self.ground(s.centre) + SIGHT_BLOCK_HEIGHT;
+                    let eye = self.footing(s.centre) + SIGHT_BLOCK_HEIGHT;
                     s.base <= eye && s.top() >= eye
                 })
                 .all(|s| s.segment_entry(from, to).is_none())
@@ -745,6 +804,18 @@ mod map_tests {
         // Something dropped upstairs lands on the upper floor; outside, on the land.
         assert!((arena.surface_below(Vec2::new(0.0, -3.0), 4.0) - 3.2).abs() < 1e-5);
         assert!((arena.surface_below(Vec2::new(0.0, 5.0), 4.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_shot_enters_the_water_where_there_is_some() {
+        // Land rising from 1 m deep in the west to 1 m high in the east.
+        let heights: Vec<u8> = (0..9).flat_map(|i| ((i % 3) as f32 - 1.0).to_le_bytes()).collect();
+        let field = WaterField::from_f32_le(&heights, 20.0, 0.0).expect("square grid");
+        let arena = Arena::new(10.0, vec![]).with_ground(field, Vec2::new(10.0, 10.0));
+        let (west, east) = (Vec2::new(-9.0, 0.0), Vec2::new(-5.0, 0.0));
+        assert_eq!(arena.water_entry(west, east, 1.0, -1.0), Some(0.5));
+        assert_eq!(arena.water_entry(west, east, -0.2, -1.0), None, "already under");
+        assert_eq!(arena.water_entry(Vec2::new(5.0, 0.0), Vec2::new(6.0, 0.0), 1.0, -1.0), None, "over land");
     }
 
     #[test]

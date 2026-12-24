@@ -23,9 +23,9 @@ use bevy::transform::TransformSystem;
 use zs_core::attack::{attack_offset, swing_at};
 use zs_core::hit::{Part, reaction_offset, root_flinch};
 use zs_core::math::forward;
-use zs_core::population::{Caps, Refill, crowd_for};
+use zs_core::population::{Caps, Refill, crowd_for, next_kind};
 use zs_core::skeleton::{Side, bone_of, limit, personality_offset};
-use zs_core::variation::SPECIAL_BODY;
+use zs_core::variation::{CRAWLER_BODY, SPECIAL_BODY, TOTAL_BODIES};
 use zs_core::{
     Archetype, AttackMix, BoneId, Held, MotionMix, Posture, Ragdoll, Rng, Stimuli, Variant, Vec2 as Ground,
     Zombie, ZombieState, Zone, crowd,
@@ -87,9 +87,18 @@ fn model_scale(body: usize) -> f32 {
     }
 }
 
+/// The bodies of the kinds that have their own, from `CRAWLER_BODY` up.
+const OWN_BODY_FILES: [&str; 4] = [
+    "models/zombies/zombie_crawler.glb",
+    "models/zombies/zombie_screamer.glb",
+    "models/zombies/zombie_bloater.glb",
+    "models/zombies/zombie_riot.glb",
+];
+
 /// The file that holds `body`.
 fn body_file(body: usize) -> &'static str {
-    BODY_FILES.get(body).copied().unwrap_or(BERSERKER_FILE)
+    let own = body.checked_sub(CRAWLER_BODY).and_then(|own| OWN_BODY_FILES.get(own));
+    BODY_FILES.get(body).or(own).copied().unwrap_or(BERSERKER_FILE)
 }
 
 /// Where the test zombies start: x, z, yaw and kind. A mix, so a sprinter can run over a walker.
@@ -368,10 +377,10 @@ pub fn spawn_zombies(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
 ) {
-    let animations = BODY_FILES
-        .iter()
-        .map(|path| {
-            let clip = assets.load(GltfAssetLabel::Animation(0).from_asset(*path));
+    // One for every body; the berserker's own clips are below.
+    let animations = (0..TOTAL_BODIES)
+        .map(|body| {
+            let clip = assets.load(GltfAssetLabel::Animation(0).from_asset(body_file(body)));
             let (graph, node) = AnimationGraph::from_clip(clip);
             (graphs.add(graph), node)
         })
@@ -417,10 +426,8 @@ pub fn spawn_zombies(
     }
     // Keep every body loaded for good. Without a handle held here, the file is unloaded when the
     // last zombie wearing it goes, and the next one that spawns has to read and build it again.
-    let models: Vec<Handle<Scene>> = BODY_FILES
-        .into_iter()
-        .chain([BERSERKER_FILE])
-        .map(|file| assets.load(GltfAssetLabel::Scene(0).from_asset(file)))
+    let models: Vec<Handle<Scene>> = (0..TOTAL_BODIES)
+        .map(|body| assets.load(GltfAssetLabel::Scene(0).from_asset(body_file(body))))
         .collect();
     commands.insert_resource(ZombieSpawner {
         _models: models,
@@ -444,13 +451,11 @@ fn spawn_zombie(
         .spawn((
             Mesh3d(lamps.ball.clone()),
             MeshMaterial3d(lamps.colour(ZombieState::Idle)),
-            Transform::from_xyz(0.0, 2.15 * variant.scale, 0.0),
+            Transform::from_xyz(0.0, if variant.body == CRAWLER_BODY { 0.6 } else { 2.15 } * variant.scale, 0.0),
             NotShadowCaster,
         ))
         .id();
-    let zombie = Zombie::new(Ground::new(x, z), yaw)
-        .with_build(variant.mass, variant.speed, variant.scale)
-        .with_senses(variant.archetype.hearing(), variant.archetype.sight());
+    let zombie = Zombie::of(&variant, Ground::new(x, z), yaw);
     commands
         .spawn((
             ZombieBrain(zombie),
@@ -601,7 +606,10 @@ pub fn refill_zombies(
     let Some((x, z, yaw, _)) = spot else {
         return;
     };
-    let variant = Variant::roll_any(&mut spawner.rng);
+    // A rare kind that is already here in number gives way to another.
+    let here = |kind| zombies.iter().filter(|b| !b.0.is_dead() && b.0.kind() == kind).count();
+    let kind = next_kind(&mut spawner.rng, here);
+    let variant = Variant::roll(kind, &mut spawner.rng);
     let number = spawner.next_number;
     spawner.next_number += 1;
     spawn_zombie(
@@ -852,7 +860,7 @@ pub fn fit_zombie_bounds(
         let reach = Vec3::splat(BODY_REACH * to_mesh.to_scale_rotation_translation().0.max_element());
         let far = assets.get_path(&mesh.0).and_then(|path| {
             let part = path.label()?.strip_prefix("Mesh0/")?;
-            let known = BODY_FILES.iter().any(|file| path.path() == std::path::Path::new(file));
+            let known = BODY_FILES.iter().chain(&OWN_BODY_FILES).any(|file| path.path() == std::path::Path::new(file));
             known.then(|| assets.load(path.clone_owned().with_label(format!("Mesh1/{part}"))))
         });
         commands.entity(entity).insert((

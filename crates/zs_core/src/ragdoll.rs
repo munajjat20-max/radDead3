@@ -74,6 +74,9 @@ const RODS: [(usize, usize); 25] = [
     (HEAD, PELVIS),
 ];
 
+/// Seconds a falling body takes to go from the pose it was in to its own loose proportions.
+const UNFOLD_SECONDS: f32 = 0.35;
+
 /// Pairs that may not come closer than this share of their standing distance:
 /// a folded limb still has thickness.
 const MIN_SHARE: f32 = 0.3;
@@ -89,6 +92,9 @@ const GRAVITY: f32 = -9.8;
 const SUBSTEP: f32 = 1.0 / 120.0;
 /// Share of the speed kept each substep.
 const DAMPING: f32 = 0.998;
+/// A body in water: how much of its weight is left, and how hard the water slows it, per second.
+const WATER_WEIGHT: f32 = 0.25;
+const WATER_DRAG: f32 = 4.0;
 /// Share of the sideways slide kept each substep while on the floor.
 const FLOOR_FRICTION: f32 = 0.94;
 /// How high each point's centre must ride above the floor, in metres for a 1.0 body: the
@@ -259,11 +265,15 @@ pub struct Ragdoll {
     pos: [V3; POINTS],
     prev: [V3; POINTS],
     lengths: [f32; RODS.len()],
+    /// How long the rods were in the pose it fell from: a hunched back is shorter than a straight
+    /// one. They ease to `lengths` over [`UNFOLD_SECONDS`].
+    from_lengths: [f32; RODS.len()],
     min_lengths: [f32; MIN_PAIRS.len()],
     /// How high each point's centre rides above the floor, for this body's size.
     radii: [f32; POINTS],
     still_for: f32,
     age: f32,
+    water: f32,
 }
 
 impl Ragdoll {
@@ -273,10 +283,22 @@ impl Ragdoll {
     /// The shove goes mostly into the upper body, so the zombie tips over rather
     /// than sliding away; the root slide is the brain's job.
     pub fn new(scale: f32, direction: [f32; 2], speed: f32, seed: u32) -> Self {
-        let mut pos = [V3([0.0; 3]); POINTS];
-        for (p, rest) in pos.iter_mut().zip(REST) {
-            *p = V3(rest).mul(scale);
-        }
+        Self::from_pose(scale, REST.map(|rest| rest.map(|k| k * scale)), [[0.0; 3]; POINTS], direction, speed, seed)
+    }
+
+    /// A body that goes over from the pose it is in: `points` are where its joints are (in the
+    /// order of the constants above: pelvis, chest, head, then left and right shoulders, elbows,
+    /// hands, hips, knees and feet) and `moving` how fast each moves, in m/s. The shove is that of
+    /// [`Ragdoll::new`].
+    pub fn from_pose(
+        scale: f32,
+        points: [[f32; 3]; POINTS],
+        moving: [[f32; 3]; POINTS],
+        direction: [f32; 2],
+        speed: f32,
+        seed: u32,
+    ) -> Self {
+        let pos = points.map(V3);
         let len = direction[0].hypot(direction[1]);
         let dir = if len < 1e-6 {
             V3([0.0; 3])
@@ -302,7 +324,11 @@ impl Ragdoll {
                 let flick = V3([noise(), noise() * 0.6, noise()]).mul(speed * 1.6);
                 kick = kick.add(flick);
             }
-            *p = p.sub(kick.mul(SUBSTEP));
+            *p = p.sub(kick.add(V3(moving[i])).mul(SUBSTEP));
+        }
+        let mut from_lengths = [0.0; RODS.len()];
+        for (length, &(a, b)) in from_lengths.iter_mut().zip(&RODS) {
+            *length = pos[a].sub(pos[b]).length();
         }
         let mut lengths = [0.0; RODS.len()];
         for (length, &(a, b)) in lengths.iter_mut().zip(&RODS) {
@@ -316,11 +342,24 @@ impl Ragdoll {
             pos,
             prev,
             lengths,
+            from_lengths,
             min_lengths,
             radii: RADIUS.map(|r| r * scale),
             still_for: 0.0,
             age: 0.0,
+            water: 0.0,
         }
+    }
+
+    /// How deep the water is over the floor the body lies on, in metres: the part of the body
+    /// under it moves slowly and sinks.
+    pub fn set_water(&mut self, depth: f32) {
+        self.water = depth;
+    }
+
+    /// Where the points are on a standing body at scale 1.
+    pub fn rest_points() -> [[f32; 3]; POINTS] {
+        REST
     }
 
     /// True once every point has stopped moving for a moment.
@@ -355,8 +394,10 @@ impl Ragdoll {
             let velocity = self.pos[i].sub(self.prev[i]);
             fastest = fastest.max(velocity.length() / h);
             self.prev[i] = self.pos[i];
-            let mut next = self.pos[i].add(velocity.mul(DAMPING));
-            next.0[1] += GRAVITY * h * h;
+            let wet = self.pos[i].0[1] < self.water;
+            let (keep, weight) = if wet { (DAMPING - WATER_DRAG * h, WATER_WEIGHT) } else { (DAMPING, 1.0) };
+            let mut next = self.pos[i].add(velocity.mul(keep));
+            next.0[1] += GRAVITY * weight * h * h;
             self.pos[i] = next;
         }
         self.still_for = if fastest < STILL_SPEED {
@@ -372,7 +413,9 @@ impl Ragdoll {
     }
 
     fn solve_rods(&mut self) {
-        for (&(a, b), &length) in RODS.iter().zip(&self.lengths) {
+        let unfolded = smooth(self.age / UNFOLD_SECONDS);
+        for (&(a, b), (&length, &from)) in RODS.iter().zip(self.lengths.iter().zip(&self.from_lengths)) {
+            let length = from + (length - from) * unfolded;
             let delta = self.pos[b].sub(self.pos[a]);
             let dist = delta.length().max(1e-6);
             let push = delta.mul(0.5 * (dist - length) / dist);
@@ -496,13 +539,20 @@ impl Ragdoll {
     }
 
     /// The turn and shift of the whole model while the body gets up, `progress` from 0
-    /// (as it lies) to 1 (standing). It waits a moment while the limbs gather, then
-    /// rises on a smooth curve. Same form as [`Ragdoll::root`].
+    /// (as it lies) to 1 (standing). It waits a moment while the limbs gather, then sits or
+    /// pushes itself up into a crouch over its feet, and stands up out of that. Same form as
+    /// [`Ragdoll::root`].
     pub fn get_up_root(&self, progress: f32, scale: f32) -> ([f32; 4], [f32; 3]) {
         let (lying, shift) = self.root(scale);
-        let rise = smooth((progress - GATHER_SHARE) / (1.0 - GATHER_SHARE));
-        let turn = Q(lying).nlerp(Q::IDENTITY, rise);
-        let shift = V3(shift).mul(1.0 - rise);
+        let pelvis = |turn: Q, shift: V3| turn.rotate(V3(REST[PELVIS]).mul(scale)).add(shift);
+        let gather = smooth((progress - GATHER_SHARE) / (CROUCH_AT - GATHER_SHARE));
+        let rise = smooth((progress - CROUCH_AT) / (1.0 - CROUCH_AT));
+        let (s, c) = (CROUCH_LEAN * 0.5).sin_cos();
+        let turn = Q(lying).nlerp(Q([s, 0.0, 0.0, c]), gather).nlerp(Q::IDENTITY, rise);
+        let hips = pelvis(Q(lying), V3(shift))
+            .lerp(V3([0.0, CROUCH_HEIGHT, CROUCH_BACK]).mul(scale), gather)
+            .lerp(V3(REST[PELVIS]).mul(scale), rise);
+        let shift = hips.sub(turn.rotate(V3(REST[PELVIS]).mul(scale)));
         // Turning and moving at different rates can dip the torso into the floor midway.
         (turn.0, self.keep_above_floor(turn, shift, scale).0)
     }
@@ -526,7 +576,13 @@ fn smooth(x: f32) -> f32 {
 }
 
 /// Share of the get-up spent gathering the limbs before the body starts to rise.
-const GATHER_SHARE: f32 = 0.25;
+const GATHER_SHARE: f32 = 0.12;
+/// Moment in the get-up when it crouches over its feet, how high its hips are then and how far
+/// behind its feet (metres at scale 1), and how far it leans forward to keep its balance.
+const CROUCH_AT: f32 = 0.58;
+const CROUCH_HEIGHT: f32 = 0.45;
+const CROUCH_BACK: f32 = -0.12;
+const CROUCH_LEAN: f32 = 0.75;
 /// Moment in the get-up when the limbs are fully tucked and pushing.
 const PUSH_AT: f32 = 0.5;
 
@@ -660,6 +716,22 @@ mod tests {
             assert!(y >= RADIUS[i] - 1e-3, "point {i} is under the floor: {y}");
             assert!(y < 0.8, "point {i} is still standing at {y}");
         }
+    }
+
+    #[test]
+    fn a_body_in_water_goes_down_slowly_and_still_reaches_the_bottom() {
+        let fall = |water: f32| {
+            let mut ragdoll = Ragdoll::new(1.0, [0.0, 1.0], 2.0, 7);
+            ragdoll.set_water(water);
+            let mut seconds = 0.0;
+            while ragdoll.point(HEAD)[1] > 0.4 {
+                ragdoll.step(1.0 / 60.0);
+                seconds += 1.0 / 60.0;
+                assert!(seconds < 10.0, "floats with its head at {}", ragdoll.point(HEAD)[1]);
+            }
+            seconds
+        };
+        assert!(fall(2.0) > fall(0.0) * 1.5, "{} s in water, {} s on land", fall(2.0), fall(0.0));
     }
 
     #[test]

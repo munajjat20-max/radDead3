@@ -22,7 +22,17 @@ const NEIGHBOURS: [(isize, isize); 8] = [
 /// How many rings of cells to search when a start or goal sits in a blocked cell.
 const SNAP_RINGS: isize = 6;
 
-/// A grid over the arena where each cell is either free or blocked.
+/// Deepest water a zombie walks into, in metres, and the deepest for one that crawls.
+pub const WADE_DEPTH: f32 = 0.9;
+pub const CRAWL_DEPTH: f32 = 0.3;
+
+/// What a cell is.
+const FREE: u8 = 0;
+/// Too deep to crawl through, not to wade.
+const WADE: u8 = 1;
+const BLOCKED: u8 = 2;
+
+/// A grid over the arena where each cell is free, under water or blocked.
 ///
 /// Cells within `clearance` of an obstacle or the room edge are blocked, so a
 /// body that follows a path never scrapes a wall.
@@ -32,10 +42,10 @@ pub struct NavGrid {
     origin: Vec2,
     columns: usize,
     rows: usize,
-    blocked: Vec<bool>,
-    /// Which patch of joined-up free ground each cell belongs to (0 for a blocked cell), so a goal
+    cells: Vec<u8>,
+    /// For crawlers and for walkers: which patch of joined-up free ground each cell belongs to (0 for a blocked cell), so a goal
     /// that cannot be reached is known at once instead of after searching the whole grid.
-    patch: Vec<u32>,
+    patch: [Vec<u32>; 2],
 }
 
 /// What a route search notes down about one cell.
@@ -71,7 +81,7 @@ impl NavGrid {
     pub fn build_window(arena: &Arena, centre: Vec2, half: f32, cell_size: f32, clearance: f32) -> Self {
         let side = (half * 2.0 / cell_size).ceil() as usize;
         let origin = Vec2::new(centre.x - half, centre.y - half);
-        Self::fill(origin, side, cell_size, |_, _, at| !arena.is_walkable(at, clearance))
+        Self::fill(origin, side, cell_size, |_, _, at| Self::look(arena, at, clearance))
     }
 
     /// The same grid moved so its middle is within a cell of `centre`. Only the ground that was
@@ -83,57 +93,81 @@ impl NavGrid {
         let origin = self.origin + Vec2::new(right as f32, down as f32) * self.cell_size;
         Self::fill(origin, self.columns, self.cell_size, |column, row, at| {
             match self.offset(column, row, right, down) {
-                Some((column, row)) => self.blocked[self.index(column, row)],
-                None => !arena.is_walkable(at, clearance),
+                Some((column, row)) => self.cells[self.index(column, row)],
+                None => Self::look(arena, at, clearance),
             }
         })
     }
 
-    /// A square grid whose cells are blocked where `blocked(column, row, middle)` says so.
-    fn fill(origin: Vec2, side: usize, cell_size: f32, blocked: impl Fn(usize, usize, Vec2) -> bool) -> Self {
+    fn look(arena: &Arena, at: Vec2, clearance: f32) -> u8 {
+        match arena.standing_depth(at, clearance) {
+            Some(depth) if depth <= CRAWL_DEPTH => FREE,
+            Some(depth) if depth <= WADE_DEPTH => WADE,
+            _ => BLOCKED,
+        }
+    }
+
+    /// A square grid whose cells are what `cell(column, row, middle)` says.
+    fn fill(origin: Vec2, side: usize, cell_size: f32, cell: impl Fn(usize, usize, Vec2) -> u8) -> Self {
         let mut grid = Self {
             cell_size,
             origin,
             columns: side,
             rows: side,
-            blocked: Vec::new(),
-            patch: Vec::new(),
+            cells: Vec::new(),
+            patch: [Vec::new(), Vec::new()],
         };
-        grid.blocked = (0..side * side)
+        grid.cells = (0..side * side)
             .map(|index| {
                 let (column, row) = (index % side, index / side);
-                blocked(column, row, grid.cell_centre(column, row))
+                cell(column, row, grid.cell_centre(column, row))
             })
             .collect();
-        grid.patch = grid.patches();
+        grid.patch[usize::from(WADE)] = grid.patches(WADE);
+        // Away from the water the two are the same.
+        grid.patch[usize::from(FREE)] =
+            if grid.cells.contains(&WADE) { grid.patches(FREE) } else { grid.patch[usize::from(WADE)].clone() };
         grid
     }
 
-    /// Numbers the patches of free cells that join side to side. A diagonal step needs both cells
+    /// Numbers the patches of cells open to `most` that join side to side. A diagonal step needs both cells
     /// beside it free, so it never joins two patches that the sides do not.
-    fn patches(&self) -> Vec<u32> {
-        let mut patch = vec![0; self.blocked.len()];
-        let mut number = 0;
-        let mut todo = Vec::new();
-        for first in 0..patch.len() {
-            if self.blocked[first] || patch[first] != 0 {
+    fn patches(&self, most: u8) -> Vec<u32> {
+        fn root(joined: &[u32], mut number: u32) -> u32 {
+            while joined[number as usize] != number {
+                number = joined[number as usize];
+            }
+            number
+        }
+        let mut patch = vec![0; self.cells.len()];
+        // Which lower number each number turned out to be the same patch as (itself if none).
+        let mut joined = vec![0];
+        for at in 0..patch.len() {
+            if self.cells[at] > most {
                 continue;
             }
-            number += 1;
-            patch[first] = number;
-            todo.push(first);
-            while let Some(at) = todo.pop() {
-                for (dx, dy) in &NEIGHBOURS[..4] {
-                    let Some((column, row)) = self.offset(at % self.columns, at / self.columns, *dx, *dy) else {
-                        continue;
-                    };
-                    let next = self.index(column, row);
-                    if !self.blocked[next] && patch[next] == 0 {
-                        patch[next] = number;
-                        todo.push(next);
-                    }
+            let left = if at % self.columns > 0 { patch[at - 1] } else { 0 };
+            let up = if at >= self.columns { patch[at - self.columns] } else { 0 };
+            patch[at] = match (left, up) {
+                (0, 0) => {
+                    joined.push(joined.len() as u32);
+                    joined.len() as u32 - 1
                 }
-            }
+                (0, one) | (one, 0) => one,
+                (left, up) if left == up => up,
+                (left, up) => {
+                    let (a, b) = (root(&joined, left), root(&joined, up));
+                    joined[a.max(b) as usize] = a.min(b);
+                    a.min(b)
+                }
+            };
+        }
+        // A number only ever points at a lower one, so one pass upwards settles them all.
+        for number in 1..joined.len() {
+            joined[number] = joined[joined[number] as usize];
+        }
+        for number in &mut patch {
+            *number = joined[*number as usize];
         }
         patch
     }
@@ -144,19 +178,27 @@ impl NavGrid {
         Vec2::new(self.origin.x + half, self.origin.y + half)
     }
 
-    /// Whether a body can stand at `point` according to the grid.
+    /// Whether a body can stand at `point` according to the grid, wading if it must.
     pub fn is_free(&self, point: Vec2) -> bool {
+        self.is_open(point, WADE)
+    }
+
+    fn is_open(&self, point: Vec2, most: u8) -> bool {
         let (column, row) = self.cell_of(point);
-        !self.blocked[self.index(column, row)]
+        self.cells[self.index(column, row)] <= most
     }
 
     /// Whether a straight walk from `from` to `to` stays on free cells.
     pub fn line_free(&self, from: Vec2, to: Vec2) -> bool {
+        self.line_open(from, to, WADE)
+    }
+
+    fn line_open(&self, from: Vec2, to: Vec2, most: u8) -> bool {
         let distance = from.distance(to);
         let samples = (distance / (self.cell_size * 0.5)).ceil().max(1.0) as usize;
         let free = |sample: usize| {
             let t = sample as f32 / samples as f32;
-            self.is_free(from + (to - from) * t)
+            self.is_open(from + (to - from) * t, most)
         };
         // Every fourth step first: a wall in the way is thicker than that, so it shows up sooner.
         (0..=samples).step_by(4).all(free) && (0..=samples).filter(|s| s % 4 != 0).all(free)
@@ -166,36 +208,47 @@ impl NavGrid {
     ///
     /// The route lists the points to walk through, in order, not counting the start.
     /// A start or goal inside a blocked cell is moved to the nearest free cell.
+    /// It wades through water up to [`WADE_DEPTH`].
     pub fn find_path(&self, from: Vec2, to: Vec2) -> Option<Vec<Vec2>> {
+        self.find_path_within(from, to, WADE_DEPTH)
+    }
+
+    /// [`NavGrid::find_path`] through water no deeper than `max_depth` metres.
+    ///
+    /// shortcut: the grid only tells [`CRAWL_DEPTH`] from [`WADE_DEPTH`], so any `max_depth` below
+    /// the second counts as the first; add a cell kind when a zombie needs a depth of its own.
+    pub fn find_path_within(&self, from: Vec2, to: Vec2, max_depth: f32) -> Option<Vec<Vec2>> {
+        let most = if max_depth >= WADE_DEPTH { WADE } else { FREE };
         // A straight walk needs no search (this is also what `smooth` would cut it down to),
         // which matters when dozens of zombies ask at once.
-        if self.is_free(from) && self.is_free(to) && self.line_free(from, to) {
+        if self.is_open(from, most) && self.is_open(to, most) && self.line_open(from, to, most) {
             return Some(vec![to]);
         }
-        let start = self.nearest_free(self.cell_of(from))?;
-        let goal = self.nearest_free(self.cell_of(to))?;
+        let start = self.nearest_open(self.cell_of(from), most)?;
+        let goal = self.nearest_open(self.cell_of(to), most)?;
         let start_index = self.index(start.0, start.1);
         let goal_index = self.index(goal.0, goal.1);
 
-        if self.patch[start_index] != self.patch[goal_index] {
+        let patch = &self.patch[usize::from(most)];
+        if patch[start_index] != patch[goal_index] {
             return None;
         }
-        let mut route = NOTES.with_borrow_mut(|notes| self.search(notes, start_index, goal_index));
+        let mut route = NOTES.with_borrow_mut(|notes| self.search(notes, start_index, goal_index, most));
         route.reverse();
         // Finish exactly on the requested point when it is free, not on a cell centre.
-        if self.is_free(to) {
+        if self.is_open(to, most) {
             if let Some(last) = route.last_mut() {
                 *last = to;
             } else {
                 route.push(to);
             }
         }
-        Some(self.smooth(from, &route))
+        Some(self.smooth(from, &route, most))
     }
 
     /// The cells of the cheapest route, from `goal` back to the one after `start`. The two must be
     /// in the same patch.
-    fn search(&self, notes: &mut Notes, start: usize, goal: usize) -> Vec<Vec2> {
+    fn search(&self, notes: &mut Notes, start: usize, goal: usize, most: u8) -> Vec<Vec2> {
         let cells = self.columns * self.rows;
         if notes.cells.len() != cells || notes.search == u32::MAX {
             *notes = Notes { search: 0, cells: vec![Note::default(); cells] };
@@ -223,14 +276,14 @@ impl NavGrid {
                     continue;
                 };
                 let next = self.index(next_column, next_row);
-                if self.blocked[next] {
+                if self.cells[next] > most {
                     continue;
                 }
                 let diagonal = dx != 0 && dy != 0;
                 // Never cut a corner: both cells beside a diagonal step must be free.
                 if diagonal
-                    && (self.blocked[self.index(next_column, row)]
-                        || self.blocked[self.index(column, next_row)])
+                    && (self.cells[self.index(next_column, row)] > most
+                        || self.cells[self.index(column, next_row)] > most)
                 {
                     continue;
                 }
@@ -257,14 +310,14 @@ impl NavGrid {
     }
 
     /// Drops waypoints that a straight walk can skip.
-    fn smooth(&self, start: Vec2, route: &[Vec2]) -> Vec<Vec2> {
+    fn smooth(&self, start: Vec2, route: &[Vec2], most: u8) -> Vec<Vec2> {
         let mut smoothed = Vec::new();
         let mut from = start;
         let mut next = 0;
         while next < route.len() {
             let furthest = (next..route.len())
                 .rev()
-                .find(|&index| self.line_free(from, route[index]))
+                .find(|&index| self.line_open(from, route[index], most))
                 .unwrap_or(next);
             smoothed.push(route[furthest]);
             from = route[furthest];
@@ -280,8 +333,8 @@ impl NavGrid {
         short * DIAGONAL_COST + (long - short) * STRAIGHT_COST
     }
 
-    fn nearest_free(&self, cell: (usize, usize)) -> Option<(usize, usize)> {
-        if !self.blocked[self.index(cell.0, cell.1)] {
+    fn nearest_open(&self, cell: (usize, usize), most: u8) -> Option<(usize, usize)> {
+        if self.cells[self.index(cell.0, cell.1)] <= most {
             return Some(cell);
         }
         for ring in 1..=SNAP_RINGS {
@@ -295,7 +348,7 @@ impl NavGrid {
                         continue;
                     };
                     let distance = dx * dx + dy * dy;
-                    if !self.blocked[self.index(candidate.0, candidate.1)]
+                    if self.cells[self.index(candidate.0, candidate.1)] <= most
                         && best.is_none_or(|(_, d)| distance < d)
                     {
                         best = Some((candidate, distance));
@@ -436,6 +489,61 @@ mod window_tests {
             assert!(moved.centre().distance(to) < 0.5);
             assert_eq!(moved, NavGrid::build_window(&arena, moved.centre(), 30.0, 0.5, 0.45));
         }
+    }
+
+    /// A river along x = 0, `deep` metres in the middle and 2 m high banks from x = 10, on a 160 m map.
+    fn river(deep: f32) -> Arena {
+        const SIDE: usize = 65;
+        let bytes: Vec<u8> = (0..SIDE * SIDE)
+            .flat_map(|i| {
+                let x = (i % SIDE) as f32 * 2.5 - 80.0;
+                (x.abs() / 10.0 * (2.0 + deep) - deep).min(2.0).to_le_bytes()
+            })
+            .collect();
+        let field = crate::WaterField::from_f32_le(&bytes, 160.0, 0.0).expect("square");
+        Arena::new(80.0, Vec::new()).with_ground(field, Vec2::new(80.0, 80.0))
+    }
+
+    fn deepest_on(arena: &Arena, from: Vec2, path: &[Vec2]) -> f32 {
+        let (mut at, mut deepest) = (from, 0.0_f32);
+        for &to in path {
+            for k in 0..=100 {
+                let p = at + (to - at) * (k as f32 / 100.0);
+                deepest = deepest.max(arena.water_depth(p, arena.floor_at(p)));
+            }
+            at = to;
+        }
+        deepest
+    }
+
+    #[test]
+    fn zombies_wade_a_shallow_river_and_not_a_deep_one() {
+        let (west, east) = (Vec2::new(-15.0, 0.0), Vec2::new(15.0, 0.0));
+        let ford = river(0.7);
+        let nav = NavGrid::build(&ford, 0.5, 0.45);
+        assert!(nav.find_path(west, east).is_some(), "wades 0.7 m");
+        assert_eq!(nav.find_path_within(west, east, CRAWL_DEPTH), None, "too deep to crawl");
+        let deep = NavGrid::build(&river(2.0), 0.5, 0.45);
+        assert_eq!(deep.find_path(west, east), None);
+        assert!(deep.find_path(Vec2::new(-3.0, 0.0), west).is_some(), "one that ended up in the deep walks out");
+    }
+
+    #[test]
+    fn zombies_take_the_bridge_and_never_the_water_beside_it() {
+        // 8 m wide at y = 20, 2.2 m up, with railings along both edges.
+        let deck = crate::Solid { centre: Vec2::new(0.0, 20.0), half: Vec2::new(12.0, 4.0), yaw: 0.0, base: 1.8, height: 0.4 };
+        let rail = |y: f32| crate::Solid { centre: Vec2::new(0.0, y), half: Vec2::new(12.0, 0.15), yaw: 0.0, base: 1.2, height: 2.1 };
+        let arena = river(2.0).with_solids(vec![deck, rail(16.0), rail(24.0)]).with_decks(vec![deck]);
+        let nav = NavGrid::build(&arena, 0.5, 0.45);
+        let (west, east) = (Vec2::new(-15.0, 0.0), Vec2::new(15.0, 0.0));
+        for depth in [WADE_DEPTH, CRAWL_DEPTH] {
+            let path = nav.find_path_within(west, east, depth).expect("over the bridge");
+            assert!(deepest_on(&arena, west, &path) <= depth + 0.15, "{path:?}");
+            assert!(path.iter().any(|p| p.y > 16.0), "{path:?}");
+        }
+        assert!((arena.floor_at(Vec2::new(0.0, 20.0)) - 2.2).abs() < 1e-5);
+        assert!(arena.water_depth(Vec2::new(0.0, 20.0), 2.2).abs() < 1e-6, "dry on the deck");
+        assert!((arena.water_depth(Vec2::new(0.0, 20.0), -2.0) - 2.0).abs() < 1e-5, "not under it");
     }
 
     #[test]

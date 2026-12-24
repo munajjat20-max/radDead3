@@ -207,20 +207,21 @@ def checkpoint():
 
 
 def bridge():
-    """The roadblock on the bridge that did not hold. The road runs along v."""
+    """The roadblock on the bridge that did not hold. The road runs along v. All of it is between the
+    railings (`bridges.py` checks), shoved aside enough to leave one lane."""
     s = Scene()
-    s.put(army_truck, -1.9, 1.0, 0.5)
-    for u, v, a in ((2.9, -4.6, 0.35), (1.2, -6.8, 1.2), (3.2, 0.4, 1.5)):
+    s.put(army_truck, -2.0, 1.0, 0.07)
+    for u, v, a in ((3.4, -4.4, 1.15), (3.2, -6.4, 1.3), (3.6, 0.4, 1.5)):
         s.jersey(u, v, a)
-    s.put(sedan, 1.8, -10.0, 0.25, BLUE, doors=True)
-    s.put(sedan, -2.1, -8.4, -0.3, SOOT, burnt=True)
-    s.patch(-2.0, -8.4, 3.4, 5.2, ASH)
+    s.put(sedan, 2.6, -10.0, 0.1, BLUE, doors=True)
+    s.put(sedan, -2.5, -8.4, -0.1, SOOT, burnt=True)
+    s.patch(-1.8, -8.4, 3.4, 5.2, ASH)
     s.put(sedan, 1.9, -16.2, -0.1, SAND, doors=True)
     s.m.both("wire", -1.4, 0.35, -5.2, 3.6, 0.8)
     s.flat("blood", 0.4, -3.4, 1.8, 2.2)
     s.luggage(0.4, -13.0, 8, 3)
-    s.bags((-3.4, 6.2), (-0.8, 6.2), 3, 6)
-    board(s.m, "stop", -3.3, -2.8, 2.4, 0.32, 1.8, np.pi)
+    s.bags((-3.0, 6.2), (-0.8, 6.2), 3, 6)
+    board(s.m, "stop", -2.2, -3.2, 2.4, 0.32, 1.8, np.pi)
     return s
 
 

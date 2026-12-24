@@ -4,7 +4,7 @@
 //! (tilted just enough to cross the sight line at `ZERO_METERS`, the way a rifle is zeroed).
 //! Each frame the bullet's step is swept against the zombies' bodies and the room, so even the
 //! sniper rifle's 900 m/s cannot skip over a zombie. What a hit does is decided in `zs_core`
-//! (`Zombie::take_hit`); this file only finds the hit; `fx.rs` throws the blood, chips and glass.
+//! (`Zombie::take_shot`); this file only finds the hit; `fx.rs` throws the blood, chips and glass.
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -12,7 +12,7 @@ use bevy::pbr::NotShadowCaster;
 use bevy::prelude::*;
 use zs_core::hit::{Hit, Zone, falloff, part_radii, segment_vs_body, segment_vs_capsule};
 use zs_core::throwable::Kind;
-use zs_core::{Rng, Vec2 as Ground, WeaponKind};
+use zs_core::{Rng, Vec2 as Ground, WeaponClass, WeaponKind};
 
 use crate::fx::{Burst, Stuff};
 use crate::player::Player;
@@ -20,6 +20,8 @@ use crate::throwables::Thing;
 use crate::shared::{
     ArenaRes, GunSound, MAX_STEP_SECONDS, SightRay, SurfaceShot, ZombieShot,
 };
+use crate::water_fx::Splash;
+use crate::special_zombies::ArmourHit;
 use crate::weapons::WeaponPivot;
 use crate::zombies::{HitSkeleton, ZombieBrain, ZombieVariant};
 
@@ -69,6 +71,8 @@ pub struct Bullet {
     travelled: f32,
     damage: f32,
     impact: f32,
+    /// What fired it: armour stops some rounds.
+    class: WeaponClass,
     effective_range: f32,
     /// Where the shooter stood, so a zombie that is hit knows where to look.
     shooter: Ground,
@@ -218,6 +222,7 @@ pub fn fire_bullets(
                     travelled: 0.0,
                     damage: spec.damage,
                     impact: spec.impact,
+                    class: kind.class(),
                     effective_range: spec.effective_range,
                     shooter: player.body.position,
                 },
@@ -271,6 +276,8 @@ pub fn move_bullets(
     bones: Query<&GlobalTransform>,
     things: Query<(Entity, &Thing, &Transform), Without<Bullet>>,
     mut bursts: EventWriter<Burst>,
+    mut splashes: EventWriter<Splash>,
+    mut armour: EventWriter<ArmourHit>,
 ) {
     let dt = time.delta_secs().min(MAX_STEP_SECONDS);
     let half = arena.0.half_extent();
@@ -358,6 +365,13 @@ pub fn move_bullets(
             bursts.write(Burst::new(Stuff::Glass, from + step * t, bullet.velocity.normalize(), 14, 2.2));
         }
 
+        // Into the river, unless something stops it first.
+        if let Some((t, splash)) = Splash::between(&arena.0, from, to, Splash::SHOT)
+            && nearest.as_ref().is_none_or(|(stop, _)| t < *stop)
+        {
+            splashes.write(splash);
+        }
+
         match nearest {
             Some((t, Stop::Zombie(zombie, zone))) => {
                 let at = from + step * t;
@@ -365,14 +379,24 @@ pub fn move_bullets(
                 if let Ok((_, mut brain, variant, _)) = zombies.get_mut(zombie) {
                     let keep = falloff(distance, bullet.effective_range);
                     let heading = Ground::new(bullet.velocity.x, bullet.velocity.z);
-                    let report = brain.0.take_hit(Hit {
+                    let hit = Hit {
                         zone,
                         damage: bullet.damage * keep,
                         impact: bullet.impact * keep,
                         direction: heading.normalized_or_zero(),
                         shooter: bullet.shooter,
-                    });
+                    };
+                    let (report, stopped) = brain.0.take_shot(hit, bullet.class);
                     commands.entity(zombie).insert(crate::shot_alert::JustShot);
+                    if stopped {
+                        // It held: sparks and a clank, no blood.
+                        let back = -bullet.velocity.normalize();
+                        bursts.write(Burst::new(Stuff::Spark, at, back, 9, 4.0));
+                        bursts.write(Burst::new(Stuff::Dust, at, back, 2, 0.8));
+                        armour.write(ArmourHit(at));
+                        commands.entity(entity).despawn();
+                        continue;
+                    }
                     zombie_shots.write(ZombieShot {
                         at,
                         zone,

@@ -618,18 +618,91 @@ def small_ones():
     save("player/flashlight_click", out, 0.4)
 
 
+def splashes():
+    """A foot, a bullet and a body going into water: a slap, spray falling back, bubbles."""
+    for name, seconds, slap, low, high, spray, bubbles, top in [
+        ("step", 0.6, 0.035, 250, 2600, 0.12, 5, 0.45),
+        ("shot", 0.7, 0.012, 700, 7000, 0.10, 6, 0.6),
+        ("splash", 1.6, 0.09, 110, 2200, 0.34, 26, 0.75),
+    ]:
+        for number in range(1, 4):
+            rng = seeded(f"water {name} {number}")
+            out = silence(seconds)
+            add(out, burst(rng, 0.4, slap * rng.uniform(0.8, 1.2), low, high, 0.002), 0)
+            add(out, burst(rng, seconds * 0.8, spray, 900, 7500, spray * 0.4), slap, 0.4)
+            for _ in range(bubbles):
+                add(out, bubble(rng), slap + rng.exponential(spray), rng.uniform(0.15, 0.5))
+            save(f"water/water_{name}_{number:02}", out, top, fade=0.1)
+
+# ---- the crawler, screamer, bloater and riot zombie ----
+
+def special_zombies():
+    for n in (1, 2):
+        # As long as `SCREAM_SECONDS` in `zs_core::special`: a torn throat, two voices a beat apart.
+        rng = seeded(f"scream {n}")
+        base = 430 + 60 * n
+        rise = (0.7, 1.5, 1.9, 1.75, 1.95, 1.6, 0.9)
+        loud = (0.5, 1, 1, 0.95, 1, 0.8, 0)
+        x = throat(rng, 1.78, [base * r for r in rise], ["eh", "ah", "eh", "ah"], loud, 0.88, rough=1.0, breath=0.9, growl=0.6)
+        x += 0.6 * throat(rng, 1.78, [base * 1.07 * r for r in rise], ["ah", "eh", "ah", "eh"], loud, 0.92, rough=1.0, breath=0.5, growl=0.8)
+        x += 0.10 * level(band(rng.normal(0, 1, x.size), 2500, 9000), 1.0) * curve(x.size, loud)
+        save(f"zombie_special/scream_{n:02}", x, 0.95, fade=0.05)
+
+        rng = seeded(f"bloater burst {n}")
+        out = silence(1.6)
+        add(out, sweep(0.7, 150, 34, 0.03, 0.14), 0, 1.6)
+        add(out, burst(rng, 0.8, 0.09, 90, 1500), 0, 1.0)
+        add(out, splat(rng, 1.0, 1.5, 1.4, 0.4), 0.01, 0.9)
+        for _ in range(40):  # what comes down again
+            at = 0.2 + rng.exponential(0.32)
+            if at < 1.45:
+                add(out, burst(rng, 0.06, 0.010, 200, 1900), at, rng.uniform(0.05, 0.22))
+                add(out, bubble(rng, 120, 600), at, rng.uniform(0.08, 0.25))
+        save(f"zombie_special/bloater_burst_{n:02}", np.tanh(out * 1.3), 0.95, fade=0.2)
+
+    for n in (1, 2, 3):
+        rng = seeded(f"armour clank {n}")
+        out = silence(0.55)
+        add(out, burst(rng, 0.04, 0.003, 2500, 13000, 0.0001), 0, 0.9)
+        add(out, ring(rng, rng.uniform(820, 1150), 9, 0.10, 0.5), 0, 0.55)
+        add(out, sweep(0.12, 380, 120, 0.012, 0.03), 0, 0.9)
+        # The slug whines off.
+        t = clock(0.3)
+        add(out, np.sin(2 * np.pi * np.cumsum(3600 - 5200 * t) / RATE) * np.exp(-t / 0.07), 0.01, 0.12)
+        save(f"zombie_special/armour_clank_{n:02}", out, 0.85, fade=0.1)
+
+    rng = seeded("armour fall")
+    out = silence(1.1)
+    for at, loud in [(0.0, 1.0), (0.11, 0.6), (0.21, 0.35), (0.38, 0.18)]:
+        add(out, sweep(0.3, 110, 40, 0.03, 0.07), at, loud)
+        add(out, ring(rng, rng.uniform(420, 700), 8, 0.07, 0.35), at, 0.35 * loud)
+        add(out, burst(rng, 0.15, 0.02, 400, 5000), at, 0.4 * loud)
+    save("zombie_special/armour_fall", out, 0.85, fade=0.1)
+
+    # Two hauls of the arms to the loop: cloth and wet flesh over grit, a slap as each hand lands.
+    rng = seeded("crawl drag")
+    out = silence(1.7)
+    for at in (0.05, 0.9):
+        add(out, burst(rng, 0.12, 0.014, 200, 2200), at, 0.55, wrap=True)
+        add(out, slide(rng, 0.62, 250, 2400), at + 0.06, 0.55, wrap=True)
+        add(out, cloth(rng, 0.55), at + 0.10, 0.35, wrap=True)
+        for _ in range(9):
+            add(out, bubble(rng, 120, 520), at + rng.uniform(0.08, 0.7), rng.uniform(0.04, 0.14), wrap=True)
+    save("zombie_special/crawl_drag", out, 0.7, fade=0.001)
+
+
 def run(part):
     globals()[part]()
     return len(MADE)
 
 
 def main():
-    parts = ["ambience", "female_voices", "male_voices", "gun_shots", "dry_fires", "reloads", "impacts", "bodies", "small_ones"]
+    parts = ["ambience", "female_voices", "male_voices", "gun_shots", "dry_fires", "reloads", "impacts", "bodies", "small_ones", "splashes", "special_zombies"]
     # One clip per name and one seed per name, so the order the parts run in changes nothing.
     with ProcessPoolExecutor(4, max_tasks_per_child=1) as pool:
         made = sum(pool.map(run, parts))
     # Every sound the game asks for; brick, glass and music are made elsewhere.
-    assert made == 236, made
+    assert made == 254, made
     print(f"{made} clips in {OUT}")
 
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Builds RadDead's ten walker zombies, their clip and the shared walk cycle. All our own work.
+"""Builds RadDead's ten walker zombies, the crawler, screamer, bloater and riot zombie, their clip
+and the shared walk cycle. All our own work.
 
     python tools/build_zombies.py [out_dir] [--only zombie_male_a]
 
@@ -12,6 +13,9 @@ model's axes (x the zombie's left, y up, z forward), so it poses and retargets c
 The body is a smooth union of tapered capsules (a signed distance field), turned into triangles,
 simplified, weighted to the bones it was made from, and painted into one texture.
 `crates/zs_core/src/walk_table.rs` is written from `walk_cycle` here.
+
+The crawler has no legs, so its leg bones carry two strands of gut instead (`GUT_REST`, moved by
+`crates/zs_core/src/crawl.rs`).
 
 After a change to the shapes, paste the printed hit radii into `part_radii` in
 `crates/zs_core/src/hit.rs`.
@@ -81,6 +85,10 @@ def skeleton():
 BONES = skeleton()
 NAMES = list(BONES)
 AT = {n: np.array(p, float) for n, (_, p) in BONES.items()}
+# Where the crawler's leg bones rest: a line of gut hanging from the stump, `GUT_LENGTH` apart.
+GUT_BONES = ("UpLeg", "Leg", "Foot", "ToeBase", "Toe_End")
+GUT_REST = {side + bone: np.array((s * 0.045, 1.0 - 0.15 * i, 0.03))
+            for side, s in (("Left", 1), ("Right", -1)) for i, bone in enumerate(GUT_BONES)}
 
 # --- distance fields --------------------------------------------------------------------------
 
@@ -109,6 +117,13 @@ class Ball:
 
     def sdf(self, p):
         return (np.linalg.norm((p - self.c) / self.r, axis=-1) - 1) * self.r.min()
+
+
+class Block(Ball):
+    """An ellipsoid swollen towards a box. Never quite flat: flat faces simplify into slivers."""
+
+    def sdf(self, p):
+        return ((np.abs((p - self.c) / self.r) ** 4).sum(-1) ** 0.25 - 1) * self.r.min()
 
 
 def smooth_min(a, b, k):
@@ -186,7 +201,7 @@ def tube(points, radii, sides=6):
 
 # --- one zombie --------------------------------------------------------------------------------
 
-FLESH, BONE, TOOTH, GORE, HAIR, NAIL, CLOTH, EYE = range(8)
+FLESH, BONE, TOOTH, GORE, HAIR, NAIL, CLOTH, EYE, HELMET, VISOR, VEST, PLATE, BOIL, GUARD, GUT = range(15)
 
 # name: (female, girth, height of the belly's hollow, wound side (0 none), features,
 #        skin, shirt, trousers)
@@ -201,7 +216,15 @@ ZOMBIES = {
     "zombie_female_c": (True, 0.92, 1.4, 0, {"gut", "hair", "shirt", "skirt"}, (146, 130, 120), (110, 100, 80), (40, 34, 30)),
     "zombie_female_d": (True, 0.86, 1.0, 1, {"spikes", "hair", "skirt", "shirt"}, (118, 126, 122), (34, 34, 40), (34, 34, 40)),
     "zombie_female_e": (True, 0.90, 1.2, 1, {"ribs", "armbone", "hair", "trousers"}, (144, 126, 112), (0, 0, 0), (48, 44, 56)),
+    # Keep new ones at the end: a zombie's place in this list is its seed.
+    "zombie_crawler": (False, 0.95, 1.1, 1, {"stump", "ribs", "mud"}, (112, 106, 82), (0, 0, 0), (0, 0, 0)),
+    "zombie_screamer": (False, 0.74, 1.7, 0, {"scream", "hair", "shirt"}, (176, 172, 160), (158, 150, 134), (158, 150, 134)),
+    "zombie_bloater": (False, 1.24, 0.0, 0, {"belly", "trousers"}, (152, 150, 104), (0, 0, 0), (44, 40, 36)),
+    "zombie_riot": (False, 1.10, 0.5, 0, {"riot", "trousers"}, (164, 158, 138), (0, 0, 0), (30, 34, 46)),
 }
+SPECIAL = [n for n in ZOMBIES if "male" not in n]
+# Most triangles a new body may have (the first ten are older).
+MOST_TRIANGLES = 9000
 
 
 def body_shapes(female, girth, hollow, wound, features):
@@ -249,6 +272,21 @@ def body_shapes(female, girth, hollow, wound, features):
     if "growth" in features:
         adds += [Ball("LeftShoulder", (0.14, 1.50, -0.02), 0.062), Ball("LeftShoulder", (0.09, 1.52, -0.05), 0.045),
                  Ball("Neck", (0.055, 1.54, -0.02), 0.038), Ball("Spine2", (0.07, 1.40, -0.11), 0.06)]
+    if "stump" in features:  # torn off above the hips
+        legs = tuple(side + bone for side in ("Left", "Right") for bone in GUT_BONES)
+        adds = [a for a in adds if a.bone not in legs and a.bone != "Hips"]
+        adds += [Ball("Hips", (0.004, 1.045, -0.006), (0.116, 0.062, 0.084)), Ball("Hips", (-0.075, 1.005, 0.01), (0.034, 0.045, 0.034)),
+                 Ball("Hips", (0.068, 0.995, -0.03), (0.030, 0.050, 0.030))]
+        torn = [Ball("Hips", (0.02, 0.985, 0.012), (0.075, 0.060, 0.058)), Ball("Hips", (-0.045, 0.975, -0.045), (0.040, 0.050, 0.034)),
+                Ball("Hips", (0.085, 0.965, 0.035), (0.040, 0.045, 0.040))]
+        wounds += torn
+    if "belly" in features:
+        cuts = []
+        adds += [Ball("Spine", (0, 1.120, 0.120), (0.245, 0.240, 0.250)), Ball("Hips", (0, 0.985, 0.060), (0.205, 0.115, 0.175)),
+                 Ball("Spine1", (0, 1.27, 0.050), (0.180, 0.120, 0.145)), Ball("Neck", (0, 1.545, -0.004), (0.082, 0.075, 0.080)),
+                 Ball("Spine2", (0, 1.44, -0.055), (0.150, 0.070, 0.075))]
+        for s in (1, -1):
+            adds.append(Ball("Spine2", (s * 0.080, 1.325, 0.105), (0.078, 0.066, 0.062)))
     return adds, cuts + wounds, wounds
 
 
@@ -285,6 +323,9 @@ def head_shapes(features):
     wounds = []
     if "cheek" in features:
         wounds.append(Ball("Head", (0.058, 1.632, 0.064), (0.030, 0.028, 0.040)))
+    if "scream" in features:  # the mouth torn wide, both cheeks split
+        wounds += [Ball("Head", (s * 0.055, 1.628, 0.060), (0.034, 0.034, 0.046)) for s in (1, -1)]
+        cuts.append(Ball("Head", (0, 1.585, 0.070), (0.052, 0.046, 0.068)))
     return adds, cuts + wounds, wounds
 
 
@@ -296,7 +337,185 @@ def jaw_shapes(features):
             adds.append(Cone("Jaw", (s * 0.044, 1.566, 0.040), (s * 0.020, 1.541, 0.088), 0.014, 0.013))
     adds.append(Cone("Jaw", (-0.022, 1.541, 0.088), (0.022, 1.541, 0.088), 0.014))
     adds.append(Ball("Jaw", (0, 1.556, 0.050), (0.040, 0.011, 0.040)))  # floor of the mouth
+    if "scream" in features:
+        for a in adds:
+            if isinstance(a, Cone):
+                a.__init__(a.bone, drop_jaw(a.a), drop_jaw(a.b), a.ra * 0.9, a.rb * 0.9)
+            else:
+                a.__init__(a.bone, drop_jaw(a.c), a.r)
     return adds, [], []
+
+
+def drop_jaw(p):
+    """The screamer's jaw hangs torn from its hinge, open further than bone allows."""
+    hinge = np.array((0, 1.645, 0.012))
+    angle = np.radians(24)
+    x, y, z = np.moveaxis(np.asarray(p, float) - hinge, -1, 0)
+    y, z = y * np.cos(angle) - z * np.sin(angle), y * np.sin(angle) + z * np.cos(angle)
+    return hinge + np.stack([x, y - 0.012, z], -1)
+
+
+def vest_shapes():
+    """(shapes, cuts) of the riot zombie's vest."""
+    vest = [
+        Block("Spine2", (0, 1.365, -0.010), (0.200, 0.115, 0.165)),
+        Block("Spine1", (0, 1.245, -0.008), (0.192, 0.080, 0.160)),
+        Block("Spine", (0, 1.135, -0.004), (0.184, 0.075, 0.152)),
+    ]
+    vest_cuts = [Ball("Spine2", (0, 1.535, 0.010), (0.085, 0.095, 0.095))]
+    vest_cuts += [Ball("Spine2", (s * 0.238, 1.405, -0.010), (0.075, 0.105, 0.085)) for s in (1, -1)]
+    return vest, vest_cuts
+
+
+def sheet(grid, broken=lambda j, i: False):
+    """A thin curved plate, both its sides, through a grid of points: rows of (x, y, z)."""
+    grid = np.array(grid, float)
+    up, across = grid.shape[:2]
+    v = grid.reshape(-1, 3)
+    f = []
+    for j in range(up - 1):
+        for i in range(across - 1):
+            if not broken(j, i):
+                a = j * across + i
+                f += [(a, a + 1, a + across + 1), (a, a + across + 1, a + across)]
+    n = len(v)
+    # The back lies a little behind: two faces on one spot cannot be simplified for the far mesh.
+    behind = v - 0.004 * vertex_normals(v, np.array(f))
+    return np.concatenate([v, behind]), np.array(f + [(c + n, b + n, a + n) for a, b, c in f])
+
+
+def helmet():
+    """A big round shell, open at the face, that flares into a guard down the back of the neck."""
+    around, down = 20, 7
+    v, f = [], []
+    for layer in (1.0, 0.94):
+        base = len(v)
+        for i in range(around):
+            angle = i / around * 2 * np.pi
+            front = np.clip((np.cos(angle) - 0.30) / 0.25, 0, 1)
+            back = np.clip(-np.cos(angle) * 1.6, 0, 1)
+            rim = 1.590 + 0.190 * front - 0.055 * back
+            for j in range(down + 1):
+                # From the crown to the rim; below its widest it drops straight, then flares.
+                y = 1.888 + (rim - 1.888) * np.sin(np.pi / 2 * j / down) ** 1.35
+                out = np.sqrt(max(0.0, 1 - max(0.0, (y - 1.725) / 0.163) ** 2)) * layer
+                out += 0.22 * back * np.clip((1.640 - y) / 0.10, 0, 1)
+                v.append((np.sin(angle) * 0.153 * out, y - 0.004 * (layer < 1), -0.012 + np.cos(angle) * 0.172 * out))
+        for i in range(around):
+            for j in range(down):
+                a, b = base + i * (down + 1) + j, base + (i + 1) % around * (down + 1) + j
+                quad = [(a, a + 1, b + 1), (a, b + 1, b)]
+                f += quad if layer == 1.0 else [t[::-1] for t in quad]
+    n = around * (down + 1)
+    for i in range(around):  # the rim's thickness
+        a, b = i * (down + 1) + down, (i + 1) % around * (down + 1) + down
+        f += [(a, a + n, b + n), (a, b + n, b)]
+    return np.array(v), np.array(f)
+
+
+def collar():
+    """Stands up round the neck, open at the throat."""
+    return sheet([[(np.sin(a) * out, y - 0.02 * np.cos(a), -0.012 + np.cos(a) * out) for a in np.radians(np.linspace(28, 332, 13))]
+                  for y, out in ((1.445, 0.125), (1.500, 0.118), (1.548, 0.132))])
+
+
+def shoulder_pad(s, broken):
+    """A round cap over the shoulder; the arm swings under it."""
+    c, r = np.array((s * 0.205, 1.425, -0.010)), np.array((0.098, 0.085, 0.108))
+    return sheet([[c + r * (s * np.sin(a) * np.cos(b), np.cos(a), s * np.sin(a) * np.sin(b)) for b in np.radians(np.linspace(-115, 115, 8))]
+                  for a in np.radians((4, 38, 72, 104))], broken)
+
+
+def limb_guard(a, b, start, end, radius, facing, broken):
+    """A curved plate strapped to the `facing` side of the limb from `a` to `b`."""
+    a, b = AT[a], AT[b]
+    along = (b - a) / np.linalg.norm(b - a)
+    out = np.array(facing, float)
+    out = (out - along * (out @ along)) / np.linalg.norm(out - along * (out @ along))
+    side = np.cross(along, out)
+    return sheet([[a + (b - a) * t + radius * (1.12 - 0.25 * t) * (np.cos(w) * out + np.sin(w) * side) for w in np.radians(np.linspace(-80, 80, 6))]
+                  for t in np.linspace(start, end, 5)], broken)
+
+
+def gown(rng):
+    """(vertices, triangles, joints, weights) of the screamer's gown from the waist down: one
+    piece, for loose strips vanish from the light body. Its hem goes with the legs."""
+    around, rows = 20, 6
+    hem = rng.uniform(0.30, 0.52, around)
+    v, f = [], []
+    for layer in (1.0, 0.97):
+        base = len(v)
+        for j in range(rows + 1):
+            t = j / rows
+            for i in range(around):
+                angle = i / around * 2 * np.pi
+                fold = 1 + 0.10 * t * np.sin(angle * 7 + 1.0)
+                y = 1.09 + (hem[i] - 1.09) * t
+                v.append((np.sin(angle) * (0.136 + 0.064 * t**0.6) * fold * layer, y,
+                          -0.006 + np.cos(angle) * (0.108 + 0.070 * t**0.6) * fold * layer))
+        for j in range(rows):
+            for i in range(around):
+                if j == rows - 1 and i % 7 == 3:  # torn
+                    continue
+                a, b = base + j * around + i, base + j * around + (i + 1) % around
+                quad = [(a, a + around, b + around), (a, b + around, b)]
+                f += quad if layer == 1.0 else [q[::-1] for q in quad]
+    v = np.array(v)
+    joints, weight = np.zeros((len(v), 4), int), np.zeros((len(v), 4))
+    joints[:, :3] = [NAMES.index(n) for n in ("Hips", "LeftUpLeg", "RightUpLeg")]
+    legs = 0.75 * np.clip((0.95 - v[:, 1]) / 0.35, 0, 1)
+    left = np.clip(0.5 + v[:, 0] / 0.16, 0, 1)
+    weight[:, 0], weight[:, 1], weight[:, 2] = 1 - legs, legs * left, legs * (1 - left)
+    return v, np.array(f), joints, weight
+
+
+def block(centre, size, bevel=0.010):
+    """A box with its front and back edges cut back."""
+    c, h = np.array(centre, float), np.array(size, float) / 2
+    corners = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+    v, f = [], []
+    for z, inset in ((-1, bevel), (-0.5, 0), (0.5, 0), (1, bevel)):
+        v += [c + (x * (h[0] - inset), y * (h[1] - inset), z * h[2]) for x, y in corners]
+    for ring in range(3):
+        for i in range(4):
+            a, b = ring * 4 + i, ring * 4 + (i + 1) % 4
+            f += [(a, b, b + 4), (a, b + 4, a + 4)]
+    f += [(0, 2, 1), (0, 3, 2), (12, 13, 14), (12, 14, 15)]
+    return np.array(v), np.array(f)
+
+
+def visor():
+    """The face shield, standing off the helmet, one corner of it smashed out."""
+    across, up = 12, 4
+    rows = []
+    for j in range(up + 1):
+        out = 1.0 - 0.7 * max(0.0, 0.3 - j / up) ** 2
+        rows.append([(np.sin(a) * out * 0.164, 1.580 + 0.215 * j / up, -0.012 + np.cos(a) * out * 0.190)
+                     for a in np.radians(np.linspace(-72, 72, across + 1))])
+    return sheet(rows, lambda j, i: i > 7 and j < 3 - i % 2)
+
+
+def gut_strands(rng):
+    """(vertices, triangles, joints, weights) of the crawler's guts, which bend with its gut bones."""
+    out = []
+    for side, s in (("Left", 1), ("Right", -1)):
+        chain = [NAMES.index("Hips")] + [NAMES.index(side + bone) for bone in GUT_BONES]
+        for strand, (radius, end) in enumerate(((0.029, 0.39), (0.021, 0.50))):
+            y = np.linspace(1.045, end, 24 - 6 * strand)
+            wave = rng.uniform(0, 6)
+            x = s * 0.045 + (0.014 + 0.006 * strand) * np.sin(y * 42 + wave) + 0.016 * strand
+            z = 0.030 - 0.006 * np.abs(np.sin(y * 31 + wave)) - 0.012 * strand
+            lumps = radius * (0.82 + 0.22 * np.sin(y * 95 + wave)) * np.clip((y - end) / 0.02 + 0.25, 0, 1)
+            v, f = tube(np.stack([x, y, z], 1), np.maximum(lumps, 0.002), 6)
+            # Each vertex follows the run of gut it lies on, handing over to the next round the joint.
+            at = (1.0 - v[:, 1]) / 0.15 + 0.5
+            low = np.floor(at).astype(int)
+            blend = np.clip((at - low - 0.25) / 0.5, 0, 1)
+            joints, weight = np.zeros((len(v), 4), int), np.zeros((len(v), 4))
+            joints[:, 0], joints[:, 1] = (np.take(chain, np.clip(low + n, 0, len(chain) - 1)) for n in (0, 1))
+            weight[:, 0], weight[:, 1] = 1 - blend, blend
+            out.append((v, f, joints, weight))
+    return out
 
 
 def extras(female, features, wound, rng):
@@ -366,6 +585,41 @@ def extras(female, features, wound, rng):
             p2 = p1 + (out_way[0] * 0.02, -length * 0.45, out_way[2] * 0.015)
             p3 = p2 + (rng.uniform(-0.02, 0.02), -length * 0.55, rng.uniform(-0.02, 0.02))
             add(tube([root, p1, p2, p3], [0.0070, 0.0065, 0.0040, 0.0006], 3), HAIR, "Head")
+    if "scream" in features:
+        out = [(drop_jaw(v) if bone == "Jaw" else v, f, tag, bone) for v, f, tag, bone in out]
+    if "stump" in features:
+        add(tube([(0, 1.075, -0.045), (0.004, 1.02, -0.052), (0.010, 0.975, -0.050), (0.012, 0.935, -0.044)], [0.022, 0.024, 0.021, 0.012], 6), BONE, "Hips")
+        for i in range(3):  # knobs of the bare spine
+            add(tube([(0.004, 1.015 - 0.032 * i, -0.060), (0.005, 1.010 - 0.032 * i, -0.082)], [0.014, 0.005], 5), BONE, "Hips")
+        for i in range(9):  # rags of skin and muscle
+            angle = i / 9 * 2 * np.pi
+            x, z = 0.098 * np.sin(angle), 0.066 * np.cos(angle)
+            low = rng.uniform(0.90, 0.96)
+            add(tube([(x, 1.05, z), (x * 1.04, 0.99, z * 0.98), (x * rng.uniform(0.8, 1.1), low, z * 0.8)], [0.017, 0.013, 0.002], 4), GORE, "Hips")
+    if "belly" in features:
+        for _ in range(26):  # boils
+            around, up = rng.uniform(-1.9, 1.9), rng.uniform(-0.7, 1.0)
+            way = np.array((np.cos(up) * np.sin(around), np.sin(up), np.cos(up) * np.cos(around)))
+            root = (0, 1.120, 0.120) + way * (0.242, 0.237, 0.247)
+            size = rng.uniform(0.010, 0.026)
+            add(tube([root - way * size, root + way * size * 0.35, root + way * size * 0.9], [size, size * 0.85, size * 0.3], 6), BOIL, "Spine")
+        for x, y, z, size in ((0.10, 1.50, -0.06, 0.030), (-0.13, 1.47, 0.01, 0.022), (0.05, 1.56, 0.07, 0.020), (-0.05, 1.42, 0.135, 0.018)):
+            add(tube([(x * 0.8, y - 0.01, z * 0.8), (x, y, z), (x * 1.08, y + 0.008, z * 1.15)], [size, size * 0.9, size * 0.3], 6), BOIL, "Spine2")
+    if "riot" in features:
+        add(block((0, 1.345, 0.162), (0.285, 0.215, 0.044)), PLATE, "Spine2")
+        add(block((0, 1.335, -0.182), (0.290, 0.250, 0.044)), PLATE, "Spine2")
+        for x in (-0.100, 0.0, 0.100):
+            add(block((x, 1.135, 0.160), (0.080, 0.105, 0.056)), PLATE, "Spine")
+        add(collar(), VEST, "Spine2")
+        add(shoulder_pad(1, lambda j, i: False), GUARD, "LeftArm")
+        add(shoulder_pad(-1, lambda j, i: j == 2 and i > 3 or i == 6 and j > 0), GUARD, "RightArm")
+        # Small, and the right ones mostly gone: the limbs are where it can be hurt.
+        add(limb_guard("LeftForeArm", "LeftHand", 0.15, 0.80, 0.060, (1, 0, 0), lambda j, i: j == 3 and i < 3), GUARD, "LeftForeArm")
+        add(limb_guard("RightForeArm", "RightHand", 0.10, 0.42, 0.060, (-1, 0, 0), lambda j, i: j == 3 and i > 1), GUARD, "RightForeArm")
+        add(limb_guard("LeftLeg", "LeftFoot", 0.42, 0.80, 0.082, (0, 0, 1), lambda j, i: j == 0 and i < 3), GUARD, "LeftLeg")
+        add(limb_guard("RightLeg", "RightFoot", 0.0, 0.72, 0.082, (0, 0, 1), lambda j, i: j == 3 and i > 2), GUARD, "RightLeg")
+        add(visor(), VISOR, "Head")
+        add(helmet(), HELMET, "Head")
     # torn strips of cloth hanging from the clothes
     if "skirt" in features:
         for n in range(18):
@@ -480,10 +734,23 @@ def paint(p, tag, spec, seed, wounds, occlusion):
     edge = (noise(p, 24, seed + 6) - 0.5) * 0.09 + (noise(p, 80, seed + 7) - 0.5) * 0.03
     holes = noise(p * (1.6, 0.6, 1.6), 17, seed + 8) + (fine - 0.5) * 0.25 > 0.73
     weave = 0.82 + 0.36 * fine[:, None]
-    arm = np.abs(x) > 0.175 + 0.20 * np.maximum(1.30 - y, 0)
+    arm = np.abs(x) > 0.175 + 0.20 * np.maximum(1.30 - y, 0) + 0.03 * ("belly" in features)
+    if "belly" in features:  # skin stretched thin over the swelling: shiny, blotched, veined
+        tight = np.clip(1.25 - np.linalg.norm((p - (0, 1.12, 0.12)) / (0.25, 0.245, 0.255), axis=1), 0, 0.3) / 0.3 * flesh * ~arm
+        c = blend(c, (178, 172, 118), tight * 0.75)
+        c = blend(c, (112, 54, 78), tight * (broad - 0.45) * 3.2)
+        c = blend(c, (62, 84, 48), tight * (noise(p, 11, seed + 20) - 0.58) * 4)
+        net = 1 - np.abs(noise(p + (mid[:, None] - 0.5) * 0.03, 26, seed + 21) - 0.5) * 26
+        c = blend(c, (60, 24, 52), tight * net * 0.85)
+        split = 1 - np.abs(noise(p * (2.2, 0.55, 1.0), 22, seed + 22) - 0.5) * 40  # the skin starting to give
+        c = blend(c, (150, 30, 30), tight * split * (y < 1.12))
     if "trousers" in features:
         leg = flesh & ~arm & (y + edge < 1.035) & (y + edge * 2.5 > 0.30 + 0.12 * (x > 0))
         leg &= ~holes
+        if "belly" in features:  # pushed down by the belly
+            leg &= y + 0.9 * np.maximum(z, 0) < 0.99
+        if "riot" in features:  # torn off above the knee, one higher than the other
+            leg &= y + edge * 2 > 0.60 + 0.12 * (x > 0)
         c[leg] = (np.array(trousers, float) * weave)[leg]
     elif "skirt" in features:
         hips = flesh & ~arm & (y + edge < 1.04) & (y + edge * 2 > 0.82)
@@ -526,11 +793,32 @@ def paint(p, tag, spec, seed, wounds, occlusion):
         GORE: (np.array((124, 34, 40)), (52, 2, 8), 0.45),
         HAIR: (np.array((34, 27, 22)), (8, 6, 5), 0.5),
         NAIL: (np.array((66, 54, 36)), (28, 6, 4), 0.5),
+        HELMET: (np.array((206, 208, 200)), (96, 88, 74), 0.70),
+        VISOR: (np.array((62, 80, 94)), (40, 44, 48), 0.75),
+        VEST: (np.array((34, 36, 40)), (14, 14, 16), 0.55),
+        PLATE: (np.array((52, 55, 60)), (24, 22, 22), 0.60),
+        GUARD: (np.array((58, 62, 70)), (28, 26, 26), 0.62),
+        GUT: (np.array((172, 20, 24)), (92, 3, 10), 0.52),
+        BOIL: (np.array((206, 186, 96)), (150, 44, 40), 0.55),
     }
     for t, (base, dark, at) in solid.items():
         m = tag == t
         c[m] = blend(np.tile(base.astype(float), (m.sum(), 1)), dark, (mid[m] - at) * 4)
         c[m] *= (0.85 + 0.3 * fine[m])[:, None]
+    if "riot" in features:  # reflective bands, no badge and no name
+        band = np.isin(tag, (VEST, PLATE)) & (np.abs(y - 1.345) < 0.030) & ~((x < -0.05) & (z > 0) & (x > -0.09))
+        c[band] = np.array((222, 224, 208)) * (0.8 + 0.3 * fine[band])[:, None]
+        glass = tag == VISOR  # light sliding over the shield, and its bright edge
+        glint = np.clip(1 - np.abs(((x * 0.8 + y) * 9) % 1 - 0.5) * 5, 0, 1) + (y > 1.782)
+        c = blend(c, (186, 202, 210), glint * glass * 0.8)
+        gore = np.clip((noise(p * (1, 0.5, 1), 15, seed + 23) - 0.66) * 5, 0, 0.9) * np.isin(tag, (VEST, PLATE, HELMET, VISOR, GUARD))
+        c = blend(c, (66, 10, 8), gore)
+        boots = flesh & (y < 0.24 + edge * 0.3)
+        c[boots] = (np.array((30, 29, 31)) * weave)[boots]
+    # Wet: long glints on the guts.
+    c = blend(c, (222, 112, 104), (noise(p * (3, 0.5, 3), 120, seed + 24) - 0.66) * 6 * (tag == GUT))
+    if "mud" in features:  # caked with the ground it drags itself over
+        c = blend(c, (52, 46, 28), (noise(p, 20, seed + 25) - 0.42) * 4 * np.isin(tag, (FLESH, BONE)))
     m = tag == CLOTH
     c[m] = blend(np.tile(np.array(trousers if "skirt" in features else shirt, float), (m.sum(), 1)), (54, 8, 8), (broad[m] - 0.55) * 4)
     c[m] *= weave[m]
@@ -617,9 +905,11 @@ def build(name):
         scale.append(np.full(len(v), atlas_scale))
         count += len(v)
 
+    # Little of the riot zombie's own trunk and skull shows.
+    trunk, skull = (3300, 1300) if "riot" in features else (3600, 1500)
     for (adds, cuts, hurt), k, triangles, atlas_scale, voxel in (
-        (body_shapes(female, girth, hollow, wound, features), 0.022, 3600, 1.0, VOXEL),
-        (head_shapes(features), 0.010, 1500, 2.4, VOXEL),
+        (body_shapes(female, girth, hollow, wound, features), 0.022, trunk, 1.0, VOXEL),
+        (head_shapes(features), 0.010, skull, 2.4, VOXEL),
         (jaw_shapes(features), 0.008, 260, 2.0, VOXEL),
         (hand_shapes("Left", 1), 0.004, 560, 1.4, 0.0028),
         (hand_shapes("Right", -1), 0.004, 560, 1.4, 0.0028),
@@ -628,11 +918,23 @@ def build(name):
         add(v, f, FLESH, *weights(v, adds), atlas_scale)
         wounds += hurt
         groups.append((adds, cuts, k))
+    if "riot" in features:
+        vest, cuts = vest_shapes()
+        v, f = surface(vest, cuts, 0.014, 800)
+        add(v, f, VEST, *weights(v, vest), 1.0)
+    if "stump" in features:
+        for v, f, j, w in gut_strands(rng):
+            add(v, f, GUT, j, w, 1.0)
+    if "scream" in features:
+        v, f, j, w = gown(rng)
+        add(v, f, CLOTH, j, w, 1.0)
     for v, f, tag, bone in extras(female, features, wound, rng):
         j = np.full((len(v), 4), 0)
         j[:, 0] = NAMES.index(bone)
         w = np.zeros((len(v), 4))
         w[:, 0] = 1
+        if tag == PLATE:  # lies on the vest and bends with it
+            j, w = weights(v, vest_shapes()[0])
         add(v, f, tag, j, w, 1.6 if tag in (TOOTH, EYE) else 1.0)
 
     pos, tris, tags, joints, weight, scale = map(np.concatenate, (pos, tris, tags, joints, weight, scale))
@@ -883,6 +1185,9 @@ def hit_radii(pos, joints, weight, tris, tags):
             start, end = side + a, side + b
             owners = [start] + (["Spine1"] if start == "Spine" else []) + (["Jaw"] if start == "Head" else [])
             v = pos[body][np.isin(main, [NAMES.index(n) for n in owners])]
+            if not len(v):
+                found.append(0.0)  # a crawler's legs
+                continue
             ab = AT[end] - AT[start]
             t = np.clip((v - AT[start]) @ ab / (ab @ ab), 0, 1)
             found.append(np.percentile(np.linalg.norm(v - AT[start] - t[:, None] * ab, axis=1), 90))
@@ -890,7 +1195,9 @@ def hit_radii(pos, joints, weight, tris, tags):
     return out
 
 
-def check(pos, tris, joints, weight, image):
+def check(name, pos, tris, joints, weight, image):
+    if name in SPECIAL:
+        assert len(tris) <= MOST_TRIANGLES, f"{len(tris)} triangles"
     assert np.allclose(weight.sum(1), 1), "weights do not add up"
     assert tris.max() < len(pos) and len(tris) < 16000, f"{len(tris)} triangles"
     assert 1.75 < pos[:, 1].max() < 2.0 and pos[:, 1].min() > -0.03, f"height {pos[:, 1].min()} to {pos[:, 1].max()}"
@@ -907,8 +1214,9 @@ def main(args):
     for name in ZOMBIES:
         if only and name != only:
             continue
+        AT.update({n: np.array(p, float) for n, (_, p) in BONES.items()} | (GUT_REST if "stump" in ZOMBIES[name][4] else {}))
         pos, nor, uv, tris, tags, joints, weight, image = build(name)
-        check(pos, tris, joints, weight, image)
+        check(name, pos, tris, joints, weight, image)
         write_glb(out / f"{name}.glb", name, pos, nor, uv, tris, tags, joints, weight, image)
         radii = ", ".join(f"{r:.3f}" for r in hit_radii(pos, joints, weight, tris, tags))
         print(f"{name}: {len(tris)} triangles, {(out / f'{name}.glb').stat().st_size // 1024} KB\n    // {name}\n    [{radii}],", flush=True)

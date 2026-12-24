@@ -19,6 +19,7 @@ use zs_core::{Grip, Hand, Held, Noise};
 use crate::fx::{self, Burst, Stuff};
 use crate::player::{EYE_HEIGHT, HandHold, HandRig, Player};
 use crate::props::{self, BRICK_REST, ThrowAssets};
+use crate::water_fx::Splash;
 use crate::shared::{ArenaRes, MAX_STEP_SECONDS, NoiseBus, SurfaceShot, ZombieConfigRes};
 use crate::zombies::ZombieBrain;
 
@@ -266,26 +267,39 @@ pub fn fly_thrown(
     mut lures: ResMut<LureBus>,
     mut landings: EventWriter<SurfaceShot>,
     mut bursts: EventWriter<Burst>,
+    mut splashes: EventWriter<Splash>,
     mut flying: Query<(Entity, &mut Flying, &mut Transform)>,
 ) {
     let dt = time.delta_secs().min(MAX_STEP_SECONDS);
     for (entity, mut flying, mut transform) in &mut flying {
-        if let Some(landed) = flying.0.step(dt, &arena.0) {
+        let before = Vec3::new(flying.0.position.x, flying.0.height, flying.0.position.y);
+        let landed = flying.0.step(dt, &arena.0);
+        let after = Vec3::new(flying.0.position.x, flying.0.height, flying.0.position.y);
+        if let Some((_, splash)) = Splash::between(&arena.0, before, after, Splash::SHOT) {
+            splashes.write(splash);
+        }
+        if let Some(landed) = landed {
             let height = flying.0.height;
-            landings.write(SurfaceShot {
-                at: Vec3::new(landed.position.x, height, landed.position.y),
-                floor: true,
-            });
+            // On the bed of the river nothing cracks, breaks or raises dust.
+            let sunk = flying.0.is_under_water(&arena.0);
+            if !sunk {
+                landings.write(SurfaceShot {
+                    at: Vec3::new(landed.position.x, height, landed.position.y),
+                    floor: true,
+                });
+            }
             noise.0.push(landed);
             lures.0.push(landed);
             let spot = Vec3::new(landed.position.x, height, landed.position.y);
-            if flying.0.kind == Kind::Bottle {
+            if flying.0.kind == Kind::Bottle && !sunk {
                 bursts.write(Burst::new(Stuff::Glass, spot + Vec3::Y * 0.05, Vec3::Y, 30, 2.6));
                 commands.entity(entity).despawn();
             } else {
                 // The brick lies flat, with a few chips knocked off it.
-                bursts.write(Burst::new(Stuff::Brick, spot + Vec3::Y * 0.05, Vec3::Y, 5, 1.2));
-                bursts.write(Burst::new(Stuff::Dust, spot + Vec3::Y * 0.05, Vec3::Y, 4, 0.6));
+                if !sunk {
+                    bursts.write(Burst::new(Stuff::Brick, spot + Vec3::Y * 0.05, Vec3::Y, 5, 1.2));
+                    bursts.write(Burst::new(Stuff::Dust, spot + Vec3::Y * 0.05, Vec3::Y, 4, 0.6));
+                }
                 let floor = fx::rest_height(&arena.0, landed.position, height + 0.05);
                 transform.translation = Vec3::new(spot.x, floor + BRICK_REST, spot.z);
                 transform.rotation = Quat::from_rotation_y(landed.position.x * 7.0 + landed.position.y * 3.0);

@@ -202,6 +202,7 @@ pub fn drive_weapons(
     mut trigger_was_down: Local<bool>,
     mut was_raised: Local<f32>,
     sway_config: Res<SwayConfigRes>,
+    breathing: Res<crate::water_fx::Breathing>,
     mut player: Single<&mut Player>,
     mut pivot: Single<&mut Transform, (With<WeaponPivot>, Without<PlayerCamera>)>,
     mut camera: Single<
@@ -240,7 +241,8 @@ pub fn drive_weapons(
     let grabbed = window.cursor_options.grab_mode != CursorGrabMode::None;
     // The gun is tucked against the chest while sprinting, so it cannot fire.
     let tucked = player.bodycam.sprint_blend() > MAX_SPRINT_BLEND_TO_FIRE;
-    let trigger = mouse.pressed(MouseButton::Left) && grabbed && *was_grabbed && !tucked;
+    // Nor does it with the head under water.
+    let trigger = mouse.pressed(MouseButton::Left) && grabbed && *was_grabbed && !tucked && !breathing.head_under;
     *was_grabbed = grabbed;
 
     let shot = player.armory.update(trigger, dt);

@@ -1,26 +1,30 @@
-//! Sounds `audio.rs` does not play: zombie footsteps.
+//! Sounds `audio.rs` does not play: zombie footsteps and the drag of a crawler.
 
 use std::collections::HashMap;
 
 use bevy::audio::Volume;
 use bevy::prelude::*;
-use zs_core::ZombieState;
+use zs_core::{Archetype, ZombieState};
 
 use crate::zombies::{ZombieBrain, ZombieVariant};
 
 /// Footsteps on a loop, heard from a zombie that is walking toward something or running.
 const FOOTSTEPS: &str = "audio/zombie_female/zombie_footsteps.ogg";
+/// A crawler hauling itself over the ground.
+const DRAG: &str = "audio/zombie_special/crawl_drag.ogg";
 const CHASE_STEP_VOLUME: f32 = 0.55;
 const CREEP_STEP_VOLUME: f32 = 0.25;
 
 #[derive(Resource)]
 pub struct ExtraSfx {
     footsteps: Handle<AudioSource>,
+    drag: Handle<AudioSource>,
 }
 
 pub fn load_extra_sounds(mut commands: Commands, assets: Res<AssetServer>) {
     commands.insert_resource(ExtraSfx {
         footsteps: assets.load(FOOTSTEPS),
+        drag: assets.load(DRAG),
     });
 }
 
@@ -50,9 +54,11 @@ pub fn zombie_footsteps(
             continue;
         }
         let volume = if chasing { CHASE_STEP_VOLUME } else { CREEP_STEP_VOLUME };
+        let crawls = brain.0.kind() == Archetype::Crawler;
+        let clip = if crawls { &sfx.drag } else { &sfx.footsteps };
         let sound = commands
             .spawn((
-                AudioPlayer::new(sfx.footsteps.clone()),
+                AudioPlayer::new(clip.clone()),
                 PlaybackSettings::LOOP
                     .with_spatial(true)
                     .with_volume(Volume::Linear(volume))

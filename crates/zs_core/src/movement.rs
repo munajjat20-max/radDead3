@@ -1,4 +1,4 @@
-//! First-person movement (walking, sprinting, jumping), noise and camera bob.
+//! First-person movement (walking, sprinting, jumping, swimming), noise and camera bob.
 
 use std::f32::consts::PI;
 
@@ -6,7 +6,13 @@ use crate::arena::Arena;
 
 /// How far the feet follow the land up or down a slope in one step, in metres. Beyond it they fall.
 const GROUND_SNAP: f32 = 0.45;
+/// How fast a swimmer rises or dives, in m/s, and how fast the water changes that, in m/s².
+const SWIM_RISE: f32 = 1.3;
+const WATER_GRIP: f32 = 14.0;
+/// Highest thing over the water a swimmer hauls out onto, in metres: a jetty, not a bridge.
+const HAUL_OUT: f32 = 0.8;
 use crate::math::{Vec2, forward, right};
+use crate::water::{WaterConfig, WaterEffect, Wetness};
 
 /// How fast the player is moving on purpose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -148,6 +154,8 @@ pub struct PlayerBody {
     /// While vaulting over: the direction and the seconds left of the forced run across.
     carry: Option<(Vec2, f32)>,
     vertical_speed: f32,
+    /// The feet are under water.
+    wet: bool,
     /// How far through the current step the feet are, from 0 to 1.
     step_progress: f32,
     /// False for the first step of a two-step stride, true for the second.
@@ -171,6 +179,7 @@ impl PlayerBody {
             climb_rate: 0.0,
             carry: None,
             vertical_speed: 0.0,
+            wet: false,
             step_progress: 0.0,
             second_step: false,
             body_height: None,
@@ -178,7 +187,7 @@ impl PlayerBody {
     }
 
     /// Sets how tall the body is (from the soles to the top of the head), for crouching and
-    /// lying down. Ceilings and doorways are checked against it.
+    /// lying down. Ceilings and doorways are checked against it, and a swimmer who ducks dives.
     pub fn set_body_height(&mut self, height: f32) {
         self.body_height = Some(height);
     }
@@ -195,6 +204,19 @@ impl PlayerBody {
     /// How high the feet are above the floor, in metres.
     pub fn height(&self) -> f32 {
         self.height
+    }
+
+    /// What the water here does to the body with its eyes `eye_height` metres above its feet.
+    pub fn water(&self, arena: &Arena, eye_height: f32) -> WaterEffect {
+        WaterConfig::default().effect(arena.water_depth(self.position, self.height), eye_height)
+    }
+
+    /// The surface of water too deep to stand in, once the body is in it.
+    fn swims_in(&self, arena: &Arena) -> Option<f32> {
+        arena
+            .water_level(self.position)
+            .filter(|level| self.climbing.is_none() && self.height < *level)
+            .filter(|level| level - self.floor >= WaterConfig::default().swim_depth)
     }
 
     /// True while the feet are on the floor.
@@ -237,15 +259,26 @@ impl PlayerBody {
         if !self.placed {
             // First step: stand on the land here, not at sea level.
             self.placed = true;
-            self.floor = arena.ground(self.position);
+            self.floor = arena.footing(self.position);
             self.height = self.height.max(self.floor);
         }
-        if input.jump && self.is_grounded() {
+        // Water slows the body down, and lifts it once it is too deep to stand in.
+        let water = self.water(arena, f32::INFINITY);
+        let config = &water.apply(config);
+        let surface = self.swims_in(arena);
+        let splashed = !self.wet && surface.is_some() && self.vertical_speed < -config.landing_noise_min_speed;
+        self.wet = water.depth > 0.0;
+        let hard_going = matches!(water.wetness, Wetness::Deep | Wetness::Swimming);
+        let gait = if hard_going { Gait::Walk } else { input.gait };
+        if input.jump && (self.is_grounded() || surface.is_some()) {
             // Jumping at a box that is too tall to jump onto climbs it instead.
             let dir = forward(self.yaw);
             let probe = self.position + dir * (config.radius + 0.3);
+            // A swimmer reaches up out of the water, with the legs under whatever floats there.
+            let (from, reach) =
+                surface.map_or((self.height, self.height + config.max_climb), |level| (level - 0.2, level + HAUL_OUT));
             let ledge = arena
-                .ledge_at(probe, self.height, self.height + config.max_climb)
+                .ledge_at(probe, from, reach)
                 // Only a ledge with room to get up onto: not a gap under a ceiling.
                 .filter(|&top| arena.ceiling_above(probe, top) - top >= self.tall(config) * 0.6);
             match ledge {
@@ -258,14 +291,15 @@ impl PlayerBody {
                     let thin = depth <= config.vault_max_depth;
                     self.carry = (top - self.height <= config.vault_max_height && thin).then_some((dir, 1.5));
                 }
-                _ => self.vertical_speed = config.jump_speed,
+                _ if surface.is_none() => self.vertical_speed = config.jump_speed,
+                _ => {}
             }
         }
-        let was_airborne =
-            !self.is_grounded() || self.vertical_speed > 0.0 || self.climbing.is_some();
+        let was_airborne = self.climbing.is_some()
+            || surface.is_none() && (!self.is_grounded() || self.vertical_speed > 0.0);
 
         let wish = input.wish.clamp_length_max(1.0);
-        let top_speed = match input.gait {
+        let top_speed = match gait {
             Gait::Walk => config.walk_speed,
             Gait::Sprint => config.sprint_speed,
         };
@@ -285,7 +319,7 @@ impl PlayerBody {
         }
 
         // Climbing counts as already being at the top, so the box does not push back.
-        let feet = self.height.max(self.climbing.unwrap_or(0.0));
+        let feet = self.height.max(self.climbing.unwrap_or(self.height));
         let desired = self.position + self.velocity * dt;
         let head = feet + self.tall(config);
         let mut moved_to = arena.resolve_circle_between(desired, config.radius, feet, head);
@@ -305,14 +339,20 @@ impl PlayerBody {
             // Standing on a box until the feet walk off its edge. The feet are taken as half the
             // body's width across, so a stair is stepped onto before the next one is met.
             self.floor = arena.top_under_circle(self.position, config.radius * 0.5, self.height);
-            if !was_airborne && (self.height - self.floor).abs() <= GROUND_SNAP {
+            if !was_airborne && surface.is_none() && (self.height - self.floor).abs() <= GROUND_SNAP {
                 self.height = self.floor; // a slope or a kerb: stay on the ground
             }
         }
-        if self.carry.is_some() && self.climbing.is_none() && self.floor <= arena.ground(self.position) + 1e-3 {
+        if self.carry.is_some() && self.climbing.is_none() && self.floor <= arena.footing(self.position) + 1e-3 {
             self.carry = None; // across, and dropping off the far side
         }
-        let landed = self.fall(config, dt);
+        let landed = match surface.filter(|_| self.climbing.is_none()) {
+            Some(level) => {
+                self.swim(level, self.tall(config) < config.height * 0.9, dt);
+                splashed.then_some(-self.vertical_speed)
+            }
+            None => self.fall(config, dt),
+        };
         self.stop_at_ceiling(config, arena);
         if let Some(impact_speed) = landed {
             self.step_progress = 0.0;
@@ -325,11 +365,11 @@ impl PlayerBody {
             }
             return None;
         }
-        if !self.is_grounded() {
+        if !self.is_grounded() && surface.is_none() {
             return None;
         }
 
-        let (stride, radius) = match input.gait {
+        let (stride, radius) = match gait {
             Gait::Walk => (config.walk_stride, config.walk_noise_radius),
             Gait::Sprint => (config.sprint_stride, config.sprint_noise_radius),
         };
@@ -352,6 +392,22 @@ impl PlayerBody {
         if self.height + tall > ceiling {
             self.height = (ceiling - tall).max(self.floor);
             self.vertical_speed = self.vertical_speed.min(0.0);
+        }
+    }
+
+    /// Floats the body up to where its head is out of the water, or takes it down to the bottom
+    /// when it dives.
+    fn swim(&mut self, level: f32, dive: bool, dt: f32) {
+        let water = WaterConfig::default();
+        let floating = water.effect(level - self.floor, 0.0).float_height(&water);
+        let target = self.floor + if dive { 0.0 } else { floating };
+        let wanted = ((target - self.height) * 4.0).clamp(-SWIM_RISE, SWIM_RISE);
+        let most = WATER_GRIP * dt;
+        self.vertical_speed += (wanted - self.vertical_speed).clamp(-most, most);
+        self.height += self.vertical_speed * dt;
+        if self.height <= self.floor {
+            self.height = self.floor;
+            self.vertical_speed = 0.0;
         }
     }
 
@@ -875,5 +931,137 @@ mod slope_tests {
         }
         assert!(body.position.y < -3.5, "stuck at {:?}", body.position);
         assert!((body.height() - 1.44).abs() < 1e-3, "on the top step: {}", body.height());
+    }
+}
+
+#[cfg(test)]
+mod water_tests {
+    use super::*;
+    use crate::solid::Solid;
+    use crate::water::WaterField;
+
+    const DT: f32 = 1.0 / 60.0;
+    const EYES: f32 = 1.65;
+
+    /// A lake: 2 m high land from y = 10 on, sloping down to `deep` metres of water from y = -10
+    /// back. Walking forward at yaw 0 (toward -y) goes in.
+    fn lake(deep: f32) -> Arena {
+        const SIDE: usize = 81;
+        let bytes: Vec<u8> = (0..SIDE * SIDE)
+            .flat_map(|i| {
+                let y = (i / SIDE) as f32 - 40.0;
+                (((y + 10.0) / 20.0).clamp(0.0, 1.0) * (2.0 + deep) - deep).to_le_bytes()
+            })
+            .collect();
+        let field = WaterField::from_f32_le(&bytes, 80.0, 0.0).expect("square");
+        Arena::new(40.0, Vec::new()).with_ground(field, Vec2::new(40.0, 40.0))
+    }
+
+    fn go(body: &mut PlayerBody, input: MoveInput, seconds: f32, arena: &Arena) {
+        body.step(MoveInput::default(), &MoveConfig::default(), arena, DT); // onto the land
+        for _ in 0..(seconds / DT) as usize {
+            let before = body.height();
+            body.step(input, &MoveConfig::default(), arena, DT);
+            assert!((body.height() - before).abs() < 0.2, "jumped from {before} to {}", body.height());
+        }
+    }
+
+    fn ahead(gait: Gait) -> MoveInput {
+        MoveInput { wish: Vec2::new(0.0, 1.0), gait, ..MoveInput::default() }
+    }
+
+    /// Speed held on a flat bottom `deep` metres down.
+    fn speed_at(deep: f32, gait: Gait) -> f32 {
+        let mut body = PlayerBody::new(Vec2::new(0.0, -12.0), 0.0);
+        go(&mut body, ahead(gait), 2.0, &lake(deep));
+        body.speed()
+    }
+
+    #[test]
+    fn water_slows_from_fifteen_centimetres_and_stops_sprinting_from_eighty() {
+        let config = MoveConfig::default();
+        assert!((speed_at(0.14, Gait::Walk) - config.walk_speed).abs() < 0.02);
+        assert!(speed_at(0.16, Gait::Walk) < config.walk_speed * 0.85);
+        assert!(speed_at(0.78, Gait::Sprint) > speed_at(0.78, Gait::Walk) + 0.5, "still sprints");
+        assert!((speed_at(0.82, Gait::Sprint) - speed_at(0.82, Gait::Walk)).abs() < 0.02, "no sprint");
+        assert!(speed_at(1.4, Gait::Walk) < speed_at(1.2, Gait::Walk) - 0.2, "swimming");
+    }
+
+    #[test]
+    fn walking_in_swims_with_the_head_out_and_walking_back_climbs_the_bank() {
+        let arena = lake(4.0);
+        let mut body = PlayerBody::new(Vec2::new(0.0, 8.0), 0.0);
+        go(&mut body, ahead(Gait::Walk), 30.0, &arena);
+        assert!(body.position.y < -8.0, "swam out, at {:?}", body.position);
+        let water = body.water(&arena, EYES);
+        assert_eq!(water.wetness, Wetness::Swimming);
+        assert!(!water.head_under && water.can_fire);
+        assert!((body.height() + 1.35).abs() < 0.03, "floats at {}", body.height());
+        body.yaw = PI;
+        go(&mut body, ahead(Gait::Walk), 45.0, &arena);
+        assert!(body.height() > 1.5 && body.is_grounded(), "out on the bank at {}", body.height());
+    }
+
+    #[test]
+    fn ducking_dives_to_the_bottom_and_standing_up_surfaces() {
+        let arena = lake(3.0);
+        let mut body = PlayerBody::new(Vec2::new(0.0, -15.0), 0.0);
+        go(&mut body, MoveInput::default(), 3.0, &arena);
+        assert!(!body.water(&arena, EYES).head_under);
+        body.set_body_height(1.2);
+        go(&mut body, MoveInput::default(), 3.0, &arena);
+        assert!((body.height() + 3.0).abs() < 0.02, "on the bottom, at {}", body.height());
+        assert!(body.water(&arena, 1.1).head_under);
+        body.set_body_height(1.8);
+        go(&mut body, MoveInput::default(), 3.0, &arena);
+        assert!((body.height() + 1.35).abs() < 0.03 && !body.water(&arena, EYES).head_under);
+    }
+
+    #[test]
+    fn a_bridge_is_dry_and_the_water_under_it_is_swum_without_being_lifted_onto_it() {
+        let deck = Solid { centre: Vec2::new(0.0, -20.0), half: Vec2::new(20.0, 4.0), yaw: 0.0, base: 1.8, height: 0.4 };
+        let arena = lake(3.0).with_solids(vec![deck]).with_decks(vec![deck]);
+        let mut above = PlayerBody::new(Vec2::new(0.0, -20.0), 0.0);
+        go(&mut above, MoveInput::default(), 0.5, &arena);
+        assert!((above.height() - 2.2).abs() < 1e-4 && above.is_grounded());
+        assert_eq!(above.water(&arena, EYES).wetness, Wetness::Dry);
+        // Swims under it from side to side, pressing jump all the way.
+        let mut below = PlayerBody::new(Vec2::new(0.0, -12.0), 0.0);
+        go(&mut below, MoveInput::default(), 3.0, &arena);
+        for _ in 0..(20.0 / DT) as usize {
+            below.step(MoveInput { jump: true, ..ahead(Gait::Walk) }, &MoveConfig::default(), &arena, DT);
+            assert!(below.height() < -1.2, "lifted to {} at {:?}", below.height(), below.position);
+        }
+        assert!(below.position.y < -25.0, "out the far side, at {:?}", below.position);
+    }
+
+    #[test]
+    fn a_jump_off_a_bridge_splashes_and_comes_back_up() {
+        let deck = Solid { centre: Vec2::new(0.0, -20.0), half: Vec2::new(20.0, 4.0), yaw: 0.0, base: 1.8, height: 0.4 };
+        let arena = lake(6.0).with_solids(vec![deck]).with_decks(vec![deck]);
+        let mut body = PlayerBody::new(Vec2::new(0.0, -22.0), 0.0);
+        let mut deepest = 0.0_f32;
+        let mut loudest = 0.0_f32;
+        for _ in 0..(6.0 / DT) as usize {
+            let noise = body.step(ahead(Gait::Walk), &MoveConfig::default(), &arena, DT);
+            loudest = loudest.max(noise.map_or(0.0, |n| n.radius));
+            deepest = deepest.min(body.height());
+        }
+        assert!(deepest < -1.5 && (body.height() + 1.35).abs() < 0.05, "{deepest} then {}", body.height());
+        assert!(loudest > 12.0, "heard {loudest} m away");
+    }
+
+    #[test]
+    fn a_swimmer_hauls_out_onto_a_low_jetty() {
+        let jetty = Solid { centre: Vec2::new(0.0, -25.0), half: Vec2::new(5.0, 5.0), yaw: 0.0, base: 0.1, height: 0.4 };
+        let arena = lake(3.0).with_solids(vec![jetty]);
+        let mut body = PlayerBody::new(Vec2::new(0.0, -16.0), 0.0);
+        for _ in 0..(12.0 / DT) as usize {
+            body.step(MoveInput { jump: body.height() < 0.4, ..ahead(Gait::Walk) }, &MoveConfig::default(), &arena, DT);
+            if body.height() > 0.45 && body.is_grounded() {
+                return;
+            }
+        }
+        panic!("still in the water at {:?}, {}", body.position, body.height());
     }
 }

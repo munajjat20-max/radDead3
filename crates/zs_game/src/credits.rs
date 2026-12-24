@@ -76,6 +76,12 @@ pub const CREDITS: &[Credit] = &[
         used_for: "The ten walker zombies, male and female, and their walk",
     },
     Credit {
+        name: "Crawler, screamer, bloater and riot zombie",
+        author: "RadDead",
+        license: "Own work",
+        used_for: "The four special zombies and their sounds",
+    },
+    Credit {
         name: "zombie",
         author: "rato bi\u{f4}nico games",
         license: CC_BY,

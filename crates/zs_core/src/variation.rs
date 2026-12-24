@@ -14,8 +14,14 @@ pub const BODY_COUNT: usize = 10;
 /// and its own clips, and sits after the ten bodies of the pack.
 pub const SPECIAL_BODY: usize = BODY_COUNT;
 
-/// Every body there is: the pack's ten and the berserker's.
-pub const TOTAL_BODIES: usize = BODY_COUNT + 1;
+/// The bodies that only one of the special kinds wears, after the berserker's.
+pub const CRAWLER_BODY: usize = BODY_COUNT + 1;
+pub const SCREAMER_BODY: usize = BODY_COUNT + 2;
+pub const BLOATER_BODY: usize = BODY_COUNT + 3;
+pub const RIOT_BODY: usize = BODY_COUNT + 4;
+
+/// Every body there is: the pack's ten, the berserker's and the four special ones.
+pub const TOTAL_BODIES: usize = BODY_COUNT + 5;
 
 /// A broad kind of zombie. Each shifts the rolled numbers in its own direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -33,33 +39,98 @@ pub enum Archetype {
     Listener,
     /// Rare, lean and furious: faster than a sprinter and hits much harder. Hard to stagger.
     Berserker,
+    /// Torn off at the waist: pulls itself along by its arms and grabs at the legs
+    /// (see [`crate::crawl`]).
+    Crawler,
+    /// Gaunt and weak, but its scream calls the others (see [`crate::special::Scream`]).
+    Screamer,
+    /// Swollen and slow. Bursts when it is killed and hurts everything near.
+    Bloater,
+    /// In a police helmet and vest that stop light rounds (see [`crate::special::armour`]).
+    Riot,
 }
 
 impl Archetype {
     /// All kinds, for picking one at random.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 10] = [
         Self::Walker,
         Self::Brute,
         Self::Sprinter,
         Self::Limper,
         Self::Listener,
         Self::Berserker,
+        Self::Crawler,
+        Self::Screamer,
+        Self::Bloater,
+        Self::Riot,
     ];
 
-    /// One zombie in this many is a berserker.
-    pub const BERSERKER_ONE_IN: u32 = 20;
-
-    /// Picks a kind. Walkers are the most common.
-    pub fn roll(rng: &mut Rng) -> Self {
-        if rng.next_u32() % Self::BERSERKER_ONE_IN == 0 {
-            return Self::Berserker;
+    /// How many of every hundred zombies are this kind.
+    pub fn share(self) -> u32 {
+        match self {
+            Self::Walker => 34,
+            Self::Limper | Self::Sprinter => 15,
+            Self::Crawler => 12,
+            Self::Listener | Self::Brute => 8,
+            Self::Berserker => 3,
+            Self::Screamer | Self::Bloater => 2,
+            Self::Riot => 1,
         }
-        match rng.next_u32() % 10 {
-            0..=3 => Self::Walker,
-            4 | 5 => Self::Limper,
-            6 | 7 => Self::Sprinter,
-            8 => Self::Listener,
-            _ => Self::Brute,
+    }
+
+    /// Picks a kind by its share.
+    pub fn roll(rng: &mut Rng) -> Self {
+        Self::roll_among(rng, |_| true)
+    }
+
+    /// Picks among the kinds that are `allowed`, in proportion to their shares.
+    pub fn roll_among(rng: &mut Rng, allowed: impl Fn(Self) -> bool) -> Self {
+        let kinds = || Self::ALL.into_iter().filter(|&kind| allowed(kind));
+        let total: u32 = kinds().map(Self::share).sum();
+        let mut roll = rng.next_u32() % total.max(1);
+        for kind in kinds() {
+            if roll < kind.share() {
+                return kind;
+            }
+            roll -= kind.share();
+        }
+        Self::Walker
+    }
+
+    /// The body only this kind wears, or `None` for one that takes any of the pack's ten.
+    pub fn own_body(self) -> Option<usize> {
+        match self {
+            Self::Berserker => Some(SPECIAL_BODY),
+            Self::Crawler => Some(CRAWLER_BODY),
+            Self::Screamer => Some(SCREAMER_BODY),
+            Self::Bloater => Some(BLOATER_BODY),
+            Self::Riot => Some(RIOT_BODY),
+            _ => None,
+        }
+    }
+
+    /// Deepest water it goes into, in metres.
+    pub fn max_water_depth(self) -> f32 {
+        match self {
+            Self::Crawler => 0.3,
+            _ => 0.9,
+        }
+    }
+
+    /// Its health compared with a walker's.
+    pub fn toughness(self) -> f32 {
+        match self {
+            Self::Crawler => 0.6,
+            Self::Screamer => 0.4,
+            _ => 1.0,
+        }
+    }
+
+    /// How far it reaches compared with a walker: a crawler only has its arms.
+    pub fn reach(self) -> f32 {
+        match self {
+            Self::Crawler => 0.55,
+            _ => 1.0,
         }
     }
 
@@ -72,6 +143,10 @@ impl Archetype {
             Self::Limper => (0.9, 0.55, 1.0),
             Self::Listener => (1.0, 0.9, 1.0),
             Self::Berserker => (2.0, 1.6, 1.0),
+            Self::Crawler => (0.7, 0.5, 1.0),
+            Self::Screamer => (0.7, 0.95, 1.0),
+            Self::Bloater => (1.9, 0.6, 1.08),
+            Self::Riot => (1.6, 0.85, 1.04),
         }
     }
 
@@ -79,6 +154,7 @@ impl Archetype {
     pub fn strength(self) -> f32 {
         match self {
             Self::Berserker => 1.4,
+            Self::Crawler | Self::Screamer => 0.6,
             _ => 1.0,
         }
     }
@@ -134,10 +210,10 @@ impl Variant {
     pub fn roll(archetype: Archetype, rng: &mut Rng) -> Self {
         let (mass, speed, scale) = archetype.base();
         let body = (rng.next_u32() as usize) % BODY_COUNT;
-        let body = if archetype == Archetype::Berserker { SPECIAL_BODY } else { body };
+        let body = archetype.own_body().unwrap_or(body);
         let limp = match archetype {
             Archetype::Limper => 0.6 + unit(rng) * 0.4,
-            Archetype::Berserker => 0.0,
+            Archetype::Berserker | Archetype::Crawler | Archetype::Riot => 0.0,
             _ => (unit(rng) - 0.75).max(0.0) * 1.2,
         };
         Self {
@@ -219,7 +295,8 @@ mod tests {
         let mut rng = Rng::new(9);
         let mut bodies = [false; TOTAL_BODIES];
         let mut kinds = Vec::new();
-        for _ in 0..300 {
+        // Enough for the rarest: one in a hundred is a riot zombie.
+        for _ in 0..3000 {
             let v = Variant::roll_any(&mut rng);
             bodies[v.body] = true;
             if !kinds.contains(&v.archetype) {
@@ -264,6 +341,30 @@ mod tests {
         assert!((0.02..0.09).contains(&share), "{share}");
         assert!(found.iter().all(|v| v.body == SPECIAL_BODY && v.limp == 0.0));
         assert!(Archetype::Berserker.strength() > Archetype::Walker.strength());
+    }
+
+    #[test]
+    fn ten_thousand_spawns_match_the_shares() {
+        let mut rng = Rng::new(20261224);
+        let mut found = [0_u32; Archetype::ALL.len()];
+        for _ in 0..10_000 {
+            let kind = Variant::roll_any(&mut rng).archetype;
+            found[Archetype::ALL.iter().position(|&k| k == kind).unwrap()] += 1;
+        }
+        assert_eq!(Archetype::ALL.into_iter().map(Archetype::share).sum::<u32>(), 100);
+        for (kind, count) in Archetype::ALL.into_iter().zip(found) {
+            let percent = count as f32 / 100.0;
+            println!("{kind:?}: {percent}% of 10,000, wanted {}%", kind.share());
+            assert!((percent - kind.share() as f32).abs() <= 1.0, "{kind:?} {percent}");
+        }
+    }
+
+    #[test]
+    fn only_a_crawler_minds_shallow_water() {
+        for kind in Archetype::ALL {
+            let deepest = if kind == Archetype::Crawler { 0.3 } else { 0.9 };
+            assert_eq!(kind.max_water_depth(), deepest);
+        }
     }
 
     #[test]

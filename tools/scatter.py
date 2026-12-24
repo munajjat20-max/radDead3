@@ -28,7 +28,7 @@ from glb_edit import Glb, compact
 from grow_island import CELL, FARMHOUSE, GRID, SPAWN
 
 ROCK_COLOURS = {"RD_rock_grey": (0.1, 0.098, 0.092), "RD_rock_dark": (0.062, 0.06, 0.057),
-                "RD_rock_moss": (0.04, 0.062, 0.024)}
+                "RD_rock_moss": (0.062, 0.07, 0.044)}
 # name: (radius, flatten, how tall, category); the shape comes from the seed
 ROCKS = {"Lm_rock_s": (0.55, 0.7, 1.0, "D"), "Lm_rock_m": (1.3, 0.65, 1.0, "P"), "Lm_rock_l": (2.7, 0.6, 1.0, "P"),
          "Lm_rock_slab": (3.2, 0.28, 1.0, "P"), "Lm_rock_spire": (1.3, 1.0, 2.6, "P")}

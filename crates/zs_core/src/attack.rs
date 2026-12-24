@@ -8,6 +8,7 @@
 
 use crate::skeleton::{BoneId, Joint, Side, limit, limp_side};
 use crate::variation::{Archetype, Variant};
+use crate::zombie_pose::{strike_touches, walker_scale};
 
 /// Fraction of a swing spent winding up.
 const WIND_UP_END: f32 = 0.35;
@@ -16,10 +17,18 @@ const STRIKE_END: f32 = 0.55;
 /// Seconds one swing takes for an average zombie.
 pub const SWING_SECONDS: f32 = 1.3;
 
-/// Fraction of a swing at which the blow lands: the middle of the strike.
-const LANDS_AT: f32 = (WIND_UP_END + STRIKE_END) / 2.0;
 /// Health a swing from an average zombie takes off the player.
 const SWING_DAMAGE: f32 = 14.0;
+
+/// How far each of the three bones of the back straightens for a swing, and the neck and the head
+/// lift, in radians.
+const STRAIGHTEN: f32 = 0.18;
+/// How much less each of those bones straightens in a body that much over the usual size: a brute
+/// stoops to you, a short one draws itself up.
+const STOOP: f32 = 0.35;
+const LOOK_UP: f32 = 0.1;
+/// How much lower the arms swing for each time over the usual size, in radians.
+const AIM_DOWN: f32 = 2.0;
 
 /// A kind of swing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,14 +77,92 @@ pub fn swing_at(variant: &Variant, time: f32) -> (u32, f32) {
     (swings as u32, time.max(0.0) / length - swings)
 }
 
-/// Whether a blow lands between `before` and `after`, both seconds since the attack began.
-///
-/// Each swing lands once, a little under half way through it, after the wind-up the player can see.
+/// How near a zombie of this `scale` comes to throw a blow, centre to centre in metres. It starts to
+/// swing at `ZombieConfig::attack_range`, where many swings fall short; from here every one connects.
+pub fn step_in_to(scale: f32) -> f32 {
+    0.88 * scale
+}
+
+/// Fraction of a swing up to which its hands are still out: whoever they touch is struck.
+const SPENT: f32 = 0.8;
+/// Longest stretch of a swing judged in one look, in seconds: a slow frame must not skip the touch.
+const LOOK: f32 = 1.0 / 60.0;
+
+/// The blows of one zombie's attack, one a swing at most: a blow lands when the striking hand (or
+/// the teeth) gets to the player, and not at all when it falls short.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Blows {
+    seen: f32,
+    landed: Option<u32>,
+}
+
+impl Blows {
+    /// Whether a blow lands by `now`, in seconds since the attack began, on a player whose middle
+    /// is `distance` metres from the zombie's. Call it every frame.
+    ///
+    /// shortcut: the player is taken to be straight ahead and standing; pass where the player is
+    /// and how tall if a side step or a crouch should make a swing miss.
+    pub fn land(&mut self, variant: &Variant, now: f32, distance: f32) -> bool {
+        if now < self.seen {
+            *self = Self::default();
+        }
+        let from = self.seen;
+        self.seen = now;
+        let looks = ((now - from) / LOOK).ceil().clamp(1.0, 120.0) as u32;
+        for look in 1..=looks {
+            let (swing, phase) = swing_at(variant, from + (now - from) * look as f32 / looks as f32);
+            if self.landed != Some(swing)
+                && (WIND_UP_END..=SPENT).contains(&phase)
+                && strike_touches(variant, style_for(variant, swing), phase, distance)
+            {
+                self.landed = Some(swing);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Whether a blow lands between `before` and `after`, both seconds since the attack began, for a
+/// caller that does not know how far off the player is: at [`step_in_to`].
 pub fn blow_lands(variant: &Variant, before: f32, after: f32) -> bool {
-    let length = swing_seconds(variant);
-    let was = before.max(0.0) / length - LANDS_AT;
-    let now = after.max(0.0) / length - LANDS_AT;
-    now >= 0.0 && now.floor() > was.floor()
+    let (swing, now) = swing_at(variant, after);
+    let (last, was) = swing_at(variant, before);
+    // Most frames are nowhere near a touch and need not work out when it is.
+    let landed = |swing: u32, phase: f32| {
+        phase > STRIKE_END || (phase >= WIND_UP_END && phase >= touch_phase(variant, style_for(variant, swing)))
+    };
+    if swing == last {
+        landed(swing, now) && !landed(swing, was)
+    } else {
+        landed(swing, now) || !landed(last, was)
+    }
+}
+
+/// How far through a swing the striking hand or teeth touch someone [`step_in_to`] away.
+fn touch_phase(variant: &Variant, style: AttackStyle) -> f32 {
+    const LOOKS: usize = 24;
+    let at = |look: usize| WIND_UP_END + (STRIKE_END - WIND_UP_END) * look as f32 / LOOKS as f32;
+    at((0..LOOKS).find(|&look| strike_touches(variant, style, at(look), step_in_to(variant.scale))).unwrap_or(LOOKS))
+}
+
+/// Where the body goes in a swing, `[left, up, ahead]` in metres at scale 1: back onto the rear
+/// foot to wind up, then over the front one.
+pub fn attack_hips(variant: &Variant, time: f32) -> [f32; 3] {
+    let (swing, phase) = swing_at(variant, time);
+    swing_hips(style_for(variant, swing), phase)
+}
+
+pub(crate) fn swing_hips(style: AttackStyle, phase: f32) -> [f32; 3] {
+    let (far, dip) = match style {
+        AttackStyle::Lunge => (0.3, 0.05),
+        // Teeth are nearer the body than hands: it has to throw all of itself at you.
+        AttackStyle::Bite => (0.56, -0.02),
+        _ => (0.32, 0.05),
+    };
+    // The hips go first and the arm follows.
+    let (back, hit) = (drawn(phase + 0.03), struck((phase + 0.03).min(1.0)));
+    [0.0, -0.03 * back - dip * hit, -0.08 * back + far * hit]
 }
 
 /// Health one landed swing takes off the player. Heavier zombies hit harder.
@@ -95,7 +182,12 @@ pub fn style_for(variant: &Variant, swing: u32) -> AttackStyle {
         Archetype::Brute => [2, 6, 2, 2, 1, 2, 4, 1],
         Archetype::Sprinter => [6, 1, 2, 2, 5, 2, 0, 2],
         Archetype::Berserker => [4, 3, 2, 2, 3, 1, 3, 2],
-        Archetype::Walker | Archetype::Limper | Archetype::Listener => [4, 3, 3, 3, 2, 2, 2, 1],
+        // Rakes and bites; throws its weight; clubs with its forearms.
+        Archetype::Screamer => [2, 0, 5, 1, 5, 2, 0, 5],
+        Archetype::Bloater => [7, 4, 0, 7, 0, 0, 2, 0],
+        Archetype::Riot => [1, 4, 2, 0, 3, 5, 5, 0],
+        // A crawler has its own grab (`crate::crawl`).
+        Archetype::Walker | Archetype::Limper | Archetype::Listener | Archetype::Crawler => [4, 3, 3, 3, 2, 2, 2, 1],
     };
     for (style, share) in AttackStyle::ALL.into_iter().zip(shares) {
         if roll < share {
@@ -138,7 +230,11 @@ fn struck(phase: f32) -> f32 {
 /// `time` seconds after the attack began. Already inside the joint's limit.
 pub fn attack_offset(variant: &Variant, time: f32, bone: BoneId) -> [f32; 3] {
     let (swing, phase) = swing_at(variant, time);
-    let style = style_for(variant, swing);
+    swing_offset(variant, style_for(variant, swing), phase, bone)
+}
+
+/// The same for one swing, `phase` of the way through it.
+pub(crate) fn swing_offset(variant: &Variant, style: AttackStyle, phase: f32, bone: BoneId) -> [f32; 3] {
     let (back, hit) = (drawn(phase), struck(phase));
     let mut turn = [0.0_f32; 3];
     // +1 for the left side, -1 for the right, so swings can be mirrored.
@@ -149,27 +245,28 @@ pub fn attack_offset(variant: &Variant, time: f32, bone: BoneId) -> [f32; 3] {
     };
     match (style, bone.joint) {
         (AttackStyle::Lunge, Joint::UpperArm) => {
-            turn[0] = 0.35 * back - 1.25 * hit;
+            turn[0] = 0.35 * back - 1.55 * hit;
             turn[2] = side * 0.15 * hit;
         }
-        (AttackStyle::Lunge, Joint::Forearm) => turn[0] = -0.3 * hit,
-        (AttackStyle::Lunge, Joint::Spine | Joint::Chest) => turn[0] = -0.12 * back + 0.35 * hit,
-        (AttackStyle::Lunge, Joint::Neck | Joint::Head) => turn[0] = 0.25 * hit,
-        (AttackStyle::Lunge, Joint::Hips) => turn[0] = 0.15 * hit,
+        // The hands come up to the chest first, so they go for the throat and not the knees.
+        (AttackStyle::Lunge, Joint::Forearm) => turn[0] = -1.5 * back,
+        // Bent much further than this, the arms would point at the ground.
+        (AttackStyle::Lunge, Joint::Spine | Joint::Chest) => turn[0] = -0.12 * back + 0.12 * hit,
+                (AttackStyle::Lunge, Joint::Hips) => turn[0] = 0.15 * hit,
 
         (AttackStyle::Smash, Joint::UpperArm) => {
-            turn[0] = -2.4 * back - 0.5 * hit;
+            turn[0] = -2.4 * back - 1.55 * hit;
             turn[2] = -side * 0.2 * back;
         }
         (AttackStyle::Smash, Joint::Forearm) => turn[0] = -0.7 * back - 0.2 * hit,
-        (AttackStyle::Smash, Joint::Spine | Joint::Chest) => turn[0] = -0.28 * back + 0.5 * hit,
-        (AttackStyle::Smash, Joint::Neck | Joint::Head) => turn[0] = -0.3 * back + 0.35 * hit,
+        (AttackStyle::Smash, Joint::Spine | Joint::Chest) => turn[0] = -0.28 * back + 0.12 * hit,
+        (AttackStyle::Smash, Joint::Neck | Joint::Head) => turn[0] = -0.15 * back,
         (AttackStyle::Smash, Joint::Hips) => turn[0] = 0.18 * hit,
 
         (AttackStyle::Swipe, Joint::UpperArm) => {
             if bone.side == limp_side(variant) {
                 // Raised forward, swept from out wide to across the body.
-                turn[0] = -1.25 * (back + hit).min(1.0);
+                turn[0] = -1.4 * (back + hit).min(1.0);
                 turn[1] = side * (0.7 * back - 0.9 * hit);
             } else {
                 turn[0] = -0.35 * hit;
@@ -185,27 +282,26 @@ pub fn attack_offset(variant: &Variant, time: f32, bone: BoneId) -> [f32; 3] {
             turn[1] = toward * (0.3 * back - 0.4 * hit);
             turn[0] = 0.12 * hit;
         }
-        (AttackStyle::Swipe, Joint::Head | Joint::Neck) => turn[0] = 0.2 * hit,
 
         (AttackStyle::Grab, Joint::UpperArm) => {
-            turn[0] = -1.0 * (back + hit).min(1.0);
+            turn[0] = -0.4 * back - 1.5 * hit;
             turn[2] = side * (0.6 * back - 0.1 * hit);
         }
-        (AttackStyle::Grab, Joint::Forearm) => turn[0] = -0.2 * back - 0.6 * hit,
-        (AttackStyle::Grab, Joint::Spine | Joint::Chest) => turn[0] = 0.3 * hit,
-        (AttackStyle::Grab, Joint::Neck | Joint::Head) => turn[0] = 0.2 * hit,
+        (AttackStyle::Grab, Joint::Forearm) => turn[0] = -1.2 * back - 0.2 * hit,
+        (AttackStyle::Grab, Joint::Spine | Joint::Chest) => turn[0] = -0.08 * back + 0.12 * hit,
 
         (AttackStyle::Bite, Joint::UpperArm) => turn[0] = -0.7 * (back + hit).min(1.0),
         (AttackStyle::Bite, Joint::Forearm) => turn[0] = -0.4 * (back + hit).min(1.0),
-        (AttackStyle::Bite, Joint::Spine | Joint::Chest) => turn[0] = -0.1 * back + 0.4 * hit,
-        (AttackStyle::Bite, Joint::Neck | Joint::Head) => turn[0] = -0.25 * back + 0.55 * hit,
-        (AttackStyle::Bite, Joint::Hips) => turn[0] = 0.1 * hit,
+        (AttackStyle::Bite, Joint::Spine | Joint::Chest) => turn[0] = -0.18 * back - 0.04 * hit,
+        // It goes for the neck: the head shoots out level, face first, and does not bow.
+        (AttackStyle::Bite, Joint::Neck) => turn[0] = 0.2 * hit,
+        (AttackStyle::Bite, Joint::Head) => turn[0] = 0.1 * back - 0.2 * hit,
 
         (AttackStyle::Backhand, Joint::UpperArm) => {
             if bone.side == limp_side(variant) {
                 turn[0] = -0.35 * hit;
             } else {
-                turn[0] = -0.9 * (back + hit).min(1.0);
+                turn[0] = -1.4 * (back + hit).min(1.0);
                 turn[1] = side * (-0.5 * back + 0.9 * hit);
             }
         }
@@ -220,24 +316,35 @@ pub fn attack_offset(variant: &Variant, time: f32, bone: BoneId) -> [f32; 3] {
         }
 
         (AttackStyle::Hammer, Joint::UpperArm) => {
-            turn[0] = -2.3 * back - 0.6 * hit;
+            turn[0] = -2.3 * back - 1.5 * hit;
             turn[2] = -side * 0.35 * (back + hit).min(1.0);
         }
         (AttackStyle::Hammer, Joint::Forearm) => turn[0] = -1.0 * back - 0.3 * hit,
-        (AttackStyle::Hammer, Joint::Spine | Joint::Chest) => turn[0] = -0.4 * back + 0.6 * hit,
-        (AttackStyle::Hammer, Joint::Neck | Joint::Head) => turn[0] = -0.2 * back + 0.3 * hit,
+        (AttackStyle::Hammer, Joint::Spine | Joint::Chest) => turn[0] = -0.3 * back + 0.12 * hit,
+        (AttackStyle::Hammer, Joint::Neck | Joint::Head) => turn[0] = -0.1 * back,
         (AttackStyle::Hammer, Joint::Hips) => turn[0] = 0.2 * hit,
 
         (AttackStyle::Flail, Joint::UpperArm) => {
-            let beat = (phase * 6.0 * std::f32::consts::TAU).sin();
-            turn[0] = -0.8 * (back + hit).min(1.0) * (0.6 + 0.4 * side * beat);
+            // A little raised in the wind-up; the left hand strikes first, then the right.
+            let beat = ((phase - STRIKE_END) * 2.5 * std::f32::consts::TAU).cos();
+            turn[0] = -0.3 * back - 1.6 * hit * (0.8 + 0.2 * side * beat);
             turn[2] = side * 0.3 * (back + hit).min(1.0);
         }
-        (AttackStyle::Flail, Joint::Forearm) => turn[0] = -0.5 * (back + hit).min(1.0),
+        (AttackStyle::Flail, Joint::Forearm) => turn[0] = -1.2 * back - 0.3 * hit,
         (AttackStyle::Flail, Joint::Spine | Joint::Chest) => {
-            let beat = (phase * 6.0 * std::f32::consts::TAU).sin();
+            let beat = ((phase - STRIKE_END) * 2.5 * std::f32::consts::TAU).cos();
             turn[1] = 0.2 * (back + hit).min(1.0) * beat;
         }
+        _ => {}
+    }
+    // It straightens up out of its stoop to strike, and keeps its eyes on you.
+    let up = (back + hit).min(1.0);
+    let tall = walker_scale(variant) - 1.0;
+    match bone.joint {
+        Joint::Spine | Joint::Chest => turn[0] -= (STRAIGHTEN - STOOP * tall) * up,
+        Joint::Neck | Joint::Head => turn[0] -= LOOK_UP * up,
+        // A tall one strikes down at you, not over your head.
+        Joint::UpperArm => turn[0] += AIM_DOWN * tall.max(0.0) * up,
         _ => {}
     }
     limit(bone).scaled(1.4).clamp(turn)
@@ -348,13 +455,18 @@ mod tests {
     #[test]
     fn the_strike_leans_the_body_into_it() {
         let variant = walker();
-        let mut lean = 0.0_f32;
+        // Against its wind-up: it starts from a stoop, and straightens up to swing.
+        let mut lean = (f32::MAX, f32::MIN);
         for step in 0..=100 {
             let time = swing_seconds(&variant) * step as f32 / 100.0;
             let turn = attack_offset(&variant, time, id(Joint::Spine, Side::Centre));
-            lean = lean.max(turn[0]);
+            if step < 35 {
+                lean.0 = lean.0.min(turn[0]);
+            } else {
+                lean.1 = lean.1.max(turn[0]);
+            }
         }
-        assert!(lean > 0.1, "lean {lean}");
+        assert!(lean.1 - lean.0 > 0.15, "lean {lean:?}");
     }
 
     #[test]

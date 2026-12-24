@@ -7,11 +7,11 @@
 //! Idle sways on a slow clock in seconds; walking and running follow the stride
 //! cycle, in radians, so the arms stay in step with the legs.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use crate::skeleton::{BoneId, Joint, Side, limit, limp_side};
-use crate::math::wrap_angle;
-use crate::variation::Variant;
+use crate::math::{Vec2, wrap_angle};
+use crate::variation::{Archetype, Variant};
 use crate::walk::{cycles_per_second, stride_share, walk_pose};
 use crate::zombie::ZombieState;
 
@@ -101,6 +101,46 @@ impl Style {
         knee: 0.0,
         tremor: 0.0,
     };
+
+    fn plus(self, o: Self) -> Self {
+        Self {
+            lean: self.lean + o.lean,
+            lurch: self.lurch + o.lurch,
+            twist: self.twist + o.twist,
+            head_pitch: self.head_pitch + o.head_pitch,
+            head_roll: self.head_roll + o.head_roll,
+            head_turn: self.head_turn + o.head_turn,
+            arm_up: self.arm_up + o.arm_up,
+            arm_asym: self.arm_asym + o.arm_asym,
+            arm_out: self.arm_out + o.arm_out,
+            elbow: self.elbow + o.elbow,
+            arm_swing: self.arm_swing + o.arm_swing,
+            hip_roll: self.hip_roll + o.hip_roll,
+            knee: self.knee + o.knee,
+            tremor: self.tremor + o.tremor,
+        }
+    }
+}
+
+/// What a kind adds to whichever style it moves in, so it can be told by its walk.
+fn kind_style(kind: Archetype, motion: Motion) -> Style {
+    match (kind, motion) {
+        // Heavy: arms held off a thick body, shoulders and hips rolling with every step.
+        (Archetype::Brute, Motion::Idle) => Style { arm_out: 0.2, lean: 0.06, ..Style::ZERO },
+        (Archetype::Brute, _) => Style { arm_out: 0.25, twist: 0.12, hip_roll: 0.06, lurch: 0.04, ..Style::ZERO },
+        // On its toes and pitched forward, even at a walk.
+        (Archetype::Sprinter, Motion::Idle) => Style { lean: 0.1, tremor: 0.02, ..Style::ZERO },
+        (Archetype::Sprinter, Motion::Walk) => Style { lean: 0.15, head_pitch: -0.15, ..Style::ZERO },
+        (Archetype::Sprinter, Motion::Run) => Style { lean: 0.25, head_pitch: -0.3, arm_swing: 0.2, ..Style::ZERO },
+        // Heaves itself over the bad leg.
+        (Archetype::Limper, Motion::Walk | Motion::Run) => Style { lurch: 0.06, hip_roll: 0.06, arm_asym: 0.2, ..Style::ZERO },
+        _ => Style::ZERO,
+    }
+}
+
+/// A listener holds its head cocked to one side, then snaps it over to the other: from -1 to 1.
+fn cocked(time: f32) -> f32 {
+    ((time * 0.75).sin() * 5.0).clamp(-1.0, 1.0)
 }
 
 /// Eight ways to stand about: slumped, swaying, looking around, twitching, reaching,
@@ -175,7 +215,7 @@ pub fn motion_offset(
     time: f32,
     bone: BoneId,
 ) -> [f32; 3] {
-    let s = table(motion)[style_of(variant, motion)];
+    let s = table(motion)[style_of(variant, motion)].plus(kind_style(variant.archetype, motion));
     // Idle follows its slow clock, the rest follow the stride.
     let phase = if motion == Motion::Idle {
         time * IDLE_RATE
@@ -199,6 +239,11 @@ pub fn motion_offset(
             turn[0] = s.head_pitch * 0.5 + s.lean * 0.2 + shake;
             turn[1] = s.head_turn * 0.5 * (phase * 0.5).sin();
             turn[2] = s.head_roll * 0.5 * variant.head_tilt.signum() + shake;
+            if variant.archetype == Archetype::Listener {
+                let how = if motion == Motion::Run { 0.4 } else { 1.0 };
+                turn[1] += 0.18 * how * cocked(time);
+                turn[2] += 0.2 * how * cocked(time);
+            }
         }
         Joint::Hips => turn[2] = s.hip_roll * swing,
         Joint::UpperArm => {
@@ -240,7 +285,51 @@ pub struct MotionMix {
     pace: f32,
     yaw: f32,
     turning: f32,
+    /// How fast it turns, left positive, eased a little for the chest and more for the head.
+    turn_lag: [f32; 2],
+    /// Speed ahead last frame.
+    ahead: f32,
+    /// How far hips, spine, arms and head are thrown forward by the body stopping or setting
+    /// off, and how fast that changes.
+    sway: [(f32, f32); 4],
+    /// How much it hurries its step to walk out of step with a neighbour ([`out_of_step`]), eased.
+    nudge: f32,
 }
+
+/// Two strides within this share of a cycle of each other are about to look in step.
+const IN_STEP: f32 = 0.1;
+/// Zombies further apart than this are not seen side by side, in metres.
+const SIDE_BY_SIDE: f32 = 12.0;
+/// How much one hurries, or dawdles, to get out of step with one other, and with any number.
+const HURRY: (f32, f32) = (0.5, 0.3);
+
+/// How much each of a group of walkers, given where it is, its stride in radians and its
+/// [`MotionMix::tempo`], should hurry (above 0) or dawdle to get out of step with those near it.
+/// The quicker of two goes on past the other, so no pair hangs together.
+pub fn out_of_step(group: &[(Vec2, f32, f32)]) -> Vec<f32> {
+    let mut hurry = vec![0.0_f32; group.len()];
+    for (i, a) in group.iter().enumerate() {
+        for (j, b) in group.iter().enumerate().skip(i + 1) {
+            let apart = (a.1 - b.1 + PI).rem_euclid(TAU) - PI;
+            if apart.abs() < IN_STEP * TAU && a.0.distance(b.0) < SIDE_BY_SIDE {
+                // The nearer in step, the more it matters.
+                let much = HURRY.0 * (1.0 - apart.abs() / (IN_STEP * TAU));
+                let way = if a.2 > b.2 { much } else { -much };
+                hurry[i] += way;
+                hurry[j] -= way;
+            }
+        }
+    }
+    hurry.into_iter().map(|h| h.clamp(-HURRY.1, HURRY.1)).collect()
+}
+
+/// Stiffness (radians per second) of the springs in [`MotionMix::sway`]: the hips answer first
+/// and the head settles last.
+const SWAY_RATES: [f32; 4] = [11.0, 8.0, 6.0, 4.5];
+/// Damping of those springs, where 1 would not swing past.
+const SWAY_DAMPING: f32 = 0.45;
+/// Radians per second each spring is kicked by, for 1 m/s of change of speed.
+const SWAY_KICKS: [f32; 4] = [0.35, 0.55, 1.1, 0.6];
 
 impl MotionMix {
     /// A zombie standing at `yaw`, somewhere of its own in the stride and in the idle sway, so
@@ -253,6 +342,10 @@ impl MotionMix {
             pace: 0.0,
             yaw,
             turning: 0.0,
+            turn_lag: [0.0; 2],
+            ahead: 0.0,
+            sway: [(0.0, 0.0); 4],
+            nudge: 0.0,
         }
     }
 
@@ -269,22 +362,101 @@ impl MotionMix {
             *weight += (goal - *weight) * ease(FADE_RATE);
         }
         self.time = (self.time + dt) % 3600.0;
-        let turn = wrap_angle(yaw - self.yaw).abs() / dt;
+        let turning = (wrap_angle(yaw - self.yaw) / dt).clamp(-4.0, 4.0);
+        let turn = turning.abs();
         self.yaw = yaw;
+        for (lag, rate) in self.turn_lag.iter_mut().zip([7.0, 3.5]) {
+            *lag += (turning - *lag) * ease(rate);
+        }
+        // A heavy body is slower to be thrown and slower to come back.
+        let heavy = variant.mass.clamp(0.7, 2.5).powf(0.25);
+        let change = (ahead - self.ahead).clamp(-2.5, 2.5);
+        self.ahead = ahead;
+        for ((at, speed), (rate, kick)) in self.sway.iter_mut().zip(SWAY_RATES.into_iter().zip(SWAY_KICKS)) {
+            let rate = rate / heavy;
+            *speed -= kick * change / heavy;
+            *speed += (-rate * rate * *at - 2.0 * SWAY_DAMPING * rate * *speed) * dt;
+            *at += *speed * dt;
+        }
         self.turning += (turn.min(4.0) - self.turning) * ease(STRIDE_RATE);
         // A bigger body covers more ground with the same turn of its legs.
         let over_ground = speed.hypot(self.turning * FOOT_CIRCLE) / variant.scale.max(0.1);
         self.pace += (over_ground - self.pace) * ease(STRIDE_RATE);
         // The stride's size is eased, its rate is not: with the size there is now, the planted
         // foot keeps still. Knocked backward, it steps backward.
-        let rate = cycles_per_second(self.pace) * over_ground / self.pace.max(1e-3);
+        let rate = cycles_per_second(self.pace) * over_ground / self.pace.max(1e-3) * self.cadence(variant);
         let way = if ahead < -0.05 { -1.0 } else { 1.0 };
         self.cycle = (self.cycle + way * TAU * rate * dt).rem_euclid(TAU);
     }
 
+    /// Hurries or dawdles by `hurry` from now on, easing into it (see [`out_of_step`]).
+    pub fn hurry(&mut self, hurry: f32, dt: f32) {
+        self.nudge += (hurry - self.nudge) * (1.0 - (-6.0 * dt).exp());
+    }
+
+    /// How much quicker than even this zombie steps, always: some take short quick steps and some
+    /// long slow ones, so two that fall in step walk out of it again.
+    pub fn tempo(variant: &Variant) -> f32 {
+        0.95 + 0.45 * (variant.attack_seed % 1000) as f32 / 1000.0
+    }
+
+    /// The same just now: each one's step also quickens and drags in a rhythm of its own.
+    fn cadence(&self, variant: &Variant) -> f32 {
+        let own = (variant.attack_seed / 1000 % 1000) as f32 / 1000.0;
+        // Less so at a run, where a slow step is a longer reach than a leg has.
+        let uneven = 0.15 - 0.1 * self.haste();
+        // At a run a slow step would be a longer reach than a leg has: only hurrying is left.
+        let nudge = self.nudge.max(-HURRY.1 * (1.0 - self.haste()));
+        Self::tempo(variant) * (1.0 + nudge) * (1.0 + uneven * (self.time * (0.5 + 0.8 * own) + own * TAU).sin())
+    }
+
+    /// How fast it turns, left positive, in radians per second.
+    pub fn turn_rate(&self) -> f32 {
+        self.turn_lag[0]
+    }
+
+    /// How far it is from a shuffle (0) to a run (1).
+    pub fn haste(&self) -> f32 {
+        ((self.pace - 0.5) / 1.3).clamp(0.0, 1.0)
+    }
+
+    /// Seconds about, for slow movements of the body's own.
+    pub fn time(&self) -> f32 {
+        self.time
+    }
+
+    /// Where the walk carries the hips, `[left, up, ahead]` in metres at scale 1: over the foot
+    /// that bears the weight, and down onto a bad leg.
+    pub fn hips(&self, variant: &Variant) -> [f32; 3] {
+        let walking = (self.pace / FULL_STRIDE_SPEED).min(1.0);
+        // The left foot is in the middle of its stand half way through the cycle.
+        let over = -self.cycle.cos();
+        let wide = match variant.archetype {
+            Archetype::Brute => 0.055,
+            _ => 0.035,
+        };
+        let bad = if limp_side(variant) == Side::Left { 1.0 } else { -1.0 };
+        let sink = 0.045 * variant.limp * (over * bad).max(0.0).powi(2);
+        let crouch = 0.02 + 0.03 * self.haste() + if variant.archetype == Archetype::Brute { 0.02 } else { 0.0 };
+        [wide * over * walking, -(sink + crouch) * walking, 0.12 * self.sway[0].0]
+    }
+
+    /// What stopping, setting off and turning do to `bone`: the hips lead, the arms trail and the
+    /// head comes last.
+    pub fn thrown(&self, bone: BoneId) -> [f32; 3] {
+        match bone.joint {
+            Joint::Hips => [self.sway[0].0, 0.0, 0.0],
+            Joint::Spine | Joint::Chest => [self.sway[1].0, -0.03 * self.turn_lag[0], 0.0],
+            // A hanging arm swings forward with a negative pitch.
+            Joint::UpperArm => [-self.sway[2].0, 0.0, -0.05 * self.turn_lag[0]],
+            Joint::Neck | Joint::Head => [self.sway[3].0, -0.08 * self.turn_lag[1], 0.0],
+            _ => [0.0; 3],
+        }
+    }
+
     /// The turn the mixed motions add to `bone` (see [`motion_offset`]).
     pub fn offset(&self, variant: &Variant, bone: BoneId) -> [f32; 3] {
-        let mut total = [0.0; 3];
+        let mut total = self.thrown(bone);
         for (weight, motion) in self.weights.into_iter().zip(Motion::ALL) {
             if weight > 0.01 {
                 let turn = motion_offset(variant, motion, self.cycle, self.time, bone);
@@ -312,16 +484,23 @@ impl MotionMix {
 pub struct AttackMix {
     /// 0 not attacking, 1 fully swinging.
     pub blend: f32,
+    /// The same on an even clock: `blend` eases in and out of it.
+    ramp: f32,
     /// Seconds into the attack. It runs on while the attack fades out, so the arms finish the
     /// swing they were in instead of starting another.
     pub seconds: f32,
 }
 
+/// Seconds an attack takes to fade in over the walk (less than the wind-up), and out again.
+const ATTACK_FADE: (f32, f32) = (0.3, 0.45);
+
 impl AttackMix {
     /// `attacking` is the seconds since the attack began, or `None` when not attacking.
     pub fn update(&mut self, attacking: Option<f32>, dt: f32) {
-        let goal = if attacking.is_some() { 1.0 } else { 0.0 };
-        self.blend += (goal - self.blend) * (1.0 - (-12.0 * dt).exp());
+        let way = if attacking.is_some() { 1.0 } else { -1.0 };
+        let fade = if way > 0.0 { ATTACK_FADE.0 } else { ATTACK_FADE.1 };
+        self.ramp = (self.ramp + way * dt / fade).clamp(0.0, 1.0);
+        self.blend = self.ramp * self.ramp * (3.0 - 2.0 * self.ramp);
         self.seconds = attacking.unwrap_or(self.seconds + dt);
     }
 }
@@ -499,7 +678,7 @@ mod tests {
     #[test]
     fn no_joint_jumps_when_a_zombie_changes_what_it_does() {
         let mut rng = Rng::new(4);
-        for _ in 0..40 {
+        for _ in 0..400 {
             let variant = Variant::roll_any(&mut rng);
             for joint in [Joint::Spine, Joint::Head, Joint::UpperArm, Joint::Forearm, Joint::Thigh, Joint::Calf] {
                 for side in [Side::Left, Side::Right, Side::Centre] {
@@ -512,7 +691,8 @@ mod tests {
                         }
                         if let Some(before) = last {
                             let jump = (0..3).map(|k| (now[k] - before[k]).abs()).fold(0.0, f32::max);
-                            assert!(jump < 0.30, "{bone:?} jumped {jump} rad in a frame");
+                            // The knee of the quickest sprinter: 0.32 over 3,000 zombies.
+                            assert!(jump < 0.33, "{bone:?} jumped {jump} rad in a frame");
                         }
                         last = Some(now);
                     });
@@ -544,7 +724,9 @@ mod tests {
                         turned += (mix.cycle - before).rem_euclid(TAU);
                     }
                 }
-                let stepped = turned / TAU * crate::walk::CYCLE_METRES * stride_share(speed / scale) * scale;
+                // A zombie with a quicker step takes shorter ones.
+                let stride = crate::walk::CYCLE_METRES * stride_share(speed / scale) * scale / MotionMix::tempo(&variant);
+                let stepped = turned / TAU * stride;
                 let walked = speed * frames as f32 * DT;
                 assert!((stepped - walked).abs() < 0.02 * walked, "scale {scale} {speed} m/s: steps {stepped} m, walks {walked} m");
             }

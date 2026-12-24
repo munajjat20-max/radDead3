@@ -9,19 +9,21 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderRef};
 use bevy::ui::{MaterialNode, UiMaterial, UiMaterialPlugin};
-use zs_core::attack::{blow_lands, swing_damage};
-use zs_core::{PlayerBody, PlayerHealth, Vec2 as Ground, ZombieState};
+use zs_core::attack::{Blows, swing_damage};
+use zs_core::{Archetype, PlayerBody, PlayerHealth, Vec2 as Ground, ZombieState};
 use zs_core::zombie::Posture;
 
 use crate::heart_monitor::{Heart, advance_heart};
 use crate::player::Player;
-use crate::shared::ZombieConfigRes;
+use crate::shared::{ArenaRes, ZombieConfigRes};
 use crate::zombies::{ZombieBrain, ZombieVariant};
 
 /// Where the player starts; the same spot `spawn_player` uses.
 const START: Ground = Ground::new(0.0, 15.0);
 /// A blow still reaches this far past the zombie's normal attack range, in metres.
 const REACH_SLACK: f32 = 0.3;
+/// Nor can it reach someone this much higher or lower: on a bridge over the river, or upstairs.
+const REACH_HEIGHT: f32 = 2.0;
 /// Below this share of health the edges stay red.
 const LOW_HEALTH: f32 = 0.4;
 
@@ -111,11 +113,12 @@ fn spawn_overlays(mut commands: Commands, mut materials: ResMut<Assets<DamageMat
 /// Lands each zombie's blows on the player.
 fn zombies_strike(
     config: Res<ZombieConfigRes>,
+    arena: Res<ArenaRes>,
     mut health: ResMut<PlayerHealthRes>,
     player: Single<&Player>,
     zombies: Query<(Entity, &ZombieBrain, &ZombieVariant)>,
     driving: Res<crate::vehicles::Driving>,
-    mut clocks: Local<HashMap<Entity, f32>>,
+    mut clocks: Local<HashMap<Entity, Blows>>,
 ) {
     clocks.retain(|entity, _| zombies.contains(*entity));
     // A car, van or pickup keeps them out.
@@ -125,7 +128,9 @@ fn zombies_strike(
     }
     for (entity, brain, variant) in &zombies {
         let zombie = &brain.0;
+        // A crawler's grab lands when its hand does (`special_zombies.rs`).
         let swinging = zombie.state == ZombieState::Attack
+            && zombie.kind() != Archetype::Crawler
             && !zombie.is_dead()
             && !zombie.is_reeling()
             && matches!(zombie.posture(), Posture::Upright);
@@ -133,20 +138,15 @@ fn zombies_strike(
             clocks.remove(&entity);
             continue;
         }
-        let now = zombie.state_time();
-        let before = clocks.entry(entity).or_insert(0.0);
-        if now < *before {
-            *before = 0.0;
-        }
+        let gap = zombie.position.distance(player.body.position);
         let reach = config.0.attack_range + REACH_SLACK;
-        if blow_lands(&variant.0, *before, now)
-            && zombie.position.distance(player.body.position) <= reach
-        {
+        // Asked every frame, near or far: it keeps the time of the swing.
+        let touched = clocks.entry(entity).or_default().land(&variant.0, zombie.state_time(), gap);
+        if touched && gap <= reach && (arena.0.floor_at(zombie.position) - player.body.height()).abs() < REACH_HEIGHT {
             health
                 .0
                 .take(swing_damage(&variant.0), zombie.position - player.body.position);
         }
-        *before = now;
     }
 }
 

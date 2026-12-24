@@ -25,7 +25,7 @@ HEIGHTS = TERRAIN / "terrain_heightfield.bin"
 COLOURS = {"RD_lm_log": (0.09, 0.045, 0.018)}    # scatter.py adds the rocks'
 WATER = (0.02, 0.07, 0.09, 0.78)
 # the kit texture each colour is weathered from (add_blocks.weathered); the rest are rusty metal
-BASES = {"RD_lm_log": "RD_wood", "RD_rock_grey": "RD_foundation", "RD_rock_dark": "RD_foundation", "RD_rock_moss": "RD_plaster_green"}
+BASES = {"RD_lm_log": "RD_wood", "RD_rock_grey": "RD_foundation", "RD_rock_dark": "RD_foundation", "RD_rock_moss": "RD_foundation"}
 
 
 def log(u, v, y, length, radius, along_u=True):
@@ -81,6 +81,7 @@ class Island:
         self.rows = read_csv(INSTANCES)
         solids = read_csv(SOLIDS)
         self.solid_head, self.solids = solids[0], solids[1:]
+        self.decks = {tuple(r) for r in read_csv(TERRAIN / "map_decks.csv")[1:]}
         self.heights = np.fromfile(HEIGHTS, "<f4").reshape(GRID, GRID).copy()
         self.ground = sampler(self.heights)
         self.roads = road_mask()
@@ -107,13 +108,13 @@ class Island:
         self.solids += [solid_row((x, y, z, yaw), *s) for s in solids]
 
     def clear(self, quad, kinds="PDFT"):
-        """Removes small things and their colliders standing on `quad`."""
+        """Removes small things and their colliders standing on `quad`, but not a bridge under them."""
         xz = np.array([(float(r[2]), float(r[4])) for r in self.rows[1:]])
         gone = inside(quad, xz[:, 0], xz[:, 1]) & np.array([r[0] in kinds and not r[1].startswith("Lm_") for r in self.rows[1:]])
         self.rows = [self.rows[0]] + [r for r, g in zip(self.rows[1:], gone) if not g]
         at = np.array([(float(s[0]), float(s[1])) for s in self.solids])
         dead = inside(quad, at[:, 0], at[:, 1])
-        self.solids = [s for s, g in zip(self.solids, dead) if not g]
+        self.solids = [s for s, g in zip(self.solids, dead) if not g or tuple(s) in self.decks]
 
     def plot(self, place, rect, reach=320.0, high=False, by_road=False, rough=1.3, lift=-0.15):
         """A flat, dry, empty, road-free spot for `rect` near `place`: (x, y, z, yaw)."""

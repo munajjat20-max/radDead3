@@ -74,6 +74,11 @@ const NIGHT: Look = Look {
 };
 /// Added to the haze under a full downpour.
 const HAZE_RAIN: f32 = 0.0040;
+/// River water with the eyes in it: its colour by day, how much of that is left at night, and how
+/// thick it is (half hidden at 2.4 m, nothing to see past 6 m).
+const MURK: Vec3 = Vec3::new(0.021, 0.031, 0.016);
+const MURK_NIGHT: f32 = 0.1;
+const MURK_DENSITY: f32 = 0.35;
 /// How much the haze hides at most, so far hills stay as shapes.
 const HAZE_LIMIT: f32 = 0.94;
 /// How tight the glow round the sun is.
@@ -180,7 +185,7 @@ impl Plugin for DayNightPlugin {
         let hour = std::env::var("RADDEAD_HOUR").ok().and_then(|s| s.parse().ok()).unwrap_or(START_HOUR);
         let minutes_per_day = std::env::var("RADDEAD_DAY_MINUTES").ok().and_then(|s| s.parse().ok()).unwrap_or(DAY_MINUTES);
         app.insert_resource(Clock { hour, minutes_per_day })
-            .add_systems(Update, (tick.run_if(settings::playing), light).chain());
+            .add_systems(Update, (tick.run_if(settings::playing), light.after(crate::water_fx::breathe)).chain());
     }
 }
 
@@ -189,8 +194,29 @@ fn tick(time: Res<Time>, mut clock: ResMut<Clock>) {
     clock.hour = (clock.hour + time.delta_secs() * hours_per_second).rem_euclid(24.0);
 }
 
+/// The camera's fog, all of it every frame: so the air's haze is back the moment the eyes are up.
+/// `glow` is the light in the haze toward the sun.
+fn fog(look: &Look, sky: Vec3, glow: Vec3, rain: f32, daylight: f32, under: bool) -> DistanceFog {
+    let colour = |c: Vec3| Color::linear_rgb(c.x, c.y, c.z);
+    if under {
+        return DistanceFog {
+            color: colour(MURK * MURK_NIGHT.lerp(1.0, daylight)),
+            directional_light_color: Color::NONE,
+            directional_light_exponent: GLOW_POWER,
+            falloff: FogFalloff::ExponentialSquared { density: MURK_DENSITY },
+        };
+    }
+    DistanceFog {
+        color: colour(sky).with_alpha(HAZE_LIMIT),
+        directional_light_color: colour(glow),
+        directional_light_exponent: GLOW_POWER,
+        falloff: FogFalloff::ExponentialSquared { density: look.haze + HAZE_RAIN * rain },
+    }
+}
+
 fn light(
     clock: Res<Clock>,
+    breathing: Res<crate::water_fx::Breathing>,
     weather: Res<Skies>,
     mut suns: Query<(&mut DirectionalLight, &mut Transform)>,
     mut ambient: ResMut<AmbientLight>,
@@ -213,17 +239,14 @@ fn light(
 
     let (_, horizon, glow) = sky_colours(height, weather.cloud);
     let sky = horizon + Vec3::splat(0.25 * weather.flash);
-    let sky_colour = Color::linear_rgb(sky.x, sky.y, sky.z);
-    clear.0 = sky_colour;
     // Bevy multiplies the glow by the sun's own light on the picture, so that is divided out: the
     // haze then takes the same glow as the sky behind it (`sky.wgsl`).
     let lit = colour * (lux * Exposure::default().exposure()).max(0.001);
     let glow = glow / lit;
-    for mut fog in &mut fogs {
-        fog.color = sky_colour.with_alpha(HAZE_LIMIT);
-        fog.directional_light_color = Color::linear_rgb(glow.x, glow.y, glow.z);
-        fog.directional_light_exponent = GLOW_POWER;
-        fog.falloff = FogFalloff::ExponentialSquared { density: look.haze + HAZE_RAIN * weather.rain };
+    let fog = fog(&look, sky, glow, weather.rain, clock.daylight(), breathing.head_under);
+    clear.0 = fog.color.with_alpha(1.0);
+    for mut on_camera in &mut fogs {
+        *on_camera = fog.clone();
     }
     if let Some(materials) = terrain.as_mut() {
         let stale: Vec<_> = materials
@@ -260,6 +283,21 @@ mod tests {
         let horizon = |hour| Look::at(at(hour).sun_height()).horizon;
         assert!(horizon(0.0).length() < 0.05 && horizon(12.0).length() > horizon(0.0).length() * 5.0);
         assert!(horizon(18.0).x > horizon(18.0).z * 2.0);
+    }
+
+    #[test]
+    fn water_hides_all_but_the_nearest_metres_and_the_air_is_as_it_was_after() {
+        let look = Look::at(at(12.0).sun_height());
+        let seen = |fog: &DistanceFog, metres: f32| {
+            let FogFalloff::ExponentialSquared { density } = fog.falloff else { panic!("one kind of fog") };
+            1.0 - fog.color.alpha() * (1.0 - (-(density * metres).powi(2)).exp())
+        };
+        let fog = |under| super::fog(&look, Vec3::splat(0.3), Vec3::ONE, 0.5, 1.0, under);
+        assert!(seen(&fog(true), 1.0) > 0.8, "the hands stay clear");
+        assert!(seen(&fog(true), 6.0) < 0.02 && seen(&fog(false), 6.0) > 0.98);
+        let FogFalloff::ExponentialSquared { density } = fog(false).falloff else { panic!("one kind of fog") };
+        assert_eq!(density, look.haze + HAZE_RAIN * 0.5);
+        assert_eq!(fog(false).color, Color::linear_rgb(0.3, 0.3, 0.3).with_alpha(HAZE_LIMIT));
     }
 
     #[test]

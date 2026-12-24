@@ -30,8 +30,6 @@ const REACH: f32 = 1.4;
 const EXIT_SPEED: f32 = 4.0;
 /// Vehicles further than this are not drawn.
 const DRAW_RANGE: f32 = 220.0;
-/// Farthest a vehicle moves between two collision checks, in metres.
-const SUBSTEP: f32 = 0.35;
 /// Weight of an average zombie in kg (`Zombie::mass` is relative to it).
 const ZOMBIE_KG: f32 = 70.0;
 /// One blow per zombie in this many seconds.
@@ -368,21 +366,7 @@ fn drive(
         steer: (pressed(KeyCode::KeyA) - pressed(KeyCode::KeyD) - walk.0.x).clamp(-1.0, 1.0),
         handbrake: keys.pressed(KeyCode::Space),
     };
-    let steps = (car.state.velocity.length() * dt / SUBSTEP).ceil().max(1.0) as usize;
-    let step = dt / steps as f32;
-    for _ in 0..steps {
-        let before = car.state;
-        let nose = forward(car.state.yaw) * (spec.length / 2.0);
-        let slope = (arena.0.ground(car.state.position + nose) - arena.0.ground(car.state.position - nose))
-            / spec.length;
-        car.state.step(controls, spec, slope, step);
-        collide(&arena.0, spec, &mut car.state, &others);
-        // Water stops it.
-        let tip = forward(car.state.yaw) * (spec.length / 2.0 * car.state.speed().signum());
-        if arena.0.ground(car.state.position + tip) < 0.2 {
-            car.state = Vehicle { velocity: Ground::ZERO, ..before };
-        }
-    }
+    car.state.drive(controls, spec, &arena.0, &others, dt);
 
     // Engines carry: zombies hear a moving vehicle.
     *noise_clock += dt;
@@ -418,32 +402,6 @@ fn drive(
         .map_or(want, |(t, _)| (want * t - 0.3).max(1.0));
     camera.translation = Vec3::new(0.0, height, distance);
     camera.rotation = Quat::from_rotation_x(-((height - 1.0) / want).atan());
-}
-
-/// Pushes the vehicle out of walls and other vehicles and takes away the speed into them.
-fn collide(arena: &Arena, spec: &Spec, car: &mut Vehicle, others: &[(&'static Spec, Vehicle)]) {
-    let radius = spec.width / 2.0;
-    let feet = arena.floor_at(car.position);
-    let reach = spec.length / 2.0 - radius;
-    for ahead in [reach, 0.0, -reach] {
-        let centre = car.world(Ground::new(0.0, ahead));
-        let mut out = arena.resolve_circle_between(centre, radius, feet, feet + spec.height);
-        for (theirs, other) in others {
-            if let Some(pushed) = other.push_out(theirs, out, radius) {
-                out = pushed;
-            }
-        }
-        let push = out - centre;
-        if push.length() < 1e-4 {
-            continue;
-        }
-        car.position = car.position + push;
-        let normal = push.normalized_or_zero();
-        let into = car.velocity.dot(normal).min(0.0);
-        car.velocity = car.velocity - normal * (into * 1.15);
-        // A blow off centre turns the car.
-        car.yaw += right(car.yaw).dot(normal) * ahead.signum() * -into * 0.012 * ahead.abs().min(1.0);
-    }
 }
 
 /// Zombies and vehicles: the driven one runs them over, parked ones are simply in the way, and
@@ -526,7 +484,7 @@ fn draw(
         }
         let nose = forward(v.yaw) * (car.spec.length / 2.0);
         let side = right(v.yaw) * (car.spec.width / 2.0);
-        let ground = |p| arena.0.ground(p);
+        let ground = |p| arena.0.footing(p);
         let pitch = ((ground(v.position + nose) - ground(v.position - nose)) / car.spec.length).atan();
         let mut roll = ((ground(v.position + side) - ground(v.position - side)) / car.spec.width).atan();
         if car.spec.class == Class::Bike {

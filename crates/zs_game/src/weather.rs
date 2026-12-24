@@ -105,7 +105,7 @@ impl Plugin for WeatherPlugin {
             })
             .add_systems(Startup, spawn)
             .add_systems(PreUpdate, tick.run_if(settings::playing))
-            .add_systems(Update, (paint_sky, rain_down));
+            .add_systems(Update, (paint_sky, (rain_down, hide_sky).after(crate::water_fx::breathe)));
     }
 }
 
@@ -189,6 +189,11 @@ fn paint_sky(
     }
 }
 
+/// No sky through the murk: behind it is only the clear colour, which `daynight.rs` makes the same.
+fn hide_sky(breathing: Res<crate::water_fx::Breathing>, mut dome: Single<&mut Visibility, With<Dome>>) {
+    dome.set_if_neq(if breathing.head_under { Visibility::Hidden } else { Visibility::Inherited });
+}
+
 /// Lets the streaks fall round the camera. One that would start over a roof stays hidden, so it
 /// does not rain indoors but can be seen falling outside.
 fn rain_down(
@@ -196,6 +201,7 @@ fn rain_down(
     weather: Res<Skies>,
     arena: Res<ArenaRes>,
     interiors: Res<Interiors>,
+    breathing: Res<crate::water_fx::Breathing>,
     camera: Single<&GlobalTransform, With<PlayerCamera>>,
     mut drops: Query<(&mut Drop, &mut Transform, &mut Visibility)>,
     mut rng: Local<Option<Rng>>,
@@ -205,7 +211,7 @@ fn rain_down(
     let dt = time.delta_secs().min(MAX_STEP_SECONDS);
     let eye = camera.translation();
     for (mut drop, mut transform, mut visibility) in &mut drops {
-        if drop.rank > weather.rain {
+        if drop.rank > weather.rain || breathing.head_under {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         }

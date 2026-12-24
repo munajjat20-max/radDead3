@@ -3,11 +3,15 @@
 use std::collections::VecDeque;
 
 use crate::arena::Arena;
+use crate::attack::step_in_to;
 use crate::hit::{Hit, HitReport, MAX_REACTIONS, Reaction, STYLES, Zone, leg_limp};
-use crate::math::{Vec2, approach_angle, wrap_angle, yaw_toward};
+use crate::math::{Vec2, approach_angle, forward, wrap_angle, yaw_toward};
 use crate::movement::Noise;
 use crate::nav::NavGrid;
 use crate::perception::{ALERT, INVESTIGATE, SUSPICIOUS, Senses, can_see, heard_strength};
+use crate::special::{SCREAM_RANGE, SWELL_SECONDS, Scream, armour, blast_zombie};
+use crate::variation::{Archetype, Variant};
+use crate::weapon::WeaponClass;
 
 /// A waypoint counts as reached inside this distance.
 const WAYPOINT_RADIUS: f32 = 0.35;
@@ -64,6 +68,11 @@ const ROAM_MIN_DISTANCE: f32 = 1.5;
 const ROAM_GIVE_UP: f32 = 14.0;
 /// Seconds of a pause during which the zombie slowly turns on the spot, looking about.
 const ROAM_LOOK_SECONDS: f32 = 2.0;
+
+/// Fastest a crawler comes round, in radians per second, and the metres it has to drag itself for
+/// each radian: it turns in an arc, never on the spot.
+const CRAWL_TURN: f32 = 1.2;
+const CRAWL_TURN_METRES: f32 = 0.3;
 
 /// What a zombie is doing right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -241,6 +250,13 @@ pub struct Zombie {
     hearing: f32,
     /// How much of the usual sight range and view width it has (1 is ordinary).
     sight: f32,
+    /// What kind it is: some act in their own way.
+    kind: Archetype,
+    /// Called by a scream: it hurries to the spot instead of shuffling.
+    hurry: bool,
+    scream: Scream,
+    /// Seconds a killed bloater has been swelling, or `None`.
+    swelling: Option<f32>,
 }
 
 impl Zombie {
@@ -283,7 +299,96 @@ impl Zombie {
             routed: false,
             state_time: 0.0,
             since_seen: 0.0,
+            kind: Archetype::Walker,
+            hurry: false,
+            scream: Scream::default(),
+            swelling: None,
         }
+    }
+
+    /// The zombie that `variant` rolled: its kind, build, senses and health.
+    pub fn of(variant: &Variant, position: Vec2, yaw: f32) -> Self {
+        let kind = variant.archetype;
+        let mut zombie = Self::new(position, yaw)
+            .with_build(variant.mass, variant.speed, variant.scale)
+            .with_senses(kind.hearing(), kind.sight());
+        zombie.kind = kind;
+        zombie.health = MAX_HEALTH * kind.toughness();
+        zombie
+    }
+
+    /// What kind it is.
+    pub fn kind(&self) -> Archetype {
+        self.kind
+    }
+
+    /// How near the player must be for it to attack, in metres.
+    pub fn attack_range(&self, config: &ZombieConfig) -> f32 {
+        config.attack_range * self.kind.reach()
+    }
+
+    /// The screamer's scream.
+    pub fn scream(&self) -> &Scream {
+        &self.scream
+    }
+
+    /// How far a killed bloater has swollen, from 0 to 1. At 1 it bursts: the body goes and
+    /// everything near it takes [`Zombie::feel_blast`].
+    pub fn swell(&self) -> f32 {
+        self.swelling.map_or(0.0, |t| (t / SWELL_SECONDS).min(1.0))
+    }
+
+    /// Whether the bloater has swollen as far as it goes.
+    pub fn has_burst(&self) -> bool {
+        self.swelling.is_some_and(|t| t >= SWELL_SECONDS)
+    }
+
+    /// A bloater bursts at `at`. Hurts and throws a zombie in reach that no wall shields, and
+    /// sets off another bloater, which swells and bursts in its turn.
+    pub fn feel_blast(&mut self, at: Vec2, arena: &Arena) -> HitReport {
+        let damage = blast_zombie(self.position.distance(at));
+        if damage <= 0.0 || !arena.sight_clear(at, self.position) {
+            return HitReport::default();
+        }
+        let damage = if self.kind == Archetype::Bloater { MAX_HEALTH * 2.0 } else { damage };
+        self.take_hit(Hit {
+            zone: Zone::Chest,
+            damage,
+            impact: damage / 25.0,
+            direction: (self.position - at).normalized_or_zero(),
+            shooter: at,
+        })
+    }
+
+    /// A round from a gun of `class` lands. Like [`Zombie::take_hit`], but armour has its say
+    /// first; the second value is true when the armour stopped the round.
+    pub fn take_shot(&mut self, mut hit: Hit, class: WeaponClass) -> (HitReport, bool) {
+        let armour = armour(self.kind, hit.zone, class);
+        if let Some(armour) = armour {
+            hit.damage *= armour.damage;
+            hit.impact *= armour.impact;
+        }
+        (self.take_hit(hit), armour.is_some_and(|a| a.stopped))
+    }
+
+    /// A screamer calls from `at`. Every zombie within [`SCREAM_RANGE`] that is not already after
+    /// the player hurries there, walls or not. Returns whether this one does.
+    pub fn answer_scream(&mut self, at: Vec2) -> bool {
+        if self.dead
+            || self.position.distance(at) > SCREAM_RANGE
+            || matches!(self.state, ZombieState::Chase | ZombieState::Attack)
+        {
+            return false;
+        }
+        self.last_known = Some(at);
+        self.awareness = self.awareness.max(INVESTIGATE);
+        // One on the floor goes when it is up (`lie_on_floor`).
+        self.confused = if self.is_down() { CONFUSED_SECONDS } else { 0.0 };
+        if !self.is_down() {
+            self.enter(ZombieState::Investigate);
+        }
+        self.hurry = true;
+        true
     }
 
     /// The same zombie with its own weight, speed and size.
@@ -355,7 +460,14 @@ impl Zombie {
     /// shove carries it further and keeps it down longer. Does nothing to a
     /// zombie that is already down.
     pub fn knock_down(&mut self, direction: Vec2, speed: f32) {
-        if self.is_down() {
+        self.scream.cut();
+        if self.is_down() || self.swelling.is_some() {
+            return;
+        }
+        if self.kind == Archetype::Crawler && !self.dead {
+            // Already on the floor, with no legs to get up on: it is shoved along instead.
+            self.reel = self.reel.max(0.4);
+            self.stumble = direction.normalized_or_zero() * speed;
             return;
         }
         self.down_time = Some(0.0);
@@ -441,7 +553,11 @@ impl Zombie {
             report.killed = true;
             self.reel = 0.0;
             self.reactions.clear();
-            if standing {
+            self.scream.cut();
+            if self.kind == Archetype::Bloater {
+                self.swelling = Some(0.0);
+                self.enter(ZombieState::Idle);
+            } else if standing {
                 self.knock_down(push, (hit.impact * 0.5).clamp(0.6, 4.0));
                 report.knocked_down = true;
             }
@@ -454,7 +570,7 @@ impl Zombie {
         self.zone_hits[zone.index()] = (count + 1, 0.0);
         let points = hit.impact * zone.stagger_multiplier() / self.mass.max(0.3);
         self.stagger = (self.stagger + points).min(STAGGER_CAP);
-        if self.stagger >= KNOCKDOWN_AT {
+        if self.stagger >= KNOCKDOWN_AT && self.kind != Archetype::Crawler {
             self.stagger = 0.0;
             self.knock_down(push, (points * 0.7).clamp(0.6, 4.0));
             report.knocked_down = true;
@@ -464,6 +580,7 @@ impl Zombie {
             self.reel = (0.3 + 0.12 * self.stagger).min(0.9);
             self.stumble = push * (0.6 + 0.4 * self.stagger);
             report.reeled = true;
+            self.scream.cut();
         }
         if self.reactions.len() >= MAX_REACTIONS {
             self.reactions.remove(0);
@@ -520,6 +637,7 @@ impl Zombie {
         } else if t >= FALL_SECONDS + self.lie_for + GET_UP_SECONDS {
             self.down_time = None;
             self.shove = Vec2::new(0.0, 0.0);
+            let called = self.hurry;
             // A zombie that knows where the player was goes after them; the rest wander off.
             let next = if self.confused > 0.0 {
                 ZombieState::Investigate
@@ -529,6 +647,7 @@ impl Zombie {
                 ZombieState::Idle
             };
             self.enter(next);
+            self.hurry = called;
         } else {
             self.down_time = Some(t);
         }
@@ -647,12 +766,19 @@ impl Zombie {
     ) {
         self.tick_hits(dt);
         self.confused = (self.confused - dt).max(0.0);
+        self.scream.tick(dt);
+        if let Some(swollen) = &mut self.swelling {
+            *swollen += dt;
+            self.lie_on_floor(config, arena, dt);
+            self.velocity = Vec2::new(0.0, 0.0);
+            return;
+        }
         if self.is_down() {
             self.lie_on_floor(config, arena, dt);
             self.velocity = Vec2::new(0.0, 0.0);
             return;
         }
-        let before = self.position;
+        let (before, yaw_before) = (self.position, self.yaw);
         if self.is_reeling() {
             self.stumble_on(config, arena, dt);
             self.velocity = (self.position - before) * (1.0 / dt.max(1e-4));
@@ -694,15 +820,41 @@ impl Zombie {
         {
             self.enter(ZombieState::Chase);
         }
+        if self.kind == Archetype::Screamer {
+            if sees && self.state == ZombieState::Chase {
+                self.scream.begin();
+            }
+            if self.scream.is_on() {
+                // Rooted to the spot until it is out of breath.
+                self.face(self.last_known.unwrap_or(stimuli.player), config, dt);
+                self.velocity = Vec2::new(0.0, 0.0);
+                return;
+            }
+        }
         match self.state {
             ZombieState::Idle => self.idle(config, arena, nav, dt),
             ZombieState::Suspicious => self.suspicious(config, dt),
             ZombieState::Investigate => self.investigate(config, arena, nav, dt),
             ZombieState::Chase => self.chase(stimuli.player, sees, config, arena, nav, dt),
             ZombieState::Search => self.search(config, dt),
-            ZombieState::Attack => self.attack(stimuli.player, sees, config, dt),
+            ZombieState::Attack => self.attack(stimuli.player, sees, config, arena, dt),
+        }
+        if self.kind == Archetype::Crawler {
+            self.drag_round(before, yaw_before, config, arena, dt);
         }
         self.velocity = (self.position - before) * (1.0 / dt.max(1e-4));
+    }
+
+    /// Keeps a crawler's turn to what its arms can do: slow, and only while it drags itself along.
+    fn drag_round(&mut self, before: Vec2, yaw_before: f32, config: &ZombieConfig, arena: &Arena, dt: f32) {
+        let most = CRAWL_TURN * dt;
+        let turn = wrap_angle(self.yaw - yaw_before).clamp(-most, most);
+        self.yaw = wrap_angle(yaw_before + turn);
+        let short = turn.abs() * CRAWL_TURN_METRES - self.position.distance(before);
+        if short > 0.0 {
+            let on = self.position + forward(self.yaw) * short;
+            self.position = arena.resolve_circle(on, self.radius(config));
+        }
     }
 
     /// Adds the awareness from every audible noise. Returns the position of the loudest one.
@@ -737,6 +889,7 @@ impl Zombie {
     fn enter(&mut self, state: ZombieState) {
         self.state = state;
         self.state_time = 0.0;
+        self.hurry = false;
         self.path.clear();
         self.path_goal = None;
         self.repath_timer = 0.0;
@@ -826,7 +979,8 @@ impl Zombie {
             self.enter(ZombieState::Idle);
             return;
         };
-        self.walk_to(target, config.walk_speed, config, arena, nav, dt);
+        let speed = if self.hurry { config.chase_speed } else { config.walk_speed };
+        self.walk_to(target, speed, config, arena, nav, dt);
         if self.arrived_at(target) {
             self.enter(ZombieState::Search);
         }
@@ -845,7 +999,7 @@ impl Zombie {
             self.enter(ZombieState::Idle);
             return;
         };
-        if sees && self.position.distance(player) <= config.attack_range {
+        if sees && self.position.distance(player) <= self.attack_range(config) {
             self.enter(ZombieState::Attack);
             return;
         }
@@ -872,10 +1026,23 @@ impl Zombie {
         }
     }
 
-    fn attack(&mut self, player: Vec2, sees: bool, config: &ZombieConfig, dt: f32) {
+    fn attack(&mut self, player: Vec2, sees: bool, config: &ZombieConfig, arena: &Arena, dt: f32) {
         self.face(player, config, dt);
-        if !sees || self.position.distance(player) > config.attack_range + 0.5 {
+        let gap = self.position.distance(player);
+        if !sees || gap > self.attack_range(config) + 0.5 {
             self.enter(ZombieState::Chase);
+            return;
+        }
+        // It steps into its blow: from where it starts to swing, many would fall short.
+        let short = gap - step_in_to(self.size);
+        if short > 0.0 {
+            let most = config.chase_speed * self.speed_scale * self.mobility() * dt;
+            let step = (player - self.position).clamp_length_max(short.min(most));
+            let to = arena.resolve_circle(self.position + step, self.radius(config));
+            // Not after a swimmer: its routes keep it out of deep water, so this must too.
+            if arena.water_depth(to, arena.floor_at(to)) <= self.kind.max_water_depth() {
+                self.position = to;
+            }
         }
     }
 
@@ -911,7 +1078,7 @@ impl Zombie {
         if self.may_route && (self.repath_timer <= 0.0 || goal_moved) {
             self.routed = true;
             self.path = nav
-                .find_path(self.position, target)
+                .find_path_within(self.position, target, self.kind.max_water_depth())
                 .unwrap_or_default()
                 .into();
             self.path_goal = Some(target);

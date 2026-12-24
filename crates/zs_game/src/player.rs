@@ -19,6 +19,7 @@ use zs_core::gun_action::{self, GunCycle, Swap};
 use zs_core::math3 as m3;
 use zs_core::soldier_data as soldier;
 use zs_core::weapon_hold;
+use zs_core::Wetness;
 use zs_core::{
     Aim, Armory, Bodycam, EyeLevel, Gait, Hand, HandSway, HeadBob, Held, MoveInput, PlayerBody, ReloadBlend,
     ReloadMotion, SightOutput, SwayInput, Vec2 as Ground, Viewport, WeaponSway,
@@ -26,6 +27,7 @@ use zs_core::{
 
 use crate::shared::{ArenaRes, MAX_STEP_SECONDS, MoveConfigRes, NoiseBus, SwayConfigRes};
 use crate::touch::TouchWalk;
+use crate::water_fx::Splash;
 use crate::weapons::{WeaponPivot, WeaponSocket, turn_rate};
 
 /// Camera height above the floor when standing, in metres: the soldier's eyes behind his
@@ -418,6 +420,7 @@ pub fn drive_player(
     eyes: Res<StanceEyes>,
     touch_walk: Res<TouchWalk>,
     mut noise: ResMut<NoiseBus>,
+    mut splashes: EventWriter<Splash>,
     mut eye: Local<Option<EyeLevel>>,
     mut player: Single<(&mut Player, &mut Transform), Without<PlayerCamera>>,
     mut camera: Single<&mut Transform, With<PlayerCamera>>,
@@ -506,7 +509,11 @@ pub fn drive_player(
         player.stance = wanted;
     }
     let stance = player.stance;
+    // Ducking takes a swimmer down, it does not slow the arms and legs.
+    let was = player.body.water(&arena.0, EYE_HEIGHT);
+    let swims = was.wetness == Wetness::Swimming;
     let stance_speed = match stance {
+        _ if swims => 1.0,
         Stance::Stand => 1.0,
         Stance::Crouch => CROUCH_SPEED,
         Stance::Prone => PRONE_SPEED,
@@ -530,6 +537,15 @@ pub fn drive_player(
             .body
             .step(MoveInput { wish, gait, jump }, &config.0, &arena.0, dt)
     {
+        let at = player.body.position;
+        let depth = player.body.water(&arena.0, EYE_HEIGHT).depth;
+        if depth > 0.02
+            && let Some(level) = arena.0.water_level(at)
+        {
+            let fell_in = was.depth <= 0.0 && depth > 0.5;
+            let size = if fell_in { Splash::BODY } else { Splash::FOOT };
+            splashes.write(Splash { at: Vec3::new(at.x, level, at.y), size });
+        }
         footstep.radius *= stance.quietness();
         noise.0.push(footstep);
     }

@@ -239,13 +239,17 @@ pub struct Reaction {
 /// Flinch styles for each zone. Every hit picks one at random, so no two look alike.
 pub const STYLES: u8 = 4;
 
+/// Seconds from the hit to the peak of the flinch. It shows from the first frame, and is spread
+/// over a few so the body is knocked there and not switched there.
+const FLINCH_RISE: f32 = 0.085;
+
 /// The shape of a flinch over time: a fast rise and a softer fall, peaking near 1.
 pub fn bump(age: f32) -> f32 {
     if !(0.0..REACTION_SECONDS).contains(&age) {
         return 0.0;
     }
-    // The raw curve peaks at about 0.66.
-    (1.0 - (-age * 40.0).exp()) * (-age * 5.5).exp() * 1.5
+    let rise = (age / FLINCH_RISE).min(1.0);
+    rise * (-(age - FLINCH_RISE).max(0.0) * 5.5).exp()
 }
 
 fn smooth(x: f32) -> f32 {
@@ -276,7 +280,13 @@ pub fn reaction_offset(
     let ahead = forward(yaw);
     let left = right(yaw) * -1.0;
     for reaction in reactions {
-        let a = bump(reaction.age) * reaction.strength * (1.0 + 0.2 * reaction.repeat.min(3) as f32);
+        // The blow runs through the body: the part that is struck goes first, loose arms last.
+        let lag = match (reaction.zone, bone.joint) {
+            (Zone::Head | Zone::Chest | Zone::Belly, Joint::UpperArm | Joint::Forearm) => 0.045,
+            (Zone::Chest | Zone::Belly, Joint::Neck | Joint::Head) => 0.025,
+            _ => 0.0,
+        };
+        let a = bump(reaction.age - lag) * reaction.strength * (1.0 + 0.2 * reaction.repeat.min(3) as f32);
         if a <= 0.0 {
             continue;
         }
@@ -327,6 +337,8 @@ pub fn reaction_offset(
 /// four ways of flinching for the zone, and `twist` leans it to one side.
 fn response(zone: Zone, bone: BoneId, push: (f32, f32), sign: f32, style: u8, twist: f32) -> [f32; 3] {
     let (along, across) = push;
+    // A shot from the side turns the body the way it went; one from the front, either way.
+    let twist = if across.abs() > 0.35 { -twist.abs() * across.signum() } else { twist };
     let same_side = bone.side == zone.side();
     let j = bone.joint;
     match zone {
@@ -335,17 +347,17 @@ fn response(zone: Zone, bone: BoneId, push: (f32, f32), sign: f32, style: u8, tw
             (0, Joint::Head) => [0.9 * along, 0.3 * across, -0.5 * across],
             (0, Joint::Neck) => [0.5 * along, 0.0, -0.3 * across],
             (0, Joint::Spine | Joint::Chest) => [0.25 * along, 0.0, -0.1 * across],
-            // Whipped round to the side.
-            (1, Joint::Head) => [0.3 * along, 1.0 * twist, 0.7 * twist],
+            // Whipped round to the side: the one the shot drove it to, when it came from one.
+            (1, Joint::Head) => [0.4 * along, 1.0 * twist, 0.7 * twist],
             (1, Joint::Neck) => [0.15 * along, 0.5 * twist, 0.4 * twist],
             (1, Joint::Spine | Joint::Chest) => [0.0, 0.2 * twist, 0.0],
-            // Ducks the head and hunches.
-            (2, Joint::Head) => [0.8, 0.0, 0.3 * twist],
-            (2, Joint::Neck) => [0.5, 0.0, 0.0],
-            (2, Joint::Spine | Joint::Chest) => [0.4, 0.0, 0.0],
-            // Throws the chin up.
-            (3, Joint::Head) => [-0.7 + 0.2 * along, 0.5 * twist, 0.0],
-            (3, Joint::Neck) => [-0.4, 0.0, 0.0],
+            // The head is thrown and the shoulders hunch after it.
+            (2, Joint::Head) => [0.7 * along, 0.0, 0.3 * twist - 0.4 * across],
+            (2, Joint::Neck) => [0.6 * along, 0.0, 0.0],
+            (2, Joint::Spine | Joint::Chest) => [0.3 * along, 0.0, 0.2 * twist],
+            // Knocked askew, and the back arches.
+            (3, Joint::Head) => [0.8 * along, 0.5 * twist, -0.3 * across],
+            (3, Joint::Neck) => [0.3 * along, 0.0, 0.0],
             (3, Joint::Spine | Joint::Chest) => [-0.2, 0.0, 0.0],
             _ => [0.0; 3],
         },
@@ -540,7 +552,7 @@ impl Part {
 /// The walkers' rows are printed by `tools/build_zombies.py`: the radius holding 90 per cent of
 /// the skin round each bone, with the thin parts padded so a thumb can still hit them. Bodies are in the order of the game's body list: male A to E, then female A to E, then the berserker.
 pub fn part_radii(body: usize) -> [f32; Part::COUNT] {
-    const RADII: [[f32; Part::COUNT]; 11] = [
+    const RADII: [[f32; Part::COUNT]; 15] = [
     // zombie_male_a
     [0.118, 0.123, 0.170, 0.070, 0.110, 0.063, 0.065, 0.060, 0.070, 0.080, 0.070, 0.072],
     // zombie_male_b
@@ -562,7 +574,15 @@ pub fn part_radii(body: usize) -> [f32; Part::COUNT] {
     // zombie_female_e
     [0.116, 0.104, 0.146, 0.070, 0.110, 0.056, 0.065, 0.060, 0.070, 0.072, 0.070, 0.075],
     // zombie_berserker: measured by hand. The head is a ball round the head bone.
-    [0.160, 0.150, 0.170, 0.070, 0.160, 0.080, 0.070, 0.060, 0.060, 0.100, 0.080, 0.070]
+    [0.160, 0.150, 0.170, 0.070, 0.160, 0.080, 0.070, 0.060, 0.060, 0.100, 0.080, 0.070],
+    // zombie_crawler
+    [0.112, 0.137, 0.161, 0.070, 0.110, 0.058, 0.065, 0.060, 0.070, 0.000, 0.070, 0.070],
+    // zombie_screamer
+    [0.112, 0.101, 0.149, 0.070, 0.110, 0.050, 0.065, 0.060, 0.070, 0.059, 0.070, 0.072],
+    // zombie_bloater
+    [0.221, 0.358, 0.201, 0.078, 0.110, 0.071, 0.067, 0.060, 0.070, 0.094, 0.070, 0.075],
+    // zombie_riot
+    [0.124, 0.143, 0.183, 0.070, 0.110, 0.063, 0.065, 0.060, 0.070, 0.089, 0.070, 0.070],
     ];
     RADII[body.min(RADII.len() - 1)]
 }
@@ -902,7 +922,7 @@ mod tests {
             assert!(radii[Part::Chest.index()] > radii[Part::UpperArm.index()]);
             assert!(radii[Part::Head.index()] > radii[Part::Neck.index()]);
         }
-        assert_eq!(part_radii(99), part_radii(10));
+        assert_eq!(part_radii(99), part_radii(14));
     }
 
     #[test]

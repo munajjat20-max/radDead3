@@ -12,6 +12,7 @@
 
 use crate::arena::Arena;
 use crate::math::Vec2;
+use crate::variation::Archetype;
 use crate::zombie::{Zombie, ZombieConfig};
 
 /// Tuning for crowd contact.
@@ -166,7 +167,8 @@ pub fn step(
             velocity: zombie.velocity,
             radius: zombie.radius(zombie_config),
             mass: zombie.mass,
-            down: zombie.is_down(),
+            // A crawler is on the floor for good: nobody trips over it and it trips nobody.
+            down: zombie.is_down() || zombie.kind() == Archetype::Crawler,
         })
         .collect();
     let hits = resolve(&mut bodies, crowd_config);

@@ -5,12 +5,15 @@ service names) and `RD_decor` (doors, shutters, boards, posters, graffiti, wire;
     python tools/world_textures.py <folder>     # writes them as PNGs to look at
 """
 import io
+import os
 import sys
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 FONT = "/usr/share/fonts/truetype/liberation/LiberationSansNarrow-Bold.ttf"
+if not os.path.exists(FONT):    # Windows: the letters Liberation was drawn to replace, just as wide
+    FONT = "C:/Windows/Fonts/ARIALNB.TTF"
 
 
 def noise(size, cells, rng):

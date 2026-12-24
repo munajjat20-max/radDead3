@@ -2,8 +2,8 @@
 //!
 //! Depth comes from the map's heightfield (`raddead_heightfield_512_f32.bin`): water
 //! stands at one level everywhere (sea, rivers, lakes), so depth is `level - ground`.
-//! The effect on the player is a changed [`MoveConfig`], so [`crate::PlayerBody::step`]
-//! needs no water code of its own.
+//! The effect on the player is a changed [`MoveConfig`] that [`crate::PlayerBody::step`] puts on
+//! by itself, plus how high they float.
 //!
 //! Map frame: `Vec2.x` is metres east of the island's west edge and `Vec2.y` is metres
 //! south of its north edge. The caller subtracts wherever it put the island in the world.
@@ -43,6 +43,11 @@ impl WaterField {
             cell: extent_m / (size - 1) as f32,
             ground,
         })
+    }
+
+    /// Height of the water surface.
+    pub fn level(&self) -> f32 {
+        self.level
     }
 
     /// Ground height at `p`, smoothed between cells. Outside the map it is the edge value.
@@ -87,8 +92,9 @@ pub struct WaterConfig {
     pub deep_depth: f32,
     /// Depth where the feet leave the bottom.
     pub swim_depth: f32,
-    /// Depth that covers the eyes of a standing player.
-    pub eye_depth: f32,
+    /// How deep the feet hang while swimming at the surface: a little more than `swim_depth`, so
+    /// a swimmer stays a swimmer, and less than the eyes are high, so the head stays out.
+    pub float_depth: f32,
     /// Speed share while wading, deep and swimming.
     pub speed: [f32; 3],
     /// Footstep and splash loudness share while wading, deep and swimming.
@@ -107,7 +113,7 @@ impl Default for WaterConfig {
             wade_depth: 0.15,
             deep_depth: 0.8,
             swim_depth: 1.3,
-            eye_depth: 1.6,
+            float_depth: 1.35,
             speed: [0.8, 0.55, 0.4],
             noise: [1.4, 1.2, 0.8],
             air_seconds: 25.0,
@@ -122,7 +128,7 @@ impl Default for WaterConfig {
 pub struct WaterEffect {
     /// How wet the player is.
     pub wetness: Wetness,
-    /// Water depth in metres.
+    /// Water depth above the feet, in metres.
     pub depth: f32,
     /// False when the head is under (no shooting).
     pub can_fire: bool,
@@ -133,8 +139,9 @@ pub struct WaterEffect {
 }
 
 impl WaterConfig {
-    /// Works out the effect of standing in `depth` metres of water.
-    pub fn effect(&self, depth: f32) -> WaterEffect {
+    /// Works out the effect of `depth` metres of water above the feet, with the eyes
+    /// `eye_height` metres above them.
+    pub fn effect(&self, depth: f32, eye_height: f32) -> WaterEffect {
         let (wetness, index) = if depth >= self.swim_depth {
             (Wetness::Swimming, 2)
         } else if depth >= self.deep_depth {
@@ -142,6 +149,7 @@ impl WaterConfig {
         } else if depth >= self.wade_depth {
             (Wetness::Wading, 0)
         } else {
+            // Lying in a puddle covers the eyes too, but nobody drowns in one.
             return WaterEffect {
                 wetness: Wetness::Dry,
                 depth,
@@ -151,7 +159,7 @@ impl WaterConfig {
                 noise_scale: 1.0,
             };
         };
-        let head_under = depth >= self.eye_depth;
+        let head_under = depth > eye_height;
         WaterEffect {
             wetness,
             depth,
@@ -191,11 +199,11 @@ impl WaterEffect {
         }
     }
 
-    /// How far the feet float above the bottom when swimming, so the shoulders stay
-    /// at the surface. Zero when the feet touch the bottom.
+    /// How far the feet of a swimmer float above the bottom of water this deep, so the shoulders
+    /// stay at the surface. Zero when the feet touch the bottom.
     pub fn float_height(&self, config: &WaterConfig) -> f32 {
         if self.wetness == Wetness::Swimming {
-            self.depth - config.swim_depth
+            (self.depth - config.float_depth).max(0.0)
         } else {
             0.0
         }
@@ -235,6 +243,9 @@ impl Breath {
 mod tests {
     use super::*;
 
+    /// Eyes of a standing player, in metres above the feet.
+    const EYES: f32 = 1.65;
+
     /// 3x3 field over 2 m: dry on the west column, 2 m deep on the east column.
     fn slope() -> WaterField {
         let heights = [1.0_f32, 0.0, -2.0, 1.0, 0.0, -2.0, 1.0, 0.0, -2.0];
@@ -265,27 +276,36 @@ mod tests {
     #[test]
     fn wetness_follows_depth() {
         let cfg = WaterConfig::default();
-        assert_eq!(cfg.effect(0.0).wetness, Wetness::Dry);
-        assert_eq!(cfg.effect(0.4).wetness, Wetness::Wading);
-        assert_eq!(cfg.effect(1.0).wetness, Wetness::Deep);
-        assert_eq!(cfg.effect(2.4).wetness, Wetness::Swimming);
-        assert!(!cfg.effect(1.0).head_under);
-        assert!(cfg.effect(2.4).head_under && !cfg.effect(2.4).can_fire);
+        assert_eq!(cfg.effect(0.0, EYES).wetness, Wetness::Dry);
+        assert_eq!(cfg.effect(0.4, EYES).wetness, Wetness::Wading);
+        assert_eq!(cfg.effect(1.0, EYES).wetness, Wetness::Deep);
+        assert_eq!(cfg.effect(2.4, EYES).wetness, Wetness::Swimming);
+    }
+
+    #[test]
+    fn the_head_is_under_only_when_the_eyes_are() {
+        let cfg = WaterConfig::default();
+        let surface = cfg.effect(cfg.float_depth, EYES);
+        assert!(surface.wetness == Wetness::Swimming && !surface.head_under && surface.can_fire);
+        let dive = cfg.effect(2.4, EYES);
+        assert!(dive.head_under && !dive.can_fire);
+        assert!(cfg.effect(1.2, 1.0).head_under, "ducking in waist-deep water");
+        assert!(!cfg.effect(0.1, 0.05).head_under, "lying in a puddle");
     }
 
     #[test]
     fn dry_land_changes_nothing() {
         let base = MoveConfig::default();
-        assert_eq!(WaterConfig::default().effect(0.0).apply(&base), base);
+        assert_eq!(WaterConfig::default().effect(0.0, EYES).apply(&base), base);
     }
 
     #[test]
     fn deeper_water_is_slower_and_swimming_cannot_jump_or_sprint() {
         let cfg = WaterConfig::default();
         let base = MoveConfig::default();
-        let wade = cfg.effect(0.4).apply(&base);
-        let deep = cfg.effect(1.0).apply(&base);
-        let swim = cfg.effect(2.4).apply(&base);
+        let wade = cfg.effect(0.4, EYES).apply(&base);
+        let deep = cfg.effect(1.0, EYES).apply(&base);
+        let swim = cfg.effect(2.4, EYES).apply(&base);
         assert!(wade.walk_speed > deep.walk_speed && deep.walk_speed > swim.walk_speed);
         assert!(wade.sprint_speed > wade.walk_speed, "wading may still sprint");
         assert!((deep.sprint_speed - deep.walk_speed).abs() < 1e-6);
@@ -296,8 +316,8 @@ mod tests {
     #[test]
     fn swimming_floats_the_feet_off_the_bottom() {
         let cfg = WaterConfig::default();
-        assert!(cfg.effect(1.0).float_height(&cfg).abs() < 1e-6);
-        assert!((cfg.effect(2.3).float_height(&cfg) - 1.0).abs() < 1e-6);
+        assert!(cfg.effect(1.0, EYES).float_height(&cfg).abs() < 1e-6);
+        assert!((cfg.effect(2.3, EYES).float_height(&cfg) - 0.95).abs() < 1e-6);
     }
 
     #[test]

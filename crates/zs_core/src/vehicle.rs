@@ -7,9 +7,14 @@
 //!
 //! shortcut: no weight transfer, gears or per-wheel suspension; add them if handling feels flat.
 
+use crate::arena::Arena;
 use crate::math::{Vec2, forward, right};
 
 const G: f32 = 9.81;
+/// Farthest a vehicle moves between two collision checks, in metres.
+const SUBSTEP: f32 = 0.35;
+/// Land lower than this is water to a driver, in metres: the nose stops there.
+const SHORE: f32 = 0.2;
 /// Air density times half, for drag `F = 0.5 * rho * CdA * v^2`.
 const HALF_AIR: f32 = 0.6;
 /// Rolling resistance as a share of weight.
@@ -123,6 +128,50 @@ impl Vehicle {
     /// Speed along the nose, negative in reverse.
     pub fn speed(&self) -> f32 {
         self.velocity.dot(forward(self.yaw))
+    }
+
+    /// Moves `dt` seconds over the land and the bridges of `arena`: up and down slopes, against
+    /// walls and the vehicles in `others`, and never into water.
+    pub fn drive(&mut self, input: Controls, spec: &Spec, arena: &Arena, others: &[(&'static Spec, Vehicle)], dt: f32) {
+        let steps = (self.velocity.length() * dt / SUBSTEP).ceil().max(1.0) as usize;
+        let step = dt / steps as f32;
+        for _ in 0..steps {
+            let before = *self;
+            let nose = forward(self.yaw) * (spec.length / 2.0);
+            let slope = (arena.footing(self.position + nose) - arena.footing(self.position - nose)) / spec.length;
+            self.step(input, spec, slope, step);
+            self.collide(arena, spec, others);
+            let tip = forward(self.yaw) * (spec.length / 2.0 * self.speed().signum());
+            if arena.footing(self.position + tip) < SHORE {
+                *self = Vehicle { velocity: Vec2::ZERO, ..before };
+            }
+        }
+    }
+
+    /// Pushes the vehicle out of walls and other vehicles and takes away the speed into them.
+    fn collide(&mut self, arena: &Arena, spec: &Spec, others: &[(&'static Spec, Vehicle)]) {
+        let radius = spec.width / 2.0;
+        let feet = arena.floor_at(self.position);
+        let reach = spec.length / 2.0 - radius;
+        for ahead in [reach, 0.0, -reach] {
+            let centre = self.world(Vec2::new(0.0, ahead));
+            let mut out = arena.resolve_circle_between(centre, radius, feet, feet + spec.height);
+            for (theirs, other) in others {
+                if let Some(pushed) = other.push_out(theirs, out, radius) {
+                    out = pushed;
+                }
+            }
+            let push = out - centre;
+            if push.length() < 1e-4 {
+                continue;
+            }
+            self.position = self.position + push;
+            let normal = push.normalized_or_zero();
+            let into = self.velocity.dot(normal).min(0.0);
+            self.velocity = self.velocity - normal * (into * 1.15);
+            // A blow off centre turns the car.
+            self.yaw += right(self.yaw).dot(normal) * ahead.signum() * -into * 0.012 * ahead.abs().min(1.0);
+        }
     }
 
     /// Moves `dt` seconds. `slope` is the rise per metre ahead of the nose.
