@@ -1,0 +1,125 @@
+//! Prints how zombies stand, chase, crowd and fall, as tables to compare before and after a change:
+//! `cargo run -p zs_core --example zombie_baseline`
+use zs_core::zombie_pose::*;
+use zs_core::*;
+use zs_core::math3::Vec3;
+use zs_core::math::{forward, wrap_angle, yaw_toward};
+const DT: f32 = 1.0 / 60.0;
+fn seg(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f32 {
+    let mut best = f32::MAX;
+    for i in 0..=12 { for k in 0..=12 {
+        let p = a.lerp(b, i as f32 / 12.0); let q = c.lerp(d, k as f32 / 12.0);
+        best = best.min((p - q).length());
+    } }
+    best
+}
+fn main() {
+    let config = ZombieConfig::in_game();
+    let flat = |_: Vec2| 0.0;
+    println!("== posture: forward lean hips to head, degrees (mean / share over 25)");
+    for kind in Archetype::ALL {
+        if kind == Archetype::Crawler { continue; }
+        let mut rng = Rng::new(3);
+        let mut row = vec![];
+        for (state, speed) in [(ZombieState::Idle, 0.0), (ZombieState::Investigate, config.walk_speed), (ZombieState::Chase, config.chase_speed)] {
+            let (mut sum, mut over, mut n) = (0.0, 0, 0);
+            for _ in 0..100 {
+                let v = Variant::roll(kind, &mut rng);
+                let mut z = Zombie::of(&v, Vec2::new(0.0, 0.0), 0.0);
+                z.state = state;
+                let mut f = Figure::new(&v, 0.0);
+                for i in 0..90 {
+                    z.velocity = forward(0.0) * (speed * v.speed);
+                    z.position = z.position + z.velocity * DT;
+                    f.update(&Doing::from(&z), &v, &flat, false, DT);
+                    if i > 60 && i % 10 == 0 {
+                        let g = f.shape().unwrap().globals();
+                        let d = g[HEAD].position - g[HIPS].position;
+                        let a = d.z.atan2(d.y).to_degrees();
+                        sum += a; n += 1; if a > 25.0 { over += 1; }
+                    }
+                }
+            }
+            row.push(format!("{:?} {:.0} ({:.0}%)", state, sum / n as f32, 100.0 * over as f32 / n as f32));
+        }
+        println!("{kind:?}: {}", row.join("  "));
+    }
+    println!("== chase, open ground, clear line: degrees between (move, to player) and (move, facing); path / straight");
+    let arena = Arena::new(60.0, vec![]);
+    let nav = NavGrid::build(&arena, 0.5, 0.45);
+    for kind in Archetype::ALL {
+        for (label, back) in [("front", 0.0_f32), ("side", 1.571), ("behind", 3.1416)] {
+            for (move_label, strafe) in [("still", 0.0_f32), ("strafing", 4.0)] {
+                let (mut to, mut face, mut n, mut bad) = (vec![], vec![], 0, 0);
+                for seed in 0..10 {
+                    let v = Variant::roll(kind, &mut Rng::new(seed));
+                    let mut player = Vec2::new(0.0, -14.0);
+                    let mut z = Zombie::of(&v, Vec2::new(0.0, 0.0), back);
+                    z.awareness = 1.0;
+                    z.answer_scream(player);
+                    z.state = ZombieState::Chase;
+                    for i in 0..360 {
+                        player.x += strafe * DT * if (i / 90) % 2 == 0 { 1.0 } else { -1.0 };
+                        z.think(Stimuli { player, noises: &[] }, &config, &arena, &nav, DT);
+                        if z.state == ZombieState::Attack || z.is_down() { break; }
+                        if z.velocity.length() > 0.2 && z.state == ZombieState::Chase {
+                            let go = yaw_toward(Vec2::new(0.0, 0.0), z.velocity);
+                            let a = wrap_angle(go - yaw_toward(z.position, player)).abs().to_degrees();
+                            let b = wrap_angle(go - z.yaw).abs().to_degrees();
+                            to.push(a); face.push(b); n += 1; if a > 10.0 || b > 10.0 { bad += 1; }
+                        }
+                    }
+                }
+                let top = |v: &mut Vec<f32>| { v.sort_by(f32::total_cmp); if v.is_empty() { (0.0, 0.0) } else { (v[v.len() * 95 / 100], v[v.len() - 1]) } };
+                let (a, b) = (top(&mut to), top(&mut face));
+                println!("{kind:?} {label} {move_label}: frames {n} to-player p95 {:.0} max {:.0} | facing p95 {:.0} max {:.0} | over 10deg {:.0}%", a.0, a.1, b.0, b.1, 100.0 * bad as f32 / n.max(1) as f32);
+            }
+        }
+    }
+    println!("== group of 10 chasing");
+    let mut zs: Vec<Zombie> = (0..10).map(|i| { let v = Variant::roll(Archetype::Walker, &mut Rng::new(i)); let mut z = Zombie::of(&v, Vec2::new(i as f32 * 0.9 - 4.5, (i % 3) as f32), 0.0); z.awareness = 1.0; z.answer_scream(Vec2::new(0.0, -20.0)); z.state = ZombieState::Chase; z }).collect();
+    let player = Vec2::new(0.0, -20.0);
+    let (mut downs, mut spin) = (0, 0.0_f32);
+    for _ in 0..1200 {
+        for z in &mut zs { z.think(Stimuli { player, noises: &[] }, &config, &arena, &nav, DT); }
+        downs += crowd::step(&mut zs, &config, &CrowdConfig::in_game(), &arena);
+        spin = spin.max(0.0);
+    }
+    let mut angles: Vec<f32> = zs.iter().map(|z| yaw_toward(player, z.position).to_degrees()).collect();
+    angles.sort_by(f32::total_cmp);
+    println!("after 20 s: knockdowns {downs}, distances {:?}, bearings {:?}", zs.iter().map(|z| (z.position.distance(player) * 10.0).round() / 10.0).collect::<Vec<_>>(), angles.iter().map(|a| a.round()).collect::<Vec<_>>());
+    println!("== ragdoll: 100 falls a kind, overlaps between parts that are not joined, after settling");
+    let parts: [(&str, usize, usize, f32); 11] = [("torso", 1, 4, 0.13), ("head", 5, 5, 0.10), ("larm", 7, 8, 0.045), ("lfore", 8, 9, 0.04), ("rarm", 11, 12, 0.045), ("rfore", 12, 13, 0.04), ("lthigh", 14, 15, 0.07), ("lcalf", 15, 16, 0.05), ("rthigh", 17, 18, 0.07), ("rcalf", 18, 19, 0.05), ("hips", 0, 1, 0.12)];
+    let joined = |a: &str, b: &str| matches!((a, b), ("torso", "head") | ("torso", "larm") | ("torso", "rarm") | ("larm", "lfore") | ("rarm", "rfore") | ("lthigh", "lcalf") | ("rthigh", "rcalf") | ("torso", "hips") | ("lthigh", "hips") | ("rthigh", "hips") | ("lthigh", "rthigh") | ("torso", "lthigh") | ("torso", "rthigh"));
+    for kind in Archetype::ALL {
+        if kind == Archetype::Crawler || kind == Archetype::Bloater { continue; }
+        let (mut bodies, mut deep, mut worst, mut under, mut moving, mut counts) = (0, 0.0_f32, String::new(), 0, 0, std::collections::BTreeMap::new());
+        for n in 0..100u32 {
+            let mut rng = Rng::new(n + 77);
+            let v = Variant::roll(kind, &mut rng);
+            let mut z = Zombie::of(&v, Vec2::new(0.0, 0.0), 0.0);
+            let running = n % 2 == 0;
+            z.state = if running { ZombieState::Chase } else { ZombieState::Idle };
+            let mut f = Figure::new(&v, 0.0);
+            for _ in 0..(40 + n % 30) { z.velocity = forward(0.0) * if running { config.chase_speed } else { 0.0 }; f.update(&Doing::from(&z), &v, &flat, true, DT); }
+            let a = n as f32 * 0.63;
+            z.health = 1.0;
+            z.take_hit(Hit { zone: Zone::ALL[n as usize % 7], damage: 50.0, impact: 1.0 + (n % 7) as f32, direction: Vec2::new(a.cos(), a.sin()), shooter: Vec2::new(0.0, -5.0) });
+            for _ in 0..300 { z.think(Stimuli { player: Vec2::new(50.0, 50.0), noises: &[] }, &config, &arena, &nav, DT); f.update(&Doing::from(&z), &v, &flat, true, DT); }
+            let g = f.shape().unwrap().globals();
+            let at = |b: usize| g[b].position;
+            let mut any = false;
+            for i in 0..parts.len() { for k in i + 1..parts.len() {
+                let (p, q) = (parts[i], parts[k]);
+                if joined(p.0, q.0) || joined(q.0, p.0) { continue; }
+                let d = p.3 + q.3 - seg(at(p.1), at(p.2), at(q.1), at(q.2));
+                if d > 0.02 { any = true; *counts.entry(format!("{}-{}", p.0, q.0)).or_insert(0) += 1; if d > deep { deep = d; worst = format!("{}-{}", p.0, q.0); } }
+            } }
+            bodies += usize::from(any);
+            if g.iter().any(|b| b.position.y < 0.0) { under += 1; }
+            if !f.fallen().is_some_and(|r| r.is_still()) { moving += 1; }
+        }
+        let mut c: Vec<_> = counts.into_iter().collect(); c.sort_by_key(|x| -x.1); c.truncate(4);
+        println!("{kind:?}: bodies with an overlap over 2 cm {bodies}/100, deepest {:.0} cm {worst}, bone under floor {under}, still moving after 5 s {moving}, most common {c:?}", deep * 100.0);
+    }
+}

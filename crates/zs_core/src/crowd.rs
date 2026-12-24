@@ -24,6 +24,14 @@ pub struct CrowdConfig {
     pub passes: usize,
 }
 
+impl CrowdConfig {
+    /// The numbers the game runs with. A hit has to give the other zombie almost a metre per
+    /// second to knock it down: a sprinter or a brute does, an ordinary zombie does not.
+    pub fn in_game() -> Self {
+        Self { knock_speed: 0.95, ..Self::default() }
+    }
+}
+
 impl Default for CrowdConfig {
     fn default() -> Self {
         Self {

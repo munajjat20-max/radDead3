@@ -145,6 +145,13 @@ impl Default for ZombieConfig {
 }
 
 impl ZombieConfig {
+    /// The numbers the game runs with; the defaults are only for tests of the rules. Zombies move
+    /// at the pace of the walk clip (2.3 m/s): roaming at 0.125 of it, investigating at 0.175 and
+    /// chasing at 0.6.
+    pub fn in_game() -> Self {
+        Self { walk_speed: 0.175 * 2.3, roam_speed: 0.125 * 2.3, chase_speed: 0.6 * 2.3, ..Self::default() }
+    }
+
     /// The sight part of the config.
     pub fn senses(&self) -> Senses {
         Senses {

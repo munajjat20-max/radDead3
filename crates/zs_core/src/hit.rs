@@ -547,6 +547,50 @@ impl Part {
     }
 }
 
+/// The seventeen places a hit can be felt, for reactions and lost limbs. Damage still goes by
+/// [`Zone`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BodyPart {
+    Head,
+    Neck,
+    Chest,
+    Stomach,
+    Pelvis,
+    UpperArm(Limb),
+    Forearm(Limb),
+    Hand(Limb),
+    Thigh(Limb),
+    Shin(Limb),
+    Foot(Limb),
+}
+
+/// Which arm or leg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Limb {
+    Left,
+    Right,
+}
+
+impl BodyPart {
+    /// The place that feels a hit on `part` of `side`. The shoulder moves with the upper arm.
+    pub fn of(part: Part, side: Side) -> Self {
+        let limb = if side == Side::Left { Limb::Left } else { Limb::Right };
+        match part {
+            Part::Head => Self::Head,
+            Part::Neck => Self::Neck,
+            Part::Chest => Self::Chest,
+            Part::Belly => Self::Stomach,
+            Part::Hips => Self::Pelvis,
+            Part::Shoulder | Part::UpperArm => Self::UpperArm(limb),
+            Part::Forearm => Self::Forearm(limb),
+            Part::Hand => Self::Hand(limb),
+            Part::Thigh => Self::Thigh(limb),
+            Part::Calf => Self::Shin(limb),
+            Part::Foot => Self::Foot(limb),
+        }
+    }
+}
+
 /// How thick each part of body `body` is, in metres at scale 1, in the order of [`Part::ALL`].
 ///
 /// The walkers' rows are printed by `tools/build_zombies.py`: the radius holding 90 per cent of
@@ -675,6 +719,14 @@ mod tests {
             style: 0,
             twist: 1.0,
         }
+    }
+
+    #[test]
+    fn every_part_is_felt_in_one_of_seventeen_places() {
+        let places: std::collections::HashSet<_> =
+            Part::ALL.iter().flat_map(|&p| [BodyPart::of(p, Side::Left), BodyPart::of(p, Side::Right)]).collect();
+        assert_eq!(places.len(), 17);
+        assert_eq!(BodyPart::of(Part::Shoulder, Side::Right), BodyPart::UpperArm(Limb::Right));
     }
 
     #[test]

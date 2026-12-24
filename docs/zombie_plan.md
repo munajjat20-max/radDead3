@@ -63,13 +63,14 @@ Five types share the same ten bodies, so you cannot tell a Runner from a Walker 
 ### What is broken now
 | Area | Measured or read in the code | Cause |
 |---|---|---|
-| Chasing | You stand still: walkers move straight at you. You strafe: up to 63% of frames are over 10° off (Listener worst). | Routes are redone only every 0.5 s, so they run to where you were. |
+| Chasing | You stand still: they move straight at you. You strafe: Listener is over 10° off in up to 73% of frames, Berserker 26%, Sprinter 22%, Walker 8%. | Routes are redone only every 0.5 s or later, so they run to where you were. |
+| Speed | Zombies chase at 1.4 m/s; Sprinter 2.1, Berserker 2.2. You walk at 2.2 and sprint at 4.6. | Speed is tied to the old walk clip. |
 | Moonwalking | Body and movement differ by up to 68° | It walks as soon as it faces within 69° of the way. |
 | Crawler | With you behind it, 41% of frames are off by over 10°; it crawls away first | It turns in a wide arc. |
 | Ragdoll | 93 to 96 of 100 bodies end with limbs over 2 cm inside each other, worst 13 to 17 cm | Only 4 distance rules, no body shapes. |
 | Ragdoll | 15 to 29% still move after 5 s; Berserker bones under the floor in 77% | Floor is a flat plane; no walls, slopes, steps or other bodies. |
 | Hits | 7 zones, 4 ready-made flinches each. A strong hit stops the zombie. | Neck counts as head, hand as arm, foot as leg. |
-| Groups | 10 chasers: 24 knock-downs in 20 s | No spreading or giving way. |
+| Groups | Of 10 chasers, 2 end up inside you (0.3 to 0.4 m) | No places around you, no body for the player. |
 | Spawning | Far spots behind your back can be in plain view if you turn; no memory of kills | "Behind you" counts as unseen. |
 
 The overlap test uses simple tube shapes for the limbs, so its numbers are close, not exact.
@@ -154,7 +155,7 @@ Order: **0 → 1 → (2, and 3 then 3b) → (4 and 8) → 5 → 7 → 6 → fini
 - Branch `zombies`; one worktree and build folder per coding agent.
 - Moves only, no behaviour change: hit code out of `zombie.rs` into `zombie_hits.rs`; spawning out of the game's `zombies.rs` into `zombie_spawning.rs`; `hidden_spot` out of `map.rs`.
 - Add the names from section 4 in new `zs_core/src/body_parts.rs`.
-- Turn my measuring programs into `zs_core/tests/zombie_baseline.rs` and a `RADDEAD_LOAD=30,10` speed run.
+- Turn my measuring programs into the example `zombie_baseline` (prints tables) and a `RADDEAD_LOAD=30,10` speed run.
 - **Check:** all tests pass as before; pictures and speed unchanged.
 
 ### Task 1: Review and better designs (Animation, medium)
@@ -173,7 +174,7 @@ Order: **0 → 1 → (2, and 3 then 3b) → (4 and 8) → 5 → 7 → 6 → fini
 
 ### Task 3: Straight chasing (AI, low)
 - **Files:** `zombie.rs`, `nav.rs`, new `zs_core/tests/chase.rs`.
-- With a clear line, steer at the player every frame. Move only along the way it faces and slow down in sharp turns. Use the route only when blocked, and drop it once clear. Crawlers turn on the spot.
+- With a clear line, steer at the player every frame. Move only along the way it faces and slow down in sharp turns. Chase speeds rise in Task 7, once the run clips fit them. Use the route only when blocked, and drop it once clear. Crawlers turn on the spot.
 - **Check:** every type, from front, sides and behind, on flat ground, slopes and outdoor steps, with the player still and strafing. After the first turn, movement and facing are both under 10° off in 95% of frames. Table before and after.
 
 ### Task 3b: Upper floors (AI, medium)

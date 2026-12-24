@@ -196,6 +196,9 @@ pub fn size_crowd(
         .map(|(_, weight)| weight)
         .sum();
     caps.0.max_alive = crowd_for(weight, MOST_ZOMBIES);
+    if let Some((live, _)) = *crate::perf::LOAD {
+        (caps.0.max_alive, caps.0.respawn_delay) = (live, 0.0);
+    }
 }
 
 /// Zombies well behind the camera are not drawn. Culling is off for their skinned meshes (see
@@ -238,7 +241,12 @@ pub fn refill_zombies(
     let you = player.body.position;
     let start = spawner.rng.next_u32() as usize;
     // map: on the island a new zombie comes out of sight on the ground around the player.
-    let spot = if crate::map::is_on() {
+    let spot = if crate::perf::LOAD.is_some() {
+        let mut rand = || spawner.rng.next_u32() as f32 / u32::MAX as f32;
+        let (ahead, side) = (forward(player.body.yaw), forward(player.body.yaw - FRAC_PI_2));
+        let at = you + ahead * (4.0 + 16.0 * rand()) + side * (12.0 * (rand() - 0.5));
+        nav.0.is_free(at).then_some((at.x, at.y, player.body.yaw + PI, Archetype::Walker))
+    } else if crate::map::is_on() {
         let rng = &mut spawner.rng;
         let rand = || rng.next_u32() as f32 / u32::MAX as f32;
         hidden_spot(&arena.0, &nav.0, &rooms, you, forward(player.body.yaw), rand)
