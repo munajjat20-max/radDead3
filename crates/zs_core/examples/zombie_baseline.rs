@@ -44,51 +44,71 @@ fn main() {
         }
         println!("{kind:?}: {}", row.join("  "));
     }
-    println!("== chase, open ground, clear line: degrees between (move, to player) and (move, facing); path / straight");
+    println!("== chase, open ground, clear line, starting well inside its sight. Share of frames over 10 degrees off");
+    println!("   aim: way it moves against way to the player. slide: way it moves against way it faces. turned: seconds until it first faced the player.");
     let arena = Arena::new(60.0, vec![]);
     let nav = NavGrid::build(&arena, 0.5, 0.45);
+    let here = Vec2::new(0.0, 0.0);
     for kind in Archetype::ALL {
         for (label, back) in [("front", 0.0_f32), ("side", 1.571), ("behind", 3.1416)] {
-            for (move_label, strafe) in [("still", 0.0_f32), ("strafing", 4.0)] {
-                let (mut to, mut face, mut n, mut bad) = (vec![], vec![], 0, 0);
+            for (how, strafe) in [("still", 0.0_f32), ("strafing", 2.2)] {
+                let (mut n, mut aim, mut slide, mut slide_first, mut first, mut lost, mut turned) = (0, 0, 0, 0, 0, 0, 0.0);
                 for seed in 0..10 {
                     let v = Variant::roll(kind, &mut Rng::new(seed));
-                    let mut player = Vec2::new(0.0, -14.0);
-                    let mut z = Zombie::of(&v, Vec2::new(0.0, 0.0), back);
+                    let mut z = Zombie::of(&v, here, back);
+                    let mut player = Vec2::new(0.0, -(config.sight_range * kind.sight()).min(14.0) * 0.85);
                     z.awareness = 1.0;
                     z.answer_scream(player);
                     z.state = ZombieState::Chase;
+                    let mut facing = false;
                     for i in 0..360 {
                         player.x += strafe * DT * if (i / 90) % 2 == 0 { 1.0 } else { -1.0 };
                         z.think(Stimuli { player, noises: &[] }, &config, &arena, &nav, DT);
-                        if z.state == ZombieState::Attack || z.is_down() { break; }
-                        if z.velocity.length() > 0.2 && z.state == ZombieState::Chase {
-                            let go = yaw_toward(Vec2::new(0.0, 0.0), z.velocity);
-                            let a = wrap_angle(go - yaw_toward(z.position, player)).abs().to_degrees();
-                            let b = wrap_angle(go - z.yaw).abs().to_degrees();
-                            to.push(a); face.push(b); n += 1; if a > 10.0 || b > 10.0 { bad += 1; }
+                        if z.state == ZombieState::Attack || z.position.distance(player) < 1.5 {
+                            break;
+                        }
+                        if z.state != ZombieState::Chase {
+                            lost += 1;
+                            continue;
+                        }
+                        let want = yaw_toward(z.position, player);
+                        facing |= wrap_angle(want - z.yaw).abs() < 0.17;
+                        turned += if facing { 0.0 } else { DT };
+                        if z.velocity.length() < 0.1 {
+                            continue;
+                        }
+                        let go = yaw_toward(here, z.velocity);
+                        let slid = u32::from(wrap_angle(go - z.yaw).abs() > 0.1745);
+                        if facing {
+                            n += 1;
+                            aim += u32::from(wrap_angle(go - want).abs() > 0.1745);
+                            slide += slid;
+                        } else {
+                            first += 1;
+                            slide_first += slid;
                         }
                     }
                 }
-                let top = |v: &mut Vec<f32>| { v.sort_by(f32::total_cmp); if v.is_empty() { (0.0, 0.0) } else { (v[v.len() * 95 / 100], v[v.len() - 1]) } };
-                let (a, b) = (top(&mut to), top(&mut face));
-                println!("{kind:?} {label} {move_label}: frames {n} to-player p95 {:.0} max {:.0} | facing p95 {:.0} max {:.0} | over 10deg {:.0}%", a.0, a.1, b.0, b.1, 100.0 * bad as f32 / n.max(1) as f32);
+                let share = |a: u32, b: u32| 100.0 * a as f32 / b.max(1) as f32;
+                println!(
+                    "{kind:?} {label} {how}: aim {:.0}%  slide {:.0}%  | first turn: turned {:.2} s, slide {:.0}%  | frames {n}, not chasing {lost}",
+                    share(aim, n), share(slide, n), turned / 10.0, share(slide_first, first)
+                );
             }
         }
     }
     println!("== group of 10 chasing");
     let mut zs: Vec<Zombie> = (0..10).map(|i| { let v = Variant::roll(Archetype::Walker, &mut Rng::new(i)); let mut z = Zombie::of(&v, Vec2::new(i as f32 * 0.9 - 4.5, (i % 3) as f32), 0.0); z.awareness = 1.0; z.answer_scream(Vec2::new(0.0, -20.0)); z.state = ZombieState::Chase; z }).collect();
     let player = Vec2::new(0.0, -20.0);
-    let (mut downs, mut spin) = (0, 0.0_f32);
+    let mut downs = 0;
     for _ in 0..1200 {
         for z in &mut zs { z.think(Stimuli { player, noises: &[] }, &config, &arena, &nav, DT); }
         downs += crowd::step(&mut zs, &config, &CrowdConfig::in_game(), &arena);
-        spin = spin.max(0.0);
     }
     let mut angles: Vec<f32> = zs.iter().map(|z| yaw_toward(player, z.position).to_degrees()).collect();
     angles.sort_by(f32::total_cmp);
     println!("after 20 s: knockdowns {downs}, distances {:?}, bearings {:?}", zs.iter().map(|z| (z.position.distance(player) * 10.0).round() / 10.0).collect::<Vec<_>>(), angles.iter().map(|a| a.round()).collect::<Vec<_>>());
-    println!("== ragdoll: 100 falls a kind, overlaps between parts that are not joined, after settling");
+    println!("== ragdoll: 100 falls a kind, overlaps between parts that are not joined, after 5 s (rough tube shapes, no hands or feet)");
     let parts: [(&str, usize, usize, f32); 11] = [("torso", 1, 4, 0.13), ("head", 5, 5, 0.10), ("larm", 7, 8, 0.045), ("lfore", 8, 9, 0.04), ("rarm", 11, 12, 0.045), ("rfore", 12, 13, 0.04), ("lthigh", 14, 15, 0.07), ("lcalf", 15, 16, 0.05), ("rthigh", 17, 18, 0.07), ("rcalf", 18, 19, 0.05), ("hips", 0, 1, 0.12)];
     let joined = |a: &str, b: &str| matches!((a, b), ("torso", "head") | ("torso", "larm") | ("torso", "rarm") | ("larm", "lfore") | ("rarm", "rfore") | ("lthigh", "lcalf") | ("rthigh", "rcalf") | ("torso", "hips") | ("lthigh", "hips") | ("rthigh", "hips") | ("lthigh", "rthigh") | ("torso", "lthigh") | ("torso", "rthigh"));
     for kind in Archetype::ALL {
@@ -104,7 +124,7 @@ fn main() {
             for _ in 0..(40 + n % 30) { z.velocity = forward(0.0) * if running { config.chase_speed } else { 0.0 }; f.update(&Doing::from(&z), &v, &flat, true, DT); }
             let a = n as f32 * 0.63;
             z.health = 1.0;
-            z.take_hit(Hit { zone: Zone::ALL[n as usize % 7], damage: 50.0, impact: 1.0 + (n % 7) as f32, direction: Vec2::new(a.cos(), a.sin()), shooter: Vec2::new(0.0, -5.0) });
+            z.take_hit(Hit { zone: Zone::ALL[n as usize % 7], damage: 50.0, impact: 1.0 + (n / 7 % 7) as f32, direction: Vec2::new(a.cos(), a.sin()), shooter: Vec2::new(0.0, -5.0) });
             for _ in 0..300 { z.think(Stimuli { player: Vec2::new(50.0, 50.0), noises: &[] }, &config, &arena, &nav, DT); f.update(&Doing::from(&z), &v, &flat, true, DT); }
             let g = f.shape().unwrap().globals();
             let at = |b: usize| g[b].position;

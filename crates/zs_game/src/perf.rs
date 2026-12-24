@@ -6,7 +6,7 @@
 //! variable the trip does not run and [`span`] costs one load of a flag.
 //!
 //! `RADDEAD_LOAD=<live>,<dead>` as well: no trip, but that many zombies in view in the city, and
-//! some of them shot dead as the measuring starts.
+//! some of them shot dead just before the measuring starts.
 //!
 //! On the phone, developer mode shows [`FrameStats::line`] and writes the same numbers to a file
 //! once a second ([`log_file`]), to send back after playing.
@@ -291,7 +291,8 @@ fn travel(
         return;
     }
     if let Some((_, dead)) = *LOAD
-        && trip.step == 2 * SETTLE + TRAVEL
+        // A second before the measuring, so the bodies still tumble but their deaths are not in it.
+        && trip.step == 2 * SETTLE + TRAVEL - 30
     {
         for mut brain in brains.iter_mut().take(dead) {
             let away = brain.0.position - player.body.position;
