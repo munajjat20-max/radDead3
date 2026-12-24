@@ -47,7 +47,8 @@
 
 - **Street props, rubble and plants** in the map: made for RadDead by `tools/replace_assets.py`.
 
-- **Walker zombies** (`zombie_male_a` to `e`, `zombie_female_a` to `e`), their idle clip and
+- **Walker and brute zombies** (`zombie_walker_male_a` and `b`, `zombie_walker_female_a` and `b`,
+  `zombie_brute_male`, `zombie_brute_female`, `zombie_male_a` to `e`, `zombie_female_a` to `e`), their idle clip and
   their walk cycle: made for RadDead by `tools/build_zombies.py`.
 
 - **Crawler, screamer, bloater and riot zombie** (`zombie_crawler`, `zombie_screamer`,

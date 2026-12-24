@@ -42,18 +42,18 @@ use crate::shared::{
 
 /// The bodies of the common kinds, in the order of `Archetype::bodies`.
 const BODY_FILES: [&str; 12] = [
-    "models/zombies/zombie_male_a.glb", // walker
-    "models/zombies/zombie_male_b.glb", // walker
-    "models/zombies/zombie_female_b.glb", // walker
-    "models/zombies/zombie_female_e.glb", // walker
+    "models/zombies/zombie_walker_male_a.glb", // walker
+    "models/zombies/zombie_walker_male_b.glb", // walker
+    "models/zombies/zombie_walker_female_a.glb", // walker
+    "models/zombies/zombie_walker_female_b.glb", // walker
     "models/zombies/zombie_male_d.glb", // sprinter
     "models/zombies/zombie_female_a.glb", // sprinter
     "models/zombies/zombie_male_c.glb", // limper
     "models/zombies/zombie_female_d.glb", // limper
     "models/zombies/zombie_male_a.glb", // listener
     "models/zombies/zombie_female_c.glb", // listener
-    "models/zombies/zombie_male_e.glb", // brute
-    "models/zombies/zombie_female_d.glb", // brute
+    "models/zombies/zombie_brute_male.glb", // brute
+    "models/zombies/zombie_brute_female.glb", // brute
 ];
 
 /// The berserker's body: a lean low-poly zombie with its own skeleton and baked clips.
