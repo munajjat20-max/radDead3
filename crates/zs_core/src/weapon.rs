@@ -129,8 +129,8 @@ pub enum WeaponKind {
     Shotgun,
     /// Scoped bolt-action rifle: very slow, very loud.
     Awm,
-    /// Fast, quiet-for-an-automatic submachine gun with a huge magazine.
-    P90,
+    /// The Marten 9, our own submachine gun: short and fast, with a quick empty reload.
+    Marten,
     /// Compact submachine gun: handy and steady.
     Ump9,
 }
@@ -147,7 +147,7 @@ impl WeaponKind {
         Self::M4,
         Self::Shotgun,
         Self::Awm,
-        Self::P90,
+        Self::Marten,
         Self::Ump9,
     ];
 
@@ -159,7 +159,7 @@ impl WeaponKind {
             Self::M4 => 3,
             Self::Shotgun => 4,
             Self::Awm => 5,
-            Self::P90 => 6,
+            Self::Marten => 6,
             Self::Ump9 => 7,
         }
     }
@@ -171,7 +171,7 @@ impl WeaponKind {
             Self::Ak47 | Self::M4 => WeaponClass::AssaultRifle,
             Self::Shotgun => WeaponClass::Shotgun,
             Self::Awm => WeaponClass::Sniper,
-            Self::P90 | Self::Ump9 => WeaponClass::Smg,
+            Self::Marten | Self::Ump9 => WeaponClass::Smg,
         }
     }
 
@@ -302,22 +302,22 @@ impl WeaponKind {
                 effective_range: 400.0,
                 ..base
             },
-            Self::P90 => WeaponSpec {
-                name: "P90",
+            Self::Marten => WeaponSpec {
+                name: "Marten 9",
                 fire_mode: FireMode::Auto,
-                shot_interval: 0.067,
-                magazine_size: 50,
-                reload_seconds: 3.0,
-                noise_radius: 75.0,
+                shot_interval: 0.070,
+                magazine_size: 30,
+                reload_seconds: 2.4,
+                noise_radius: 72.0,
                 kick: 0.45,
                 weight: 1.2,
                 view_climb_degrees: 0.4,
                 view_drift_degrees: 0.25,
-                            damage: 17.0,
-                impact: 0.6,
+                            damage: 19.0,
+                impact: 0.75,
                 spread_degrees: 0.55,
-                muzzle_speed: 715.0,
-                effective_range: 55.0,
+                muzzle_speed: 390.0,
+                effective_range: 48.0,
                 ..base
             },
             Self::Ump9 => WeaponSpec {
@@ -509,6 +509,14 @@ impl Armory {
     pub fn rounds(&self) -> u32 {
         match self.equipped {
             Held::Gun(kind) => self.rounds[kind.index()],
+            Held::Hands => 0,
+        }
+    }
+
+    /// Rounds the gun in hand lacks, or 0 for empty hands.
+    pub fn missing(&self) -> u32 {
+        match self.equipped {
+            Held::Gun(kind) => kind.spec().magazine_size - self.rounds(),
             Held::Hands => 0,
         }
     }
@@ -839,14 +847,14 @@ mod tests {
     #[test]
     fn submachine_guns_fire_automatic_and_faster_than_the_rifles() {
         let ak = WeaponKind::Ak47.spec();
-        for kind in [WeaponKind::P90, WeaponKind::Ump9] {
+        for kind in [WeaponKind::Marten, WeaponKind::Ump9] {
             let spec = kind.spec();
             assert_eq!(kind.class(), WeaponClass::Smg);
             assert_eq!(spec.fire_mode, FireMode::Auto);
             assert!(spec.shot_interval < ak.shot_interval, "{kind:?}");
             assert!(spec.noise_radius < ak.noise_radius, "{kind:?}");
         }
-        assert!(WeaponKind::P90.spec().magazine_size > WeaponKind::Ump9.spec().magazine_size);
+        assert!(WeaponKind::Marten.spec().magazine_size > WeaponKind::Ump9.spec().magazine_size);
     }
 
     #[test]

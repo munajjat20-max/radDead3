@@ -1,19 +1,20 @@
-//! The magazine change: where the left hand is, how far the magazine is out of the gun, and
-//! which magazine (the spent one or a fresh one) the hand is holding.
+//! The reload of every gun, as what the hands and the parts are doing at each moment.
 //!
 //! The reload timer itself lives in `weapon::Armory`. This module turns its progress (0 to 1)
-//! into the numbers the game uses to move the hand and the magazine together, so a magazine
-//! never moves without the hand holding it. One reload goes:
+//! into the numbers the game uses to move the hands, the magazine and the bolt together, so a
+//! part never moves without what moves it. [`crate::gun_action`] turns them into places.
 //!
-//! 1. the hand leaves the fore-end for the magazine (`reach` 0 to 1),
-//! 2. pulls it out of the well (`pull` 0 to 1),
-//! 3. lets the spent magazine drop (`dropped`),
-//! 4. goes to the chest pouch (`pouch` 0 to 1) and takes a fresh one (`fresh`),
-//! 5. brings it back under the well (`pouch` 1 to 0),
-//! 6. seats it (`pull` 1 to 0) and returns to the fore-end (`reach` 1 to 0).
+//! A magazine change: the left hand goes to the magazine (`reach`), pulls it (`pull`), drops
+//! it (`dropped`), fetches another from the chest pouch (`pouch`, `fresh`), seats it and goes
+//! back. An empty gun is then charged in its own way ([`Finish`]). The pistols drop the
+//! magazine by themselves while the hand is already on its way to the pouch. The shotgun is
+//! fed a shell at a time ([`shell_motion`]).
 //!
-//! At progress 0 and 1 everything is at rest. A reload cut short does not snap the hand back:
-//! [`ReloadBlend`] eases what is shown back to rest.
+//! The magazine comes out, goes in and seats at the same moments for every gun: the recorded
+//! reload sounds are cut to them. At progress 0 and 1 everything is at rest, and a reload cut
+//! short eases back ([`ReloadBlend`]).
+
+use crate::weapon::{WeaponClass, WeaponKind};
 
 /// Progress at which the hand has reached the magazine.
 const REACH_END: f32 = 0.10;
@@ -29,14 +30,23 @@ const POUCH_BACK: (f32, f32) = (0.48, 0.62);
 const PUSH: (f32, f32) = (0.64, 0.78);
 /// The hand goes back to the fore-end.
 const RETURN: (f32, f32) = (0.80, 0.94);
-/// A shell-by-shell reload (the pump shotgun): the hand leaves the pump for the loading port,
-/// then fetches this many shells one at a time from the pouch and thumbs each in.
-const SHELL_TRIPS: usize = 4;
+/// A pistol's magazine falls out of the grip as the hand leaves for the pouch.
+const PISTOL_FALL: (f32, f32) = (0.05, 0.13);
+const PISTOL_POUCH_OUT: (f32, f32) = (0.08, 0.40);
+/// Fewest and most trips to the pouch in a shell-by-shell reload.
+const SHELL_TRIPS: (u32, u32) = (3, 4);
 /// The hand goes from the pump to the port, and back to the pump at the end.
 const SHELL_REACH_END: f32 = 0.08;
 const SHELL_RETURN: (f32, f32) = (0.92, 0.99);
-/// How fast what is shown eases back to rest after a reload is cut short, per second.
-const SETTLE_RATE: f32 = 7.0;
+/// On an empty shotgun the hand is back sooner, to pump a shell into the chamber.
+const SHELL_RETURN_EMPTY: (f32, f32) = (0.80, 0.87);
+const SHELL_PUMP: ((f32, f32), (f32, f32)) = ((0.88, 0.925), (0.935, 0.985));
+/// The gun tips over for the reload and comes level again, as shares of it.
+const TILT_IN: (f32, f32) = (0.0, 0.16);
+const TILT_OUT: (f32, f32) = (0.78, 0.98);
+/// Seconds what is shown takes to ease back to rest after a reload is cut short: done before
+/// the gun is down and the next one comes up.
+const SETTLE_SECONDS: f32 = 0.17;
 /// A change bigger than this in one update is a jump (a cancel), not part of the motion.
 const JUMP: f32 = 0.2;
 
@@ -53,6 +63,16 @@ pub struct ReloadMotion {
     pub dropped: bool,
     /// The hand holds the fresh magazine (from the pouch until it is seated).
     pub fresh: bool,
+    /// 0 with the reaching left hand at the magazine, 1 at the gun's own control.
+    pub control: f32,
+    /// 0 with the right hand on the grip, 1 on the bolt handle.
+    pub bolt_hand: f32,
+    /// The slide, bolt or pump: 0 closed, 1 fully back.
+    pub bolt: f32,
+    /// A bolt handle: 0 down, 1 lifted.
+    pub turn: f32,
+    /// How far the gun is tipped over to be reloaded.
+    pub tilt: f32,
 }
 
 impl ReloadMotion {
@@ -63,11 +83,31 @@ impl ReloadMotion {
         pouch: 0.0,
         dropped: false,
         fresh: false,
+        control: 0.0,
+        bolt_hand: 0.0,
+        bolt: 0.0,
+        turn: 0.0,
+        tilt: 0.0,
     };
 
     /// Whether a magazine is to be drawn on the gun or in the hand.
     pub fn magazine_shown(&self) -> bool {
         !self.dropped || self.fresh
+    }
+
+    /// Every number scaled by `keep`.
+    fn faded(self, keep: f32) -> Self {
+        Self {
+            reach: self.reach * keep,
+            pull: self.pull * keep,
+            pouch: self.pouch * keep,
+            control: self.control,
+            bolt_hand: self.bolt_hand * keep,
+            bolt: self.bolt * keep,
+            turn: self.turn * keep,
+            tilt: self.tilt * keep,
+            ..self
+        }
     }
 
     /// Whether the magazine moves with the hand off the gun's own path (to and from the pouch).
@@ -77,12 +117,89 @@ impl ReloadMotion {
 }
 
 /// Smooth 0 to 1 ramp between `from` and `to` (flat at both ends).
-fn ramp(value: f32, from: f32, to: f32) -> f32 {
+pub(crate) fn ramp(value: f32, from: f32, to: f32) -> f32 {
     let t = ((value - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The hand and magazine at `progress` through a reload (0 to 1; anything else is rest).
+/// How an empty gun is made ready once the fresh magazine is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Finish {
+    /// The slide, held back, goes home as the hand returns (the pistols).
+    SlideRelease,
+    /// The left hand slaps the bolt release (M4) or the locked handle (UMP9).
+    Release,
+    /// The left hand draws the handle back and lets it go (Marten 9).
+    Draw,
+    /// The right hand draws the handle back and lets it go (AK).
+    RightDraw,
+    /// The right hand works the bolt: up, back, forward, down (AWM).
+    Bolt,
+}
+
+fn finish(kind: WeaponKind) -> Finish {
+    match kind {
+        WeaponKind::M1911 | WeaponKind::Glock19 => Finish::SlideRelease,
+        WeaponKind::M4 | WeaponKind::Ump9 => Finish::Release,
+        WeaponKind::Marten | WeaponKind::Shotgun => Finish::Draw,
+        WeaponKind::Ak47 => Finish::RightDraw,
+        WeaponKind::Awm => Finish::Bolt,
+    }
+}
+
+/// The reload of `kind` at `progress` (0 to 1; anything else is rest). `empty` is a gun that
+/// had no rounds left, which also has to be charged; `missing` is how many rounds it lacks.
+#[must_use]
+pub fn reload_for(kind: WeaponKind, empty: bool, missing: u32, progress: f32) -> ReloadMotion {
+    if !(progress > 0.0 && progress < 1.0) {
+        return ReloadMotion::IDLE;
+    }
+    let p = progress;
+    let span = |(from, to): (f32, f32)| ramp(p, from, to);
+    let tilt = span(TILT_IN) - span(TILT_OUT);
+    if kind == WeaponKind::Shotgun {
+        return ReloadMotion { tilt, ..shell_motion(p, missing, empty) };
+    }
+    let mut m = reload_motion(p);
+    m.tilt = tilt;
+    if kind.class() == WeaponClass::Pistol {
+        // Falls faster and faster; the hand does not wait for it.
+        let fallen = ((p - PISTOL_FALL.0) / (PISTOL_FALL.1 - PISTOL_FALL.0)).clamp(0.0, 1.0);
+        m.pull = fallen * fallen - span(PUSH);
+        m.dropped = (PISTOL_FALL.1..PUSH.1).contains(&p);
+        m.reach = span(PISTOL_POUCH_OUT) - span(RETURN);
+        m.pouch = span(PISTOL_POUCH_OUT) - span(POUCH_BACK);
+    }
+    if !empty {
+        return m;
+    }
+    match finish(kind) {
+        Finish::SlideRelease => m.bolt = 1.0 - span((0.90, 0.92)),
+        Finish::Release => {
+            m.bolt = 1.0 - span((0.85, 0.87));
+            m.control = span((0.785, 0.845));
+            m.reach = span((0.0, REACH_END)) - span((0.87, 0.985));
+        }
+        Finish::Draw => {
+            m.control = span((0.785, 0.845));
+            m.bolt = span((0.85, 0.89)) - span((0.90, 0.92));
+            m.reach = span((0.0, REACH_END)) - span((0.90, 0.99));
+        }
+        Finish::RightDraw => {
+            m.bolt_hand = span((0.79, 0.86)) - span((0.92, 0.995));
+            m.bolt = span((0.86, 0.90)) - span((0.91, 0.93));
+        }
+        Finish::Bolt => {
+            m.bolt_hand = span((0.77, 0.83)) - span((0.94, 0.998));
+            m.turn = span((0.83, 0.85)) - span((0.92, 0.94));
+            m.bolt = span((0.85, 0.88)) - span((0.89, 0.92));
+        }
+    }
+    m
+}
+
+/// The left hand and magazine of a plain magazine change at `progress` (0 to 1; anything else
+/// is rest).
 #[must_use]
 pub fn reload_motion(progress: f32) -> ReloadMotion {
     if !(progress > 0.0 && progress < 1.0) {
@@ -97,84 +214,92 @@ pub fn reload_motion(progress: f32) -> ReloadMotion {
         pouch: pouch.clamp(0.0, 1.0),
         dropped: (DROP_AT..PUSH.1).contains(&progress),
         fresh: (GRAB_AT..PUSH.1).contains(&progress),
+        ..ReloadMotion::IDLE
     }
 }
 
 /// The hand and the shell at `progress` through a shell-by-shell reload (0 to 1; anything else
-/// is rest). `pull` 1 is a shell held under the port, 0 is pushed in; `fresh` is a shell in
-/// the hand; `dropped` stays set for the whole reload (there is no magazine to drop or show).
+/// is rest) of a gun lacking `missing` shells. `pull` 1 is a shell held under the port, 0 is
+/// pushed in; `fresh` is a shell in the hand; `dropped` stays set for the whole reload (there
+/// is no magazine to drop or show). An `empty` gun is pumped at the end.
 #[must_use]
-pub fn shell_motion(progress: f32) -> ReloadMotion {
+pub fn shell_motion(progress: f32, missing: u32, empty: bool) -> ReloadMotion {
     if !(progress > 0.0 && progress < 1.0) {
         return ReloadMotion::IDLE;
     }
-    let reach = ramp(progress, 0.0, SHELL_REACH_END) - ramp(progress, SHELL_RETURN.0, SHELL_RETURN.1);
-    let trip = (SHELL_RETURN.0 - SHELL_REACH_END) / SHELL_TRIPS as f32;
+    let trips = missing.clamp(SHELL_TRIPS.0, SHELL_TRIPS.1);
+    let home = if empty { SHELL_RETURN_EMPTY } else { SHELL_RETURN };
+    let reach = ramp(progress, 0.0, SHELL_REACH_END) - ramp(progress, home.0, home.1);
+    let trip = (home.0 - SHELL_REACH_END) / trips as f32;
     let (mut pouch, mut pull, mut fresh) = (0.0, 0.0, false);
-    for k in 0..SHELL_TRIPS {
+    for k in 0..trips {
         let start = SHELL_REACH_END + trip * k as f32;
         let at = |part: f32| start + trip * part;
-        pouch += ramp(progress, at(0.0), at(0.3)) - ramp(progress, at(0.4), at(0.7));
-        // Taken from the pouch at 0.35 of the trip, pushed in from 0.75.
-        let held = (at(0.35)..at(0.95)).contains(&progress);
-        if held {
-            pull += 1.0 - ramp(progress, at(0.75), at(0.95));
-        }
-        fresh |= held;
+        pouch += ramp(progress, at(0.0), at(0.38)) - ramp(progress, at(0.42), at(0.78));
+        // The hand opens below the port on its way out, so it does not jump down to fetch.
+        pull += ramp(progress, at(0.0), at(0.38)) - ramp(progress, at(0.80), at(0.96));
+        // Taken from the pouch at 0.4 of the trip, pushed in from 0.8.
+        fresh |= (at(0.40)..at(0.96)).contains(&progress);
     }
+    let (back, forward) = SHELL_PUMP;
+    let bolt = if empty { ramp(progress, back.0, back.1) - ramp(progress, forward.0, forward.1) } else { 0.0 };
     ReloadMotion {
         reach: reach.clamp(0.0, 1.0),
         pull: pull.clamp(0.0, 1.0),
         pouch: pouch.clamp(0.0, 1.0),
         dropped: true,
         fresh,
+        bolt,
+        ..ReloadMotion::IDLE
     }
 }
 
-/// What is shown of a reload: follows [`reload_motion`] while the reload runs, and eases back
-/// to rest instead of jumping when it is cut short (a weapon switch, sprinting off).
+/// What is shown of a reload: follows it while it runs, and eases back to rest instead of
+/// jumping when it is cut short (a weapon switch).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReloadBlend {
     shown: ReloadMotion,
-    settling: bool,
+    /// Seconds since a reload was cut short.
+    settling: Option<f32>,
+    cut: ReloadMotion,
 }
 
 impl Default for ReloadBlend {
     fn default() -> Self {
         Self {
             shown: ReloadMotion::IDLE,
-            settling: false,
+            settling: None,
+            cut: ReloadMotion::IDLE,
         }
     }
 }
 
 impl ReloadBlend {
-    /// Moves toward the motion at `progress` and returns what to show. `shells` picks the
-    /// shell-by-shell reload instead of a magazine change.
-    pub fn update(&mut self, progress: f32, shells: bool, dt: f32) -> ReloadMotion {
-        let wanted = if shells { shell_motion(progress) } else { reload_motion(progress) };
-        let jump = (wanted.reach - self.shown.reach).abs() > JUMP
-            || (wanted.pull - self.shown.pull).abs() > JUMP
-            || (wanted.pouch - self.shown.pouch).abs() > JUMP;
-        if jump && wanted == ReloadMotion::IDLE {
-            self.settling = true;
+    /// Takes the motion `wanted` now (see [`reload_for`]) and returns what to show.
+    pub fn update(&mut self, wanted: ReloadMotion, dt: f32) -> ReloadMotion {
+        let was = self.shown;
+        let jump = [wanted.reach - was.reach, wanted.pull - was.pull, wanted.pouch - was.pouch, wanted.tilt - was.tilt]
+            .iter()
+            .any(|change| change.abs() > JUMP);
+        if wanted != ReloadMotion::IDLE {
+            self.settling = None;
+        } else if jump && self.settling.is_none() {
+            self.settling = Some(0.0);
+            self.cut = was;
         }
-        if !self.settling || wanted != ReloadMotion::IDLE {
-            self.settling = false;
-            self.shown = wanted;
-            return self.shown;
-        }
-        let keep = (-SETTLE_RATE * dt.max(0.0)).exp();
-        self.shown.reach *= keep;
-        self.shown.pull *= keep;
-        self.shown.pouch *= keep;
-        // A magazine in hand goes back in with the hand; one that was dropped is gone, and
-        // the gun gets a magazine back as the hand returns (the reload did not finish, so the
-        // rounds are what `Armory` says).
-        if self.shown.reach < 0.02 && self.shown.pull < 0.02 && self.shown.pouch < 0.02 {
-            self.shown = ReloadMotion::IDLE;
-            self.settling = false;
-        }
+        self.shown = match self.settling {
+            None => wanted,
+            Some(seconds) => {
+                let seconds = seconds + dt.max(0.0);
+                self.settling = (seconds < SETTLE_SECONDS).then_some(seconds);
+                if self.settling.is_some() {
+                    // A dropped magazine stays gone until the hand is back.
+                    self.cut.faded(1.0 - ramp(seconds, 0.0, SETTLE_SECONDS))
+                } else {
+                    ReloadMotion::IDLE
+                }
+            }
+        };
         self.shown
     }
 }
@@ -224,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn the_motion_is_continuous() {
+    fn the_plain_magazine_change_is_continuous() {
         let mut last = reload_motion(0.0);
         for step in 1..=1000 {
             let now = reload_motion(step as f32 / 1000.0);
@@ -250,23 +375,23 @@ mod tests {
         let mut blend = ReloadBlend::default();
         let dt = 1.0 / 60.0;
         for step in 0..=30 {
-            blend.update(step as f32 / 100.0, false, dt);
+            blend.update(reload_motion(step as f32 / 100.0), dt);
         }
-        let mid = blend.update(0.3, false, dt);
+        let mid = blend.update(reload_motion(0.3), dt);
         assert!(mid.pull > 0.9);
         // Cancelled: the armory reports no reload.
-        let first = blend.update(0.0, false, dt);
+        let first = blend.update(ReloadMotion::IDLE, dt);
         assert!(first.pull > 0.8 && first.reach > 0.8, "snapped back: {first:?}");
         let mut previous = first;
         let mut frames = 0;
-        while blend.update(0.0, false, dt) != ReloadMotion::IDLE {
-            let now = blend.update(0.0, false, 0.0);
+        while blend.update(ReloadMotion::IDLE, dt) != ReloadMotion::IDLE {
+            let now = blend.update(ReloadMotion::IDLE, 0.0);
             assert!(now.reach <= previous.reach + 1e-6);
             previous = now;
             frames += 1;
             assert!(frames < 120, "never settled");
         }
-        assert!(frames > 10, "settled in {frames} frames, which is a snap");
+        assert!(frames > 5, "settled in {frames} frames, which is a snap");
     }
 
     #[test]
@@ -274,25 +399,81 @@ mod tests {
         let mut blend = ReloadBlend::default();
         for step in 0..=100 {
             let p = step as f32 / 100.0;
-            assert_eq!(blend.update(p, false, 1.0 / 60.0), reload_motion(p));
+            assert_eq!(blend.update(reload_motion(p), 1.0 / 60.0), reload_motion(p));
         }
     }
 
     #[test]
     fn the_shotgun_is_fed_one_shell_per_trip_to_the_pouch() {
-        assert_eq!(shell_motion(0.0), ReloadMotion::IDLE);
-        assert_eq!(shell_motion(1.0), ReloadMotion::IDLE);
-        let (mut trips, mut pushes, mut was_pouch, mut was_fresh) = (0, 0, false, false);
-        for step in 1..1000 {
-            let m = shell_motion(step as f32 / 1000.0);
-            // A shell is only ever where the hand is: held, or pushed in from the hand.
-            assert!(m.fresh || m.pull < 1e-3, "a shell without a hand at {step}: {m:?}");
-            let at_pouch = m.pouch > 0.99;
-            trips += usize::from(at_pouch && !was_pouch);
-            pushes += usize::from(was_fresh && !m.fresh);
-            was_pouch = at_pouch;
-            was_fresh = m.fresh;
+        for (missing, trips_wanted) in [(1, 3), (4, 4), (8, 4)] {
+            let empty = missing == 8;
+            let at = |step: i32| shell_motion(step as f32 / 1000.0, missing, empty);
+            assert_eq!((at(0), at(1000)), (ReloadMotion::IDLE, ReloadMotion::IDLE));
+            let (mut trips, mut pushes, mut was_pouch, mut was_fresh) = (0, 0, false, false);
+            for step in 1..1000 {
+                let m = at(step);
+                let at_pouch = m.pouch > 0.99;
+                trips += u32::from(at_pouch && !was_pouch);
+                pushes += u32::from(was_fresh && !m.fresh);
+                was_pouch = at_pouch;
+                was_fresh = m.fresh;
+            }
+            assert_eq!((trips, pushes), (trips_wanted, trips_wanted));
+            assert_eq!((1..1000).any(|s| at(s).bolt > 0.99), empty, "pumped only when empty");
         }
-        assert_eq!((trips, pushes), (SHELL_TRIPS, SHELL_TRIPS));
+    }
+
+    const KINDS: [WeaponKind; WeaponKind::COUNT] = WeaponKind::ALL;
+
+    #[test]
+    fn every_guns_reload_is_continuous_and_ends_at_rest() {
+        for kind in KINDS {
+            // Sampled at 60 frames a second, as it is shown.
+            let frames = (kind.spec().reload_seconds * 60.0) as usize;
+            for empty in [false, true] {
+                let mut last = reload_for(kind, empty, 8, 1e-4);
+                for frame in 1..=frames {
+                    let now = reload_for(kind, empty, 8, frame as f32 / frames as f32);
+                    for (name, a, b, most) in [
+                        ("reach", last.reach, now.reach, 0.21),
+                        ("pull", last.pull, now.pull, 0.3),
+                        ("pouch", last.pouch, now.pouch, 0.21),
+                        ("control", last.control, now.control, 0.25),
+                        ("bolt_hand", last.bolt_hand, now.bolt_hand, 0.21),
+                        ("tilt", last.tilt, now.tilt, 0.1),
+                    ] {
+                        // `control` only matters while the hand is off the fore-end.
+                        let matters = name != "control" || now.reach > 0.01;
+                        assert!(!matters || (a - b).abs() < most, "{kind:?} {name} {a} -> {b} at frame {frame}");
+                        assert!((-1e-5..=1.0 + 1e-5).contains(&b), "{kind:?} {name} {b}");
+                    }
+                    last = now;
+                }
+                assert_eq!(last, ReloadMotion::IDLE);
+            }
+        }
+    }
+
+    #[test]
+    fn only_an_empty_gun_is_charged() {
+        for kind in KINDS {
+            let charged = |empty| (0..500).any(|s| {
+                let m = reload_for(kind, empty, 3, s as f32 / 500.0);
+                m.bolt > 0.9
+            });
+            assert!(charged(true) && !charged(false), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_bolt_moves_only_with_a_hand_on_it() {
+        for kind in [WeaponKind::Awm, WeaponKind::Ak47] {
+            for step in 0..1000 {
+                let m = reload_for(kind, true, 5, step as f32 / 1000.0);
+                // Let go, the AK's flies home by itself.
+                let held = m.bolt_hand > 0.98 || kind == WeaponKind::Ak47 && step > 910;
+                assert!(m.bolt <= 0.0 || held, "{kind:?} {step}: {m:?}");
+            }
+        }
     }
 }

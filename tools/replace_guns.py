@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Rebuilds the AK-47, M1911, Glock 19, P90 and UMP9 so that no Sketchfab Standard model is needed.
+"""Rebuilds the AK-47, M1911, Glock 19 and UMP9 so that no Sketchfab Standard model is needed.
 
     python tools/replace_guns.py polygonal_modern_weapons_collection_1.glb [out_dir]
 
-The AK, 1911 and P90 are cut out of "Polygonal Modern Weapons Collection 1" by Aligned Games
+The AK and 1911 are cut out of "Polygonal Modern Weapons Collection 1" by Aligned Games
 (CC BY 4.0, the same source as the M4, shotgun and AWM). The collection has no Glock and no UMP,
 so those two are our own shapes, painted from the collection's palette.
 
@@ -25,7 +25,6 @@ OUT = Path(__file__).resolve().parent.parent / "crates/zs_game/assets/models"
 CUTS = {
     "wpn_ak47": ((-2712, -2430, -665, -565), (-2608, -2560, -662, -590), 0.00319, (-0.002, 1.928, 8.116)),
     "wpn_m1911": ((668, 736, 1162, 1208), (710, 735, 1164, 1195), 0.00362, (0.0, -4.290, -2.610)),
-    "wpn_p90": ((-2178, -2020, 745, 805), (-2140, -2055, 779, 790), 0.00334, (-0.001, -2.533, 7.072)),
 }
 
 # Palette spots (u, v) in the collection's texture.

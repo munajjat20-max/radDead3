@@ -4,6 +4,9 @@
 //! mesh of tufts, placed by a hash of the spot (the same spot always grows the same tuft).
 //! `tools/make_grass_mask.py` says where grass may grow.
 
+pub mod far_trees;
+pub mod leaves;
+
 use std::collections::HashMap;
 
 use bevy::{
@@ -15,6 +18,7 @@ use bevy::{
     },
 };
 
+use self::leaves::Leaf;
 use crate::map;
 use crate::player::Player;
 use crate::terrain::{HEIGHTFIELD, SPAWN_EAST, SPAWN_SOUTH};
@@ -41,7 +45,7 @@ pub struct GrassPlugin;
 impl Plugin for GrassPlugin {
     fn build(&self, app: &mut App) {
         if map::is_on() {
-            app.add_systems(Update, grow);
+            app.add_plugins((leaves::plugin, far_trees::plugin)).add_systems(Update, grow);
         }
     }
 }
@@ -97,6 +101,8 @@ fn patch_mesh((px, pz): (i32, i32)) -> Option<Mesh> {
             let base = Vec3::new(x, height(east, south) - 0.02, z);
             let tall = 0.18 + 0.3 * size * size;
             let shade = 0.8 + 0.4 * u;
+            // Mostly green, one tuft in five dry.
+            let tint = if turn < 0.2 { [0.17, 0.135, 0.06] } else { [0.075, 0.1, 0.032] };
             // three blades leaning out from one root
             for k in 0..3 {
                 let a = (turn + k as f32 / 3.0) * std::f32::consts::TAU;
@@ -105,8 +111,10 @@ fn patch_mesh((px, pz): (i32, i32)) -> Option<Mesh> {
                 positions.push((base + out * 0.05 - across).to_array());
                 positions.push((base + out * 0.05 + across).to_array());
                 positions.push((base + out * (0.08 + 0.12 * v) + Vec3::Y * tall).to_array());
-                let root = [0.035 * shade, 0.065 * shade, 0.018 * shade, 1.0];
-                colours.extend([root, root, [0.1 * shade, 0.16 * shade, 0.04 * shade, 1.0]]);
+                // The alpha is how far the wind moves the tip (`leaves.wgsl`).
+                let [r, g, b] = tint.map(|c| c * shade);
+                let root = [r * 0.35, g * 0.35, b * 0.35, 0.0];
+                colours.extend([root, root, [r, g, b, 0.1 * tall]]);
             }
         }
     }
@@ -115,11 +123,13 @@ fn patch_mesh((px, pz): (i32, i32)) -> Option<Mesh> {
     }
     // Lit like the ground under them, so a blade is never black from behind.
     let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
+    let uvs = vec![[0.5, 0.0]; positions.len()];
     let indices = Indices::U32((0..positions.len() as u32).collect());
     Some(
         Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
             .with_inserted_indices(indices),
     )
@@ -136,22 +146,11 @@ fn distance(at: zs_core::Vec2, (px, pz): (i32, i32)) -> f32 {
 fn grow(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut material: Local<Option<Handle<StandardMaterial>>>,
+    leaf: Res<Leaf>,
     mut live: Local<HashMap<(i32, i32), Option<Entity>>>,
     player: Single<&Player>,
 ) {
-    let material = material
-        .get_or_insert_with(|| {
-            materials.add(StandardMaterial {
-                perceptual_roughness: 1.0,
-                reflectance: 0.1,
-                double_sided: true,
-                cull_mode: None,
-                ..default()
-            })
-        })
-        .clone();
+    let _span = crate::perf::span("grass");
     let at = player.body.position;
     live.retain(|&patch, entity| {
         let keep = distance(at, patch) <= range() + PATCH;
@@ -170,7 +169,7 @@ fn grow(
     for patch in missing.into_iter().take(SPAWNS_PER_TICK) {
         let entity = patch_mesh(patch).map(|mesh| {
             commands
-                .spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material.clone()), NotShadowCaster))
+                .spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(leaf.0.clone()), NotShadowCaster))
                 .id()
         });
         live.insert(patch, entity);

@@ -5,10 +5,15 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderRef};
 use bevy::ui::{MaterialNode, UiMaterial, UiMaterialPlugin};
 
+use crate::daynight::Clock;
+
 /// New grain this many times a second, like a camera's frame rate.
 const FILM_FPS: f32 = 24.0;
 /// How strong the effect is, from 0 to 1.
 const STRENGTH: f32 = 1.0;
+/// Share of the film's white (the bar and the light specks) left at night: over a dark picture the
+/// daytime amount is a grey veil.
+const NIGHT_WHITE: f32 = 0.12;
 
 /// The shader's uniform (see `assets/shaders/bodycam_film.wgsl`).
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
@@ -46,7 +51,7 @@ fn spawn_film(mut commands: Commands, mut materials: ResMut<Assets<FilmMaterial>
             ..default()
         },
         MaterialNode(materials.add(FilmMaterial {
-            params: Vec4::new(0.0, STRENGTH, 0.0, 0.0),
+            params: Vec4::new(0.0, STRENGTH, 1.0, 0.0),
         })),
         // Under the red damage edges, the buttons and the text.
         GlobalZIndex(-2),
@@ -58,6 +63,7 @@ fn advance_film(
     time: Res<Time>,
     film: Single<&MaterialNode<FilmMaterial>, With<Film>>,
     mut materials: ResMut<Assets<FilmMaterial>>,
+    clock: Res<Clock>,
     mut last: Local<f32>,
 ) {
     let frame = (time.elapsed_secs() * FILM_FPS).floor();
@@ -67,6 +73,7 @@ fn advance_film(
     *last = frame;
     if let Some(material) = materials.get_mut(&film.0) {
         material.params.x = (frame % 2400.0) / FILM_FPS;
+        material.params.z = NIGHT_WHITE.lerp(1.0, clock.daylight());
     }
 }
 

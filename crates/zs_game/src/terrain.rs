@@ -1,8 +1,10 @@
-//! Dramatic island terrain: the 5 km heightfield drawn with one splat-blended dirt shader.
+//! The island's ground: the 5 km heightfield drawn with one shader of five blended layers.
 //!
 //! Off unless the `RADDEAD_TERRAIN` environment variable is set, because the test room has no
-//! map yet. When on, the terrain covers the room's floor and the far ground fades into haze (of
-//! the colour `daynight.rs` gives it for the time of day).
+//! map yet. When on, the terrain covers the room's floor and the far ground fades into the
+//! camera's fog like everything else.
+
+pub(crate) mod water;
 
 use std::collections::HashSet;
 
@@ -12,11 +14,15 @@ use bevy::{
         ImageSamplerDescriptor,
     },
     pbr::{ExtendedMaterial, MaterialExtension, NotShadowCaster},
+    asset::weak_handle,
     prelude::*,
     render::{
         mesh::{Indices, PrimitiveTopology},
         render_asset::RenderAssetUsages,
-        render_resource::{AsBindGroup, Extent3d, ShaderRef, TextureDimension, TextureFormat},
+        render_resource::{
+            AsBindGroup, Extent3d, ShaderRef, TextureDimension, TextureFormat, TextureViewDescriptor,
+            TextureViewDimension,
+        },
     },
 };
 
@@ -35,6 +41,12 @@ pub(crate) const SPAWN_SOUTH: f32 = 2187.0;
 const HAZE: Color = Color::linear_rgb(0.05, 0.052, 0.058);
 
 pub(crate) static HEIGHTFIELD: &[u8] = include_bytes!("../assets/terrain/terrain_heightfield.bin");
+/// Five 256 px layers with mipmaps, made by `tools/nature_ground.py`.
+static GROUND_LAYERS: &[u8] = include_bytes!("../assets/terrain/ground_layers.bin");
+/// Where those layers are among the images, for the ground and the leaves (`grass/leaves.rs`).
+pub(crate) const LAYERS_IMAGE: Handle<Image> = weak_handle!("5c1f0a53-5f0e-4b43-9d0c-8f6a2b7e41d6");
+const LAYER_SIDE: u32 = 256;
+const LAYERS: u32 = 5;
 static SPLAT: &[u8] = include_bytes!("../assets/terrain/terrain_splat_rgba.bin");
 /// Where the drawn land differs from the walked one: the mountain over the road tunnel (a height
 /// per vertex) and the cells left open at its mouths (`hole`). Written by `tools/rework_map.py`.
@@ -63,22 +75,21 @@ pub(crate) type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainExt>
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct TerrainExt {
-    /// x, y = map-frame metres (east, south) of the world origin.
+    /// x, y = map-frame metres (east, south) of the world origin, z = how hard it rains (`weather.rs`).
     #[uniform(100)]
-    origin: Vec4,
+    pub(crate) place: Vec4,
     #[texture(101)]
     #[sampler(102)]
     splat: Handle<Image>,
-    #[texture(103)]
+    #[texture(103, dimension = "2d_array")]
     #[sampler(104)]
-    atlas: Handle<Image>,
+    layers: Handle<Image>,
     #[texture(105)]
     #[sampler(106)]
-    normal: Handle<Image>,
-    /// Colour (linear) the far ground fades to, and in `w` how fast (per metre); `daynight.rs`
-    /// sets both for the time of day.
-    #[uniform(107)]
-    pub(crate) haze: Vec4,
+    noise: Handle<Image>,
+    /// Tree cover, verges, burnt woods and water depth (`tools/nature_ground.py`).
+    #[texture(107)]
+    cover: Handle<Image>,
 }
 
 impl MaterialExtension for TerrainExt {
@@ -98,9 +109,16 @@ impl Plugin for TerrainPlugin {
         if std::env::var_os("RADDEAD_TERRAIN").is_none() && !crate::map::is_on() {
             return;
         }
+        app.world_mut().resource_mut::<Assets<Image>>().insert(&LAYERS_IMAGE, ground_layers());
         app.add_plugins(MaterialPlugin::<TerrainMaterial>::default())
+            .add_plugins(MaterialPlugin::<water::WaterMaterial> {
+                prepass_enabled: false,
+                shadows_enabled: false,
+                ..default()
+            })
             .insert_resource(ClearColor(HAZE))
-            .add_systems(Startup, spawn_terrain);
+            .add_systems(Startup, spawn_terrain)
+            .add_systems(Update, water::adopt);
     }
 }
 
@@ -156,15 +174,39 @@ fn chunk_mesh(h: &[f32], holes: &HashSet<(usize, usize)>, row0: usize, col0: usi
     )
 }
 
-/// Repeating, pixel-sharp sampling for the tiling textures.
-fn tiling(settings: &mut ImageLoaderSettings) {
+/// Loads a picture of numbers (not colours) that repeats.
+pub(crate) fn tiling(settings: &mut ImageLoaderSettings) {
+    settings.is_srgb = false;
     settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
-        mag_filter: ImageFilterMode::Nearest,
-        min_filter: ImageFilterMode::Nearest,
+        ..ImageSamplerDescriptor::linear()
+    });
+}
+
+/// The five ground layers with their mipmaps: sharp texels close by, smooth far off.
+fn ground_layers() -> Image {
+    let mut image = Image::new_uninit(
+        Extent3d { width: LAYER_SIDE, height: LAYER_SIDE, depth_or_array_layers: LAYERS },
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_descriptor.mip_level_count = LAYER_SIDE.ilog2() + 1;
+    image.data = Some(GROUND_LAYERS.to_vec());
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
         ..default()
     });
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Nearest,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    image
 }
 
 fn spawn_terrain(
@@ -172,9 +214,10 @@ fn spawn_terrain(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<TerrainMaterial>>,
-    mut standard: ResMut<Assets<StandardMaterial>>,
+    mut waters: ResMut<Assets<water::WaterMaterial>>,
     assets: Res<AssetServer>,
 ) {
+    let _span = crate::perf::span("spawn_terrain");
     let mut h = heights();
     let holes = cover_tunnel(&mut h);
     let splat = images.add(Image::new(
@@ -195,33 +238,22 @@ fn spawn_terrain(
             ..default()
         },
         extension: TerrainExt {
-            origin: Vec4::new(SPAWN_EAST, SPAWN_SOUTH, 0.0, 0.0),
+            place: Vec4::new(SPAWN_EAST, SPAWN_SOUTH, 0.0, 0.0),
             splat,
-            atlas: assets.load_with_settings("terrain/terrain_atlas.png", tiling),
-            normal: assets.load_with_settings("terrain/terrain_dirt_normal.png", tiling),
-            haze: Vec4::new(0.05, 0.052, 0.058, 0.0045),
+            layers: LAYERS_IMAGE,
+            noise: assets.load_with_settings("terrain/ground_noise.png", tiling),
+            cover: assets.load_with_settings("terrain/land_cover.png", tiling),
         },
     });
-
-    // The sea, the rivers and the lakes: one sheet at the level the player swims at (`map.rs`).
-    if crate::map::is_on() {
-        commands.spawn((
-            Mesh3d(meshes.add(Plane3d::default().mesh().size(8000.0, 8000.0))),
-            MeshMaterial3d(standard.add(StandardMaterial {
-                base_color: Color::linear_rgba(0.012, 0.045, 0.06, 0.82),
-                perceptual_roughness: 0.12,
-                alpha_mode: AlphaMode::Blend,
-                ..default()
-            })),
-            NotShadowCaster,
-        ));
-    }
 
     // Lay the ground 4 cm over the room's floor at the spawn point, so the dirt hides the grey floor without fighting it.
     let spawn_height = h[(SPAWN_SOUTH / CELL).round() as usize * GRID + (SPAWN_EAST / CELL).round() as usize];
     // map mode: world y is the absolute land height; test-room mode: sit just above the floor.
     let lift = if crate::map::is_on() { 0.0 } else { -spawn_height + 0.04 };
     let offset = Vec3::new(-SPAWN_EAST, lift, -SPAWN_SOUTH);
+    if crate::map::is_on() {
+        water::spawn(&mut commands, &mut meshes, &mut waters, &assets, &h, offset);
+    }
     commands
         .spawn((Transform::from_translation(offset), Visibility::default()))
         .with_children(|parent| {

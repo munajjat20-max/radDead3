@@ -1,12 +1,12 @@
 //! Developer mode: the debug text (`hud.rs`) plus every current setting on screen, for play testing.
 //! Switched on in the settings screen.
 
-use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use zs_core::Held;
 
 use crate::hud::Hud;
+use crate::perf::FrameStats;
 use crate::player::Player;
 use crate::settings::{Screen, Setting, Settings};
 use crate::shared::{MoveConfigRes, SwayConfigRes};
@@ -66,7 +66,8 @@ fn show_or_hide(
 
 fn update_text(
     time: Res<Time<Real>>,
-    diagnostics: Res<DiagnosticsStore>,
+    stats: Res<FrameStats>,
+    entities: Query<()>,
     screen: Res<Screen>,
     settings: Res<Settings>,
     look: Res<LookScale>,
@@ -82,10 +83,6 @@ fn update_text(
         return;
     }
     *since = 0.0;
-    let frame_ms = diagnostics
-        .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
-        .and_then(|d| d.smoothed())
-        .unwrap_or(0.0);
     let (s, m) = (&sway.0, &movement.0);
     let gun_sway = match player.armory.equipped() {
         Held::Gun(kind) => format!("{:.2}", kind.spec().class.sway_scale()),
@@ -93,8 +90,9 @@ fn update_text(
     };
     let rows = [
         "DEVELOPER".to_string(),
+        stats.line(entities.iter().len()),
         format!(
-            "screen {:?}  {}  {:.0}x{:.0}  {frame_ms:.1} ms",
+            "screen {:?}  {}  {:.0}x{:.0}  quality {}",
             *screen,
             if cfg!(target_os = "android") {
                 "android"
@@ -102,7 +100,8 @@ fn update_text(
                 "desktop"
             },
             window.width(),
-            window.height()
+            window.height(),
+            Setting::Quality.show(&settings, &look)
         ),
         format!(
             "look touch {}  mouse {}",

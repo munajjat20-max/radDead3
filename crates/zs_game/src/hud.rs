@@ -197,7 +197,7 @@ pub fn update_rec_stamp(time: Res<Time>, mut text: Single<&mut Text, With<RecSta
 }
 
 /// This app's resident memory in megabytes (Linux and Android only; 0 elsewhere).
-fn resident_megabytes() -> u64 {
+pub fn resident_megabytes() -> u64 {
     let pages: u64 = std::fs::read_to_string("/proc/self/statm")
         .ok()
         .and_then(|text| text.split_whitespace().nth(1)?.parse().ok())

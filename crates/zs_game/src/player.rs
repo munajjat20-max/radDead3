@@ -15,12 +15,13 @@ use bevy::prelude::*;
 use bevy::render::view::{NoFrustumCulling, RenderLayers};
 use bevy::window::{CursorGrabMode, PrimaryWindow};
 use zs_core::fp_rig::{self, BodyState, Feet, Grip, HandGoal, RigInput, StanceMix};
+use zs_core::gun_action::{self, GunCycle, Swap};
 use zs_core::math3 as m3;
 use zs_core::soldier_data as soldier;
 use zs_core::weapon_hold;
 use zs_core::{
-    Aim, Armory, Bodycam, Gait, Hand, HandSway, HeadBob, Held, MoveInput, PlayerBody, ReloadBlend,
-    ReloadMotion, SightOutput, SwayInput, Vec2 as Ground, Viewport, WeaponClass, WeaponSway,
+    Aim, Armory, Bodycam, EyeLevel, Gait, Hand, HandSway, HeadBob, Held, MoveInput, PlayerBody, ReloadBlend,
+    ReloadMotion, SightOutput, SwayInput, Vec2 as Ground, Viewport, WeaponSway,
 };
 
 use crate::shared::{ArenaRes, MAX_STEP_SECONDS, MoveConfigRes, NoiseBus, SwayConfigRes};
@@ -33,8 +34,6 @@ pub const EYE_HEIGHT: f32 = 1.65;
 /// How fast ducking and lying down move you (of walking).
 const CROUCH_SPEED: f32 = 0.55;
 const PRONE_SPEED: f32 = 0.25;
-/// How fast the camera drops or rises between stances, in metres per second.
-const STANCE_RATE: f32 = 4.0;
 /// From the eyes to the top of the helmet, in metres: the body is this much taller than the
 /// camera is high, for doorways and ceilings.
 const HEAD_ABOVE_EYES: f32 = 0.155;
@@ -136,8 +135,13 @@ pub struct SoldierBones(pub [Entity; soldier::BONE_COUNT]);
 pub struct SoldierRig {
     feet: Feet,
     hand_weight: [f32; 2],
+    /// The fingers as shown last frame: they close and open instead of snapping between grips.
+    fingers: Option<[[m3::Quat; 15]; 2]>,
     /// The posed skeleton in player space, from the last frame posed.
     pub posed: Option<[m3::Pose; soldier::BONE_COUNT]>,
+    /// The gun in hand relative to the right hand bone, while that hand is off the grip to work
+    /// the bolt. `None` while it holds the grip, which decides where the gun is.
+    pub gun_off_hand: Option<m3::Pose>,
 }
 
 /// Radians turned per pixel of mouse movement.
@@ -161,6 +165,10 @@ pub const FIELD_OF_VIEW_DEGREES: f32 = 80.0;
 const HAND_REST_RIGHT: Vec3 = Vec3::new(0.19, -0.2, -0.31);
 /// How fast a hand takes hold of or lets go of the gun, per second.
 const HAND_GRAB_RATE: f32 = 9.0;
+/// How fast the fingers change from one grip to another, per second.
+const FINGER_RATE: f32 = 16.0;
+/// How far empty hands drop out of view while a gun is drawn or put away, in metres.
+const HANDS_LOWERED: f32 = 0.35;
 
 /// Where `hand` rests, relative to the camera.
 fn hand_rest(hand: Hand) -> Vec3 {
@@ -195,7 +203,11 @@ pub struct Player {
     pub sight: SightOutput,
     /// The magazine change as it is shown (eased back when a reload is cut short).
     pub reload_blend: ReloadBlend,
+    /// The reload with the bolt, slide or pump working after a shot on top.
     pub reload_shown: ReloadMotion,
+    pub gun_cycle: GunCycle,
+    /// Carries the hands over from one gun to the next.
+    pub swap: Swap,
 }
 
 /// One hand's goal in front of the camera. Its `Transform` (a child of the camera) is where
@@ -262,6 +274,8 @@ pub fn spawn_player(mut commands: Commands, assets: Res<AssetServer>, arena: Res
                 stance_mix: StanceMix::default(),
                 reload_blend: ReloadBlend::default(),
                 reload_shown: ReloadMotion::IDLE,
+                gun_cycle: GunCycle::default(),
+                swap: Swap::default(),
             },
             Transform::from_xyz(start.x, 0.0, start.y),
             Visibility::default(),
@@ -404,10 +418,11 @@ pub fn drive_player(
     eyes: Res<StanceEyes>,
     touch_walk: Res<TouchWalk>,
     mut noise: ResMut<NoiseBus>,
-    mut eye: Local<Option<f32>>,
+    mut eye: Local<Option<EyeLevel>>,
     mut player: Single<(&mut Player, &mut Transform), Without<PlayerCamera>>,
     mut camera: Single<&mut Transform, With<PlayerCamera>>,
 ) {
+    let _span = crate::perf::span("drive_player");
     let dt = time.delta_secs().min(MAX_STEP_SECONDS);
     let (player, transform) = &mut *player;
 
@@ -497,11 +512,10 @@ pub fn drive_player(
         Stance::Prone => PRONE_SPEED,
     };
     let target_eye = eyes.of(stance);
-    let current_eye = eye.get_or_insert(EYE_HEIGHT);
-    *current_eye += (target_eye - *current_eye).clamp(-STANCE_RATE * dt, STANCE_RATE * dt);
+    let current_eye = eye.get_or_insert(EyeLevel::at(EYE_HEIGHT)).update(target_eye, dt);
     // Doorways, ceilings and stairwells are checked against the body as it is now.
     player.body.set_body_height(current_eye.max(target_eye) + HEAD_ABOVE_EYES);
-    player.stance_mix = eyes.mix_at(*current_eye);
+    player.stance_mix = eyes.mix_at(current_eye);
     let standing = stance == Stance::Stand;
     wish = wish * stance_speed;
     let jump = keys.pressed(KeyCode::Space) && standing;
@@ -548,7 +562,7 @@ pub fn drive_player(
     // The head turns about the neck: looking down brings the eyes forward and down, as the
     // soldier's skeleton does, so the camera stays inside his head.
     let head = from_m3(fp_rig::eye_offset(player.stance_mix, player.pitch));
-    camera.translation = Vec3::new(bob.lateral, *current_eye + bob.vertical, 0.0) + head;
+    camera.translation = Vec3::new(bob.lateral, current_eye + bob.vertical + player.bodycam.landing_dip(), 0.0) + head;
     camera.rotation = Quat::from_euler(EulerRot::YXZ, 0.0, player.pitch, bob.roll);
 }
 
@@ -556,29 +570,43 @@ pub fn drive_player(
 /// sprint pump, jump lift, turn lag). With a gun, it follows the gun and closes round it; the
 /// pistols' support hand lets go while sprinting, and the arm drops to the side.
 pub fn animate_hands(
-    player: Single<&Player>,
+    mut player: Single<&mut Player>,
     pivot: Single<&Transform, With<WeaponPivot>>,
     mut hands: Query<(&HandRig, &mut Transform, &mut HandHold), Without<WeaponPivot>>,
 ) {
+    let held = player.armory.equipped();
+    let raise = player.armory.raise();
+    let shown = player.reload_shown;
+    let palms = match held {
+        Held::Gun(kind) => {
+            [gun_action::left_palm(kind, shown), gun_action::right_palm(kind, shown)].map(|palm| pose_of(&pivot) * palm)
+        }
+        Held::Hands => [Hand::Left, Hand::Right].map(|hand| {
+            let pose = player.sway.pose(hand);
+            let down = Vec3::Y * HANDS_LOWERED * (1.0 - raise * raise * (3.0 - 2.0 * raise));
+            m3::Pose::new(
+                m3::Quat::from_euler_yxz(pose.yaw, pose.pitch, pose.roll),
+                to_m3(hand_rest(hand) + Vec3::new(pose.x, pose.y, pose.z) - down),
+            )
+        }),
+    };
+    let palms = player.swap.update(held, palms, raise);
     for (rig, mut transform, mut hold) in &mut hands {
-        if let Held::Gun(kind) = player.armory.equipped() {
+        let palm = palms[usize::from(rig.0 == Hand::Right)];
+        transform.translation = from_m3(palm.position);
+        transform.rotation = quat_from_m3(palm.rotation);
+        if let Held::Gun(kind) = held {
             let gun = weapon_hold::hold(kind);
-            let placement = match rig.0 {
-                Hand::Right => gun.right_hand,
-                Hand::Left => weapon_hold::left_palm(kind, player.reload_shown),
-            };
-            let palm = pose_of(&pivot) * placement.pose();
-            transform.translation = from_m3(palm.position);
-            transform.rotation = quat_from_m3(palm.rotation);
             let sprint = player.bodycam.sprint_blend().clamp(0.0, 1.0);
-            hold.weight = if rig.0 == Hand::Left && gun.one_hand_sprint && player.reload_shown.reach <= 0.0 {
+            hold.weight = if rig.0 == Hand::Left && gun.one_hand_sprint && shown.reach <= 0.0 {
                 1.0 - sprint
             } else {
                 1.0
             };
-            hold.grip = match (rig.0, kind.class()) {
-                (Hand::Right, WeaponClass::Pistol) => Grip::Pistol,
-                _ => Grip::Gripping,
+            hold.grip = if rig.0 == Hand::Left && player.reload_shown.reach > 0.0 {
+                Grip::Gripping
+            } else {
+                Grip::Gun(kind)
             };
             hold.slide = if rig.0 == Hand::Left {
                 pivot.rotation * Vec3::new(0.0, 0.0, gun.support_slide)
@@ -587,12 +615,21 @@ pub fn animate_hands(
             };
             continue;
         }
-        let pose = player.sway.pose(rig.0);
-        transform.translation = hand_rest(rig.0) + Vec3::new(pose.x, pose.y, pose.z);
-        transform.rotation = Quat::from_euler(EulerRot::YXZ, pose.yaw, pose.pitch, pose.roll);
         hold.weight = 1.0;
         hold.grip = Grip::Relaxed;
         hold.slide = Vec3::ZERO;
+    }
+}
+
+/// Closes and opens the fingers in `locals` toward their new grip from how they were `shown`.
+fn ease_fingers(shown: &mut Option<[[m3::Quat; 15]; 2]>, locals: &mut [m3::Quat; soldier::BONE_COUNT], dt: f32) {
+    let follow = 1.0 - (-FINGER_RATE * dt).exp();
+    let shown = shown.get_or_insert_with(|| soldier::FINGERS.map(|side| side.map(|bone| locals[bone])));
+    for (hand, side) in shown.iter_mut().zip(&soldier::FINGERS) {
+        for (finger, &bone) in hand.iter_mut().zip(side) {
+            *finger = finger.slerp(locals[bone], follow);
+            locals[bone] = *finger;
+        }
     }
 }
 
@@ -605,10 +642,12 @@ pub fn pose_soldier(
     arena: Res<ArenaRes>,
     player: Single<&Player>,
     camera: Single<&Transform, (With<PlayerCamera>, Without<SoldierBones>)>,
+    pivot: Single<&Transform, (With<WeaponPivot>, Without<SoldierBones>)>,
     hands: Query<(&HandRig, &Transform, &HandHold), Without<SoldierBones>>,
     mut body: Single<(&SoldierBones, &mut SoldierRig)>,
-    mut bones: Query<&mut Transform, (Without<PlayerCamera>, Without<HandRig>, Without<Player>)>,
+    mut bones: Query<&mut Transform, (Without<PlayerCamera>, Without<HandRig>, Without<Player>, Without<WeaponPivot>)>,
 ) {
+    let _span = crate::perf::span("pose_soldier");
     let dt = time.delta_secs().min(MAX_STEP_SECONDS);
     let (bone_entities, rig) = &mut *body;
     let camera_pose = pose_of(&camera);
@@ -648,7 +687,7 @@ pub fn pose_soldier(
         }
         Held::Hands => 0.0,
     };
-    let out = fp_rig::solve(&RigInput {
+    let mut out = fp_rig::solve(&RigInput {
         stance: player.stance_mix,
         pitch: player.pitch,
         eye: to_m3(camera.translation),
@@ -659,6 +698,11 @@ pub fn pose_soldier(
         stride: walker.stride_cycle(),
         swing: (walker.speed() / 4.6).clamp(0.0, 1.0),
     });
+
+    ease_fingers(&mut rig.fingers, &mut out.locals, dt);
+    let right_hand = out.globals[soldier::ARMS[1][3]];
+    rig.gun_off_hand =
+        (player.reload_shown.bolt_hand > 0.0).then(|| right_hand.inverse() * camera_pose * pose_of(&pivot));
 
     for (i, &entity) in bone_entities.0.iter().enumerate() {
         let Ok(mut transform) = bones.get_mut(entity) else {

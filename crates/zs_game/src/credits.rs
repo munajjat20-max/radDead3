@@ -25,7 +25,7 @@ pub const CREDITS: &[Credit] = &[
         name: "Polygonal Modern Weapons Collection 1",
         author: "Aligned Games",
         license: CC_BY,
-        used_for: "M4, shotgun, AWM, AK-47, M1911 and P90 (split out, re-centred and scaled)",
+        used_for: "M4, shotgun, AWM, AK-47 and M1911 (split out, re-centred and scaled)",
     },
     Credit {
         name: "Glock 19 and UMP9",
@@ -89,15 +89,9 @@ pub const CREDITS: &[Credit] = &[
     },
     Credit {
         name: "Sound effects",
-        author: "elevenlabs.io and Noise Alchemy",
-        license: "Generated audio",
-        used_for: "Guns, reloads, female zombie voices, footsteps, doors, ambience, menu clicks",
-    },
-    Credit {
-        name: "Male zombie voices and indoor (room) sound versions",
-        author: "Wans",
+        author: "RadDead",
         license: "Own work",
-        used_for: "Zombie voices and the indoor gunshots",
+        used_for: "Guns, reloads, zombie voices, hits, footsteps, ambience, menu clicks",
     },
     Credit {
         name: "Menu music",

@@ -13,11 +13,11 @@ use std::f32::consts::FRAC_PI_2;
 
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, PrimaryWindow};
-use zs_core::throwable::{Kind, RELEASE_AT, THROW_SECONDS, Thrown, throw_pose};
-use zs_core::{Hand, Held, Noise};
+use zs_core::throwable::{Kind, RELEASE_AT, RELOADED_AT, THROW_SECONDS, Thrown, throw_pose};
+use zs_core::{Grip, Hand, Held, Noise};
 
 use crate::fx::{self, Burst, Stuff};
-use crate::player::{EYE_HEIGHT, HandRig, Player};
+use crate::player::{EYE_HEIGHT, HandHold, HandRig, Player};
 use crate::props::{self, BRICK_REST, ThrowAssets};
 use crate::shared::{ArenaRes, MAX_STEP_SECONDS, NoiseBus, SurfaceShot, ZombieConfigRes};
 use crate::zombies::ZombieBrain;
@@ -37,8 +37,15 @@ const SHRINK_SECONDS: f32 = 0.6;
 const HOLD_OFFSET: Vec3 = Vec3::new(-0.03, 0.1, -0.1);
 /// Seconds to bring the hand up.
 const RAISE_SECONDS: f32 = 0.25;
-/// Where the item sits in the hand, in the hand's own space. Tune with the hand model.
-const IN_HAND: Vec3 = Vec3::new(0.0, 0.03, -0.09);
+/// Where the item sits in the hand, in the hand's own space (fingers toward -z, thumb up, the
+/// palm facing -x): against the palm, a brick lying along the fingers, a bottle upright.
+fn in_hand(kind: Kind) -> Transform {
+    let turn = match kind {
+        Kind::Brick => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(FRAC_PI_2),
+        Kind::Bottle => Quat::IDENTITY,
+    };
+    Transform::from_xyz(-0.055, 0.0, -0.045).with_rotation(turn)
+}
 
 /// A throw in the air.
 #[derive(Component)]
@@ -58,8 +65,10 @@ pub struct Resting {
 #[derive(Resource, Default)]
 pub struct Holding {
     kind: Option<Kind>,
+    /// What it is about to be: the hand first goes down with the old thing.
+    wanted: Option<Kind>,
     item: Option<Entity>,
-    /// 0 when it has just been taken out, 1 when the hand is fully up.
+    /// 0 with the hand down, 1 with the hand fully up.
     raise: f32,
     /// Seconds into the throw, if one is under way.
     swing: Option<f32>,
@@ -110,45 +119,54 @@ pub fn hold_and_throw(
 ) {
     let dt = time.delta_secs().min(MAX_STEP_SECONDS);
     holding.cooldown = (holding.cooldown - dt).max(0.0);
-    holding.raise = (holding.raise + dt / RAISE_SECONDS).min(1.0);
 
-    let wanted = if keys.just_pressed(KeyCode::KeyG) {
+    let pressed = if keys.just_pressed(KeyCode::KeyG) {
         Some(Kind::Brick)
     } else if keys.just_pressed(KeyCode::KeyB) {
         Some(Kind::Bottle)
     } else {
         None
     };
-    let put_away = NUMBER_KEYS.iter().any(|key| keys.just_pressed(*key));
-    if put_away || wanted.is_some() {
+    if NUMBER_KEYS.iter().any(|key| keys.just_pressed(*key)) {
+        holding.wanted = None;
+    } else if pressed.is_some() {
+        // The same key again puts it away.
+        holding.wanted = pressed.filter(|_| holding.wanted != pressed);
+        if holding.wanted.is_some() {
+            player.armory.select(Held::Hands);
+        }
+    }
+
+    // The hand comes up once the gun is away, and goes down before what it holds changes.
+    let up = holding.kind.is_some() && holding.kind == holding.wanted && player.armory.equipped() == Held::Hands;
+    let step = dt / RAISE_SECONDS;
+    holding.raise = (holding.raise + if up { step } else { -step }).clamp(0.0, 1.0);
+    let hands_free = player.armory.equipped() == Held::Hands;
+    if holding.kind != holding.wanted && (holding.raise <= 0.0 || !hands_free) {
         if let Some(item) = holding.item.take() {
             commands.entity(item).try_despawn();
         }
-        let same = holding.kind == wanted;
         holding.kind = None;
         holding.swing = None;
-        if let (Some(kind), false) = (wanted, same) {
-            let hand = rigs.iter().find(|(_, rig)| rig.0 == Hand::Right);
-            if let Some((hand, _)) = hand {
-                player.armory.select(Held::Hands);
-                holding.kind = Some(kind);
-                holding.raise = 0.0;
-                let item = props::spawn_item(
-                    &mut commands,
-                    &assets,
-                    kind,
-                    Transform::from_translation(IN_HAND).with_rotation(Quat::from_rotation_x(-0.4)),
-                );
-                commands.entity(hand).add_child(item);
-                holding.item = Some(item);
-            }
-        }
+    }
+    let hand = rigs.iter().find(|(_, rig)| rig.0 == Hand::Right);
+    if let (None, Some(kind), true, Some((hand, _))) = (holding.kind, holding.wanted, hands_free && holding.raise <= 0.0, hand) {
+        let item = props::spawn_item(
+            &mut commands,
+            &assets,
+            kind,
+            in_hand(kind),
+        );
+        commands.entity(hand).add_child(item);
+        holding.kind = Some(kind);
+        holding.item = Some(item);
+    }
+    if !up {
         return;
     }
 
     let grabbed = window.cursor_options.grab_mode != CursorGrabMode::None;
-    if holding.kind.is_some()
-        && holding.swing.is_none()
+    if holding.swing.is_none()
         && holding.cooldown <= 0.0
         && mouse.just_pressed(MouseButton::Left)
         && grabbed
@@ -184,8 +202,8 @@ pub fn advance_throw(
         commands.entity(flying).add_child(shape);
     }
     if let Some(mut item) = item {
-        // Gone from the hand from the release until the arm is nearly back.
-        let empty = (RELEASE_AT..0.85).contains(&progress);
+        // Gone from the hand from the release until the hand is out of view.
+        let empty = (RELEASE_AT..RELOADED_AT).contains(&progress);
         item.set_if_neq(if empty { Visibility::Hidden } else { Visibility::Inherited });
     }
     if progress >= 1.0 {
@@ -195,19 +213,22 @@ pub fn advance_throw(
 
 /// Places the right hand: brought up while it holds something, and through the throw's motion.
 /// Runs after `animate_hands`, which puts the hands at rest every frame.
-pub fn pose_hands(holding: Res<Holding>, mut hands: Query<(&HandRig, &mut Transform)>) {
-    if holding.kind.is_none() {
+pub fn pose_hands(holding: Res<Holding>, mut hands: Query<(&HandRig, &mut Transform, &mut HandHold)>) {
+    if holding.raise <= 0.0 {
         return;
     }
-    for (rig, mut transform) in &mut hands {
+    for (rig, mut transform, mut hold) in &mut hands {
         if rig.0 != Hand::Right {
             continue;
         }
+        // Closed round it, and open from the moment it is let go until the next one.
+        let empty = holding.swing.is_some_and(|s| (RELEASE_AT..RELOADED_AT).contains(&(s / THROW_SECONDS)));
+        hold.grip = if empty { Grip::Relaxed } else { Grip::Gripping };
         let eased = holding.raise * holding.raise * (3.0 - 2.0 * holding.raise);
         transform.translation += HOLD_OFFSET * eased;
         if let Some(seconds) = holding.swing {
             let pose = throw_pose(seconds / THROW_SECONDS);
-            transform.translation += Vec3::new(pose.offset[0], pose.offset[1], -pose.offset[2]);
+            transform.translation += Vec3::from_array(pose.offset);
             transform.rotation *= Quat::from_rotation_x(pose.tilt);
         }
     }
@@ -220,7 +241,7 @@ pub fn show_landing(
     player: Single<&Player>,
     mut gizmos: Gizmos,
 ) {
-    let (Some(kind), None) = (holding.kind, holding.swing) else {
+    let (Some(kind), None, true) = (holding.kind, holding.swing, holding.raise >= 1.0) else {
         return;
     };
     let points = throw_from(&player, kind).preview(&arena.0, 0.04, 250);

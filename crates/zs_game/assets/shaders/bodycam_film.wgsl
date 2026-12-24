@@ -3,6 +3,7 @@
 #import bevy_ui::ui_vertex_output::UiVertexOutput
 
 // x: time in seconds, already stepped to the film's frame rate. y: overall strength (0..1).
+// z: how much of the white it adds is left (less at night).
 @group(1) @binding(0) var<uniform> params: vec4<f32>;
 
 // How much of the first build's grain is left (0.4 = 60% less).
@@ -40,7 +41,7 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
 
     // A faint bar that rolls down the picture.
     let roll = fract(in.uv.y - t * 0.11);
-    out = over(out, vec3<f32>(1.0), smoothstep(0.0, 0.5, roll) * smoothstep(1.0, 0.5, roll) * 0.035);
+    out = over(out, vec3<f32>(1.0), smoothstep(0.0, 0.5, roll) * smoothstep(1.0, 0.5, roll) * 0.035 * params.z);
 
     // Grain, like the first RadDead build: big dark specks on a 427 by 240 grid, a few light
     // ones, four looping frames at about 11 a second. It darkens and dirties the picture.
@@ -52,7 +53,7 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     if (r < 0.60) {
         out = over(out, vec3<f32>(0.0), k * 0.43 * GRAIN);
     } else if (r < 0.68) {
-        out = over(out, vec3<f32>(1.0), k * 0.16 * GRAIN);
+        out = over(out, vec3<f32>(1.0), k * 0.16 * GRAIN * params.z);
     }
 
     // Now and then a thin horizontal glitch line.
@@ -60,7 +61,7 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     if (hash(vec2<f32>(slot, 7.0)) > 0.8) {
         let at = hash(vec2<f32>(slot, 3.0));
         if (abs(in.uv.y - at) < 0.0015) {
-            out = over(out, vec3<f32>(1.0), 0.12);
+            out = over(out, vec3<f32>(1.0), 0.12 * params.z);
         }
     }
 

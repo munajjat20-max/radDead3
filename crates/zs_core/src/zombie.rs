@@ -232,6 +232,9 @@ pub struct Zombie {
     path: VecDeque<Vec2>,
     path_goal: Option<Vec2>,
     repath_timer: f32,
+    /// Whether it may plan a route this tick, and whether it did (see [`Zombie::allow_route`]).
+    may_route: bool,
+    routed: bool,
     state_time: f32,
     since_seen: f32,
     /// How far this zombie hears compared with an ordinary one (1 is ordinary).
@@ -276,6 +279,8 @@ impl Zombie {
             path: VecDeque::new(),
             path_goal: None,
             repath_timer: 0.0,
+            may_route: true,
+            routed: false,
             state_time: 0.0,
             since_seen: 0.0,
         }
@@ -361,6 +366,19 @@ impl Zombie {
         self.velocity = Vec2::new(0.0, 0.0);
         self.path.clear();
         self.path_goal = None;
+    }
+
+    /// Says whether the next [`Zombie::think`] may plan a route. Planning is the dear part of
+    /// thinking, and a shot makes a whole crowd want one at once; a zombie that has to wait
+    /// follows the route it has and plans as soon as it is let.
+    pub fn allow_route(&mut self, allowed: bool) {
+        self.may_route = allowed;
+        self.routed = false;
+    }
+
+    /// Whether the last [`Zombie::think`] planned a route.
+    pub fn routed(&self) -> bool {
+        self.routed
     }
 
     /// Whether the zombie has died. A dead zombie never gets up.
@@ -890,7 +908,8 @@ impl Zombie {
         let goal_moved = self
             .path_goal
             .is_none_or(|goal| goal.distance(target) > REPATH_GOAL_DRIFT);
-        if self.repath_timer <= 0.0 || goal_moved {
+        if self.may_route && (self.repath_timer <= 0.0 || goal_moved) {
+            self.routed = true;
             self.path = nav
                 .find_path(self.position, target)
                 .unwrap_or_default()
@@ -915,5 +934,35 @@ impl Zombie {
         }
         let step = (next - self.position).clamp_length_max(speed * self.speed_scale * self.mobility() * dt);
         self.position = arena.resolve_circle(self.position + step, self.radius(config));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_zombie_told_to_wait_plans_its_route_as_soon_as_it_may() {
+        let arena = Arena::test_room();
+        let nav = NavGrid::build(&arena, 0.5, 0.45);
+        let config = ZombieConfig::default();
+        let mut zombie = Zombie::new(Vec2::new(0.0, 15.0), 0.0);
+        let noise = [Noise { position: Vec2::new(8.0, 15.0), radius: 60.0 }];
+        let loud = Stimuli { player: Vec2::new(-19.0, -19.0), noises: &noise };
+        let quiet = Stimuli { noises: &[], ..loud };
+        zombie.allow_route(false);
+        zombie.think(loud, &config, &arena, &nav, 0.1);
+        for _ in 0..10 {
+            zombie.think(quiet, &config, &arena, &nav, 0.1);
+        }
+        assert_eq!(zombie.state, ZombieState::Investigate);
+        assert!(!zombie.routed());
+        assert_eq!(zombie.position, Vec2::new(0.0, 15.0), "no route yet");
+        zombie.allow_route(true);
+        for _ in 0..20 {
+            zombie.think(quiet, &config, &arena, &nav, 0.1);
+        }
+        assert!(zombie.routed());
+        assert!(zombie.position.x > 0.3, "on its way");
     }
 }

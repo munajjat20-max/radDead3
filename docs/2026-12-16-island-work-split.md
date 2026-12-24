@@ -28,6 +28,8 @@ Spec: `RadDead_Master_Island_Development_Report_v2_Blender_Assets.docx`. This is
 
 > **Draw load (2026-12-17).** `map_visuals.rs`: trees, bushes, debris and rocks are merged per 128 m square and material when the square spawns (forest spots went from ~9,000 entities to ~300, same picture); house furniture (`Int_` kinds) is drawn within 80 m on phone (120 m desktop); buildings within 320 m on phone (420 m desktop). Worst spots by count within range: City A ~1,900 entities and ~1.0M triangles (before culling), forests ~300 entities and ~0.6M. Still to measure on the phone.
 
+> **Built world (2026-12-24).** Buildings, landmarks and props now come from `tools/world_kit.py` (a small mesh builder with vertex colours and hidden faces left out) and four neutral textures drawn by `tools/world_textures.py`. `add_blocks.py` has three looks per block, `add_services.py` furnished services, `world_landmarks.py` the port, airport, quarry, timber, army and prison models, `world_props.py` vehicles and street kit. The whole chain runs with `python tools/build_map.py`. New steps, in this order after `forests.py`: `world_streets.py` (pavements in `map_roads.glb`, shopfronts, alleys, yards, clock tower, water tower, churches), `world_scenes.py` (17 story scenes, `Sc_` nodes) and `world_variants.py` (paint schemes "~b" and "~c" per house, one material per texture). Tints are vertex colours and some are above 1.0: do not clamp them. City A 995k to 874k triangles in range, materials 74 to 38. Not measured on a phone.
+
 ## Where the game is today (checked in the repo)
 
 | Area | Today | Report wants |

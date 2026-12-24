@@ -10,11 +10,13 @@ use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::window::{CursorGrabMode, PrimaryWindow};
 use zs_core::fp_rig::{self, Grip};
+use zs_core::gun_action;
+use zs_core::math3 as m3;
 use zs_core::soldier_data as soldier;
 use zs_core::weapon_hold;
 use zs_core::{
-    BodycamInput, Held, Noise, SightInput, SprintPose, Vec2 as Ground, Viewport, WeaponClass,
-    WeaponKind,
+    BodycamInput, BodycamPose, Held, Noise, ReloadMotion, SightInput, SprintPose, Vec2 as Ground, Viewport, WeaponClass,
+    WeaponKind, reload_for,
 };
 
 use crate::player::{FIELD_OF_VIEW_DEGREES, PITCH_LIMIT, Player, PlayerCamera, SoldierRig};
@@ -22,6 +24,11 @@ use crate::shared::{GunSound, MAX_STEP_SECONDS, NoiseBus, SightRay, SwayConfigRe
 
 /// How far into the sprint tuck the gun may be and still fire (0 ready, 1 tucked).
 const MAX_SPRINT_BLEND_TO_FIRE: f32 = 0.3;
+
+/// How hard a drawn gun dips as it stops at the ready, and how hard it rocks as the sights stop,
+/// per unit of weight (see `Bodycam::nudge`).
+const DRAW_SETTLE: f32 = 0.14;
+const AIM_SETTLE: f32 = 0.07;
 
 /// Where the gun must be: the aim, relative to the camera. [`drive_weapons`] moves it every
 /// frame (sights, sway, recoil, sprint carry); the right hand is solved onto it and the guns
@@ -80,7 +87,7 @@ pub fn gun_look(kind: WeaponKind) -> GunLook {
         WeaponKind::M4 => ("models/wpn_m4.glb", Some("models/wpn_m4_mag.glb")),
         WeaponKind::Shotgun => ("models/wpn_shotgun.glb", None),
         WeaponKind::Awm => ("models/wpn_awm.glb", Some("models/wpn_awm_mag.glb")),
-        WeaponKind::P90 => ("models/wpn_p90.glb", Some("models/wpn_p90_mag.glb")),
+        WeaponKind::Marten => ("models/wpn_marten.glb", Some("models/wpn_marten_mag.glb")),
         WeaponKind::Ump9 => ("models/wpn_ump9.glb", Some("models/wpn_ump9_mag.glb")),
     };
     GunLook { model, magazine }
@@ -193,6 +200,7 @@ pub fn drive_weapons(
     mut noise: ResMut<NoiseBus>,
     mut gun_sounds: EventWriter<GunSound>,
     mut trigger_was_down: Local<bool>,
+    mut was_raised: Local<f32>,
     sway_config: Res<SwayConfigRes>,
     mut player: Single<&mut Player>,
     mut pivot: Single<&mut Transform, (With<WeaponPivot>, Without<PlayerCamera>)>,
@@ -201,6 +209,7 @@ pub fn drive_weapons(
         (With<PlayerCamera>, Without<WeaponPivot>),
     >,
 ) {
+    let _span = crate::perf::span("drive_weapons");
     let dt = time.delta_secs().min(MAX_STEP_SECONDS);
 
     let choices = [
@@ -210,7 +219,7 @@ pub fn drive_weapons(
         (KeyCode::Digit4, Held::Gun(WeaponKind::M4)),
         (KeyCode::Digit5, Held::Gun(WeaponKind::Shotgun)),
         (KeyCode::Digit6, Held::Gun(WeaponKind::Awm)),
-        (KeyCode::Digit7, Held::Gun(WeaponKind::P90)),
+        (KeyCode::Digit7, Held::Gun(WeaponKind::Marten)),
         (KeyCode::Digit8, Held::Gun(WeaponKind::Ump9)),
         (KeyCode::Digit0, Held::Hands),
     ];
@@ -274,6 +283,7 @@ pub fn drive_weapons(
         }
         Held::Hands => (1.0, SprintPose::default(), 0.2, FIELD_OF_VIEW_DEGREES, 1.0),
     };
+    let was_aimed = player.aim.blend();
     let aim = player.aim.update(aim_wanted, aim_seconds, dt);
 
     // The sights sway on their own, apart from the camera. Where they are is a share of the
@@ -319,20 +329,39 @@ pub fn drive_weapons(
         stride_cycle: player.body.stride_cycle(),
         grounded: player.body.is_grounded(),
         look: player.look_rate,
-        raise: player.armory.raise(),
-        reload_progress: player.armory.reload_progress(),
         weight,
         sprint_pose,
         aim,
         shot,
         sway: sway_scale,
     };
-    let pose = player.bodycam.update(input, dt);
-
-    let progress = player.armory.reload_progress();
-    // The pump gun is fed a shell at a time; the rest change magazines.
-    let shells = player.armory.equipped() == Held::Gun(WeaponKind::Shotgun);
-    player.reload_shown = player.reload_blend.update(progress, shells, dt);
+    let raise = player.armory.raise();
+    player.gun_cycle.update(shot, dt);
+    let before = player.reload_shown;
+    let mut handling = BodycamPose::default();
+    if let Held::Gun(kind) = player.armory.equipped() {
+        let empty = player.armory.rounds() == 0;
+        let wanted = reload_for(kind, empty, player.armory.missing(), player.armory.reload_progress());
+        let reload = player.reload_blend.update(wanted, dt);
+        player.reload_shown = player.gun_cycle.over(kind, empty, reload);
+        handling = gun_action::handling(kind, raise, player.reload_shown);
+        if shot.is_none() {
+            let knock = gun_action::knock(before, player.reload_shown);
+            player.bodycam.nudge(knock);
+        }
+    } else {
+        player.reload_shown = player.reload_blend.update(ReloadMotion::IDLE, dt);
+    }
+    // The weight of the gun arriving: it dips as it comes up to the ready, and rocks a hair as
+    // the sights stop in front of the eye.
+    if *was_raised < 1.0 && raise >= 1.0 {
+        player.bodycam.nudge(-DRAW_SETTLE * weight);
+    }
+    if was_aimed < 1.0 && aim >= 1.0 {
+        player.bodycam.nudge(AIM_SETTLE * weight);
+    }
+    *was_raised = raise;
+    let pose = player.bodycam.update(input, dt) + handling;
 
     if let Held::Gun(kind) = player.armory.equipped() {
         // Hip to sights: the whole gun (and the hands that follow it) slides until the sight
@@ -524,6 +553,7 @@ pub fn update_sight_ray(
     camera: Single<&GlobalTransform, With<PlayerCamera>>,
     pivot: Single<&GlobalTransform, With<WeaponPivot>>,
 ) {
+    let _span = crate::perf::span("update_sight_ray");
     sight.0 = match player.armory.equipped() {
         Held::Gun(_) => {
             let (_, rotation, _) = pivot.to_scale_rotation_translation();
@@ -549,6 +579,85 @@ pub fn update_gun_visibility(
         } else {
             Visibility::Hidden
         });
+    }
+}
+
+/// A moving part of a gun: its own node in the gun's model, named `part_...`.
+#[derive(Component)]
+pub struct GunPart {
+    kind: WeaponKind,
+    trigger: bool,
+    /// Where the node's parent is in the gun's space.
+    parent: m3::Pose,
+}
+
+fn pose_to_transform(pose: m3::Pose) -> Transform {
+    Transform {
+        translation: Vec3::new(pose.position.x, pose.position.y, pose.position.z),
+        rotation: Quat::from_array(pose.rotation.to_array()),
+        scale: Vec3::ONE,
+    }
+}
+
+/// Finds the moving parts of each gun as its model loads.
+pub fn bind_gun_parts(
+    mut commands: Commands,
+    named: Query<(Entity, &Name), Added<Name>>,
+    parents: Query<&ChildOf>,
+    transforms: Query<&Transform>,
+    guns: Query<&GunModel>,
+) {
+    for (entity, name) in &named {
+        if !name.starts_with("part_") {
+            continue;
+        }
+        let mut parent = m3::Pose::IDENTITY;
+        for above in parents.iter_ancestors(entity) {
+            if let Ok(gun) = guns.get(above) {
+                commands.entity(entity).insert(GunPart {
+                    kind: gun.0,
+                    trigger: name.as_str() == "part_trigger",
+                    parent,
+                });
+                break;
+            }
+            if let Ok(at) = transforms.get(above) {
+                let (r, t) = (at.rotation.to_array(), at.translation);
+                parent = m3::Pose::new(m3::Quat::from_array(r), m3::Vec3::new(t.x, t.y, t.z)) * parent;
+            }
+        }
+    }
+}
+
+/// Cycles the slide, bolt or pump of the gun in hand and pulls its trigger. While the right hand
+/// is away working the bolt, holds the gun where it was instead of letting it follow the hand.
+pub fn work_gun(
+    player: Single<&Player>,
+    rig: Single<&SoldierRig>,
+    on_hand: Option<Single<(), With<SocketOnHand>>>,
+    mut guns: Query<(&GunModel, &mut Transform), Without<GunPart>>,
+    mut parts: Query<(&GunPart, &mut Transform), Without<GunModel>>,
+) {
+    let Held::Gun(equipped) = player.armory.equipped() else {
+        return;
+    };
+    if on_hand.is_some() {
+        for (gun, mut transform) in &mut guns {
+            if gun.0 == equipped {
+                transform.set_if_neq(rig.gun_off_hand.map_or_else(|| gun_in_hand(equipped), pose_to_transform));
+            }
+        }
+    }
+    for (part, mut transform) in &mut parts {
+        if part.kind != equipped {
+            continue;
+        }
+        let moved = if part.trigger {
+            m3::Pose::new(m3::Quat::IDENTITY, m3::Vec3::new(0.0, 0.0, player.gun_cycle.trigger(equipped)))
+        } else {
+            gun_action::bolt_pose(equipped, player.reload_shown)
+        };
+        transform.set_if_neq(pose_to_transform(part.parent.inverse() * moved * part.parent));
     }
 }
 
@@ -604,20 +713,17 @@ pub fn update_magazines(
             Visibility::Hidden
         });
         let hold = weapon_hold::hold(kind);
-        let gun = if seated { gun_in_hand(kind) } else { Transform::default() };
-        let mut in_gun = Transform::from_translation(Vec3::new(hold.magazine.out.x, hold.magazine.out.y, hold.magazine.out.z) * reload.pull);
+        let gun_seat = rig.gun_off_hand.unwrap_or_else(|| fp_rig::gun_in_hand(hold.right_hand.pose(), right_grip(kind)));
+        let gun = if seated { pose_to_transform(gun_seat) } else { Transform::default() };
+        let mut in_gun = pose_to_transform(gun_action::magazine_pose(kind, reload.pull));
         if reload.carried_off_gun() {
             if let (true, Some(posed)) = (seated, rig.posed.as_ref()) {
                 // Gun and left palm from the posed skeleton, both in the player's frame.
                 let hand_bone = posed[soldier::ARMS[1][3]];
-                let gun_body = hand_bone * fp_rig::gun_in_hand(hold.right_hand.pose(), right_grip(kind));
+                let gun_body = hand_bone * gun_seat;
                 let palm = posed[soldier::ARMS[0][3]] * fp_rig::hand_in_palm(Grip::Gripping, 0).inverse();
-                let carried = gun_body.inverse() * palm * weapon_hold::magazine_in_palm(kind);
-                in_gun = Transform {
-                    translation: Vec3::new(carried.position.x, carried.position.y, carried.position.z),
-                    rotation: Quat::from_array(carried.rotation.to_array()),
-                    scale: Vec3::ONE,
-                };
+                let carried = gun_body.inverse() * palm * gun_action::magazine_in_palm(kind);
+                in_gun = pose_to_transform(carried);
             }
         }
         *transform = gun * in_gun;

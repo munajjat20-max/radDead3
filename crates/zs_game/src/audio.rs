@@ -73,7 +73,7 @@ fn group(kind: WeaponKind) -> Group {
         WeaponKind::M4 => Group::M4,
         WeaponKind::Shotgun => Group::Shotgun,
         WeaponKind::Awm => Group::Sniper,
-        WeaponKind::P90 => Group::Smg,
+        WeaponKind::Marten => Group::Smg,
         WeaponKind::Ump9 => Group::Ump9,
     }
 }

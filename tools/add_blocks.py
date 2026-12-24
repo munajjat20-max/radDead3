@@ -17,6 +17,7 @@ from fix_buildings import (APARTMENTS, INSTANCES, INTERIORS, KIT, MAX_RISE, ROUT
 from PIL import Image
 
 from glb_edit import Glb, box_mesh, compact
+from world_kit import DARK, METAL, Model, roof_plant, shell, tint
 
 MARK = TERRAIN.parents[3] / "tools" / "map_export" / "before_rework" / "written.sha1"
 
@@ -27,18 +28,19 @@ GROUND = 0.06
 SLAB = 0.2
 DOOR = (-0.6, 0.6)
 DOOR_TOP = 2.3
-SILL, HEAD, WINDOW = 1.0, 2.3, 1.2
-# name: (floors, wall material)
-BLOCKS = {"Block3_A": (3, "RD_plaster_green"), "Block5_A": (5, "RD_brick")}
+SILL, HEAD = 1.0, 2.3
+FLOOR, STAIR, WOOD = (0.3, 0.29, 0.27), (0.4, 0.39, 0.36), (0.2, 0.13, 0.08)
+BLOCKS = {"Block3_A": 3, "Block5_A": 5}    # name: floors
 
 
-def block(floors, hx=HALF, hz=HALF, door=DOOR, door_top=DOOR_TOP):
-    """(boxes to draw by material slot, colliders as (u0, u1, v0, v1, base, top), route)."""
+def block(floors, hx=HALF, hz=HALF, door=DOOR, door_top=DOOR_TOP, furnished=True):
+    """The inside of a building and what stops a body: (boxes to draw by slot, colliders as
+    (u0, u1, v0, v1, base, top), route). `world_kit.shell` draws the walls round it."""
     ox, oz = hx, hz
     ix, iz = hx - WALL, hz - WALL
     level = [GROUND + k * STOREY for k in range(floors)]
     roof = GROUND + floors * STOREY
-    draw = {k: [] for k in ("wall", "floor", "trim", "base", "roof", "glass", "furn")}
+    draw = {k: [] for k in ("floor", "trim", "roof", "furn")}
     solid = []
     risers = int(np.ceil(STOREY / MAX_RISE))
     rise = STOREY / risers
@@ -72,45 +74,6 @@ def block(floors, hx=HALF, hz=HALF, door=DOOR, door_top=DOOR_TOP):
             draw["trim"] += [(u, f, v0, u + 0.05, f + 0.9, v0 + 0.05) for u in np.linspace(u0, u1 - 0.05, 5 if u1 - u0 > 1 else 2)]
             solid.append((u0, u1, v0, v1, f, f + 1.0))
 
-    # walls, storey by storey, with their openings; colliders are whole walls but for the door
-    def face(axis, sign, box):
-        """A box on one face: along a0..a1, height y0..y1, depth d0..d1 measured outward from the inner face."""
-        a0, a1, y0, y1, d0, d1 = box
-        inner = iz if axis == 2 else ix
-        n0, n1 = sorted((sign * (inner + d0), sign * (inner + d1)))
-        span = (a0, a1) if axis == 2 else (max(a0, -iz), min(a1, iz))
-        return (span[0], y0, n0, span[1], y1, n1) if axis == 2 else (n0, y0, span[0], n1, y1, span[1])
-
-    for axis, sign in ((2, 1), (2, -1), (0, 1), (0, -1)):
-        for k, f in enumerate(level):
-            front_ground = axis == 2 and sign == 1 and k == 0
-            out = hx if axis == 2 else hz    # half the length of this face
-            if front_ground:
-                centres = (-(out - 1.67), out - 1.67)
-            else:
-                centres = np.linspace(-(out - 2.17), out - 2.17, max(2, int(2 * out // 3.5)))
-            holes = [(c - WINDOW / 2, c + WINDOW / 2, f + SILL, f + HEAD, True) for c in centres]
-            if front_ground:
-                holes.append((door[0], door[1], 0.0, door_top, False))
-            y0, y1 = (-0.05 if k == 0 else f - GROUND), f - GROUND + STOREY
-            edges = sorted({-out, out, *(e for h in holes for e in h[:2])})
-            for a0, a1 in zip(edges, edges[1:]):
-                hole = next((h for h in holes if h[0] <= a0 and a1 <= h[1]), None)
-                spans = [(y0, y1)] if hole is None else [(y0, hole[2]), (hole[3], y1)]
-                draw["wall"] += [face(axis, sign, (a0, a1, b, t, 0.0, WALL)) for b, t in spans if t > b]
-            for a0, a1, b, t, glazed in holes:
-                if glazed:
-                    draw["glass"].append(face(axis, sign, (a0, a1, b, t, 0.10, 0.14)))
-                    mid, half = (a0 + a1) / 2, (b + t) / 2    # the frame's cross
-                    draw["trim"].append(face(axis, sign, (mid - 0.03, mid + 0.03, b, t, 0.09, 0.15)))
-                    draw["trim"].append(face(axis, sign, (a0, a1, half - 0.03, half + 0.03, 0.09, 0.15)))
-                    draw["trim"].append(face(axis, sign, (a0 - 0.08, a1 + 0.08, b - 0.08, b, WALL - 0.02, WALL + 0.08)))
-        # a ledge at every floor and a cap on the parapet, and the parapet itself
-        for f in level[1:]:
-            draw["base"].append(face(axis, sign, (-out - 0.05, out + 0.05, f - SLAB, f, WALL, WALL + 0.05)))
-        draw["wall"].append(face(axis, sign, (-out, out, roof - GROUND, roof + 0.6, 0.0, WALL)))
-        draw["trim"].append(face(axis, sign, (-out - 0.05, out + 0.05, roof + 0.6, roof + 0.7, -0.05, WALL + 0.05)))
-
     top = roof + 0.7
     solid += [(-ox, -ix, -oz, oz, -0.3, top), (ix, ox, -oz, oz, -0.3, top), (-ix, ix, -oz, -iz, -0.3, top),
               (-ix, door[0], iz, oz, -0.3, top), (door[1], ix, iz, oz, -0.3, top),
@@ -119,7 +82,7 @@ def block(floors, hx=HALF, hz=HALF, door=DOOR, door_top=DOOR_TOP):
 
     # furniture in the front right corner of every floor, clear of the door, stairs and walk
     xa, za = max(1.2, door[1] + 0.3), sz1 + 1.2
-    if ix - xa > 0.9 and iz - za > 0.9:
+    if furnished and ix - xa > 0.9 and iz - za > 0.9:
         for k, f in enumerate(level):
             table = (xa, f + 0.7, iz - 0.9, min(xa + 1.2, ix - 0.7), f + 0.78, iz - 0.15)
             legs = [(u, f, v, u + 0.07, f + 0.7, v + 0.07) for u in (table[0], table[3] - 0.07) for v in (table[2], table[5] - 0.07)]
@@ -137,6 +100,65 @@ def block(floors, hx=HALF, hz=HALF, door=DOOR, door_top=DOOR_TOP):
         route += [(-ix + 0.5, mid_v, level[k]), (sx1 + 0.7, mid_v, level[k + 1]), (sx1 + 0.7, side, level[k + 1])]
         route.append((-ix + 0.5, side, level[k + 1]))
     return draw, solid, route
+
+
+def model(floors, hx=HALF, hz=HALF, door=DOOR, door_top=DOOR_TOP, furnished=True, **style):
+    """A whole building: (Model, colliders, route, height of the parapet's top)."""
+    draw, solid, route = block(floors, hx, hz, door, door_top, furnished)
+    m = Model()
+    m.boxes("RD_render", [b for b in draw["floor"] if b[3] - b[0] > 1.0], FLOOR, "+x -x +z -z")
+    m.boxes("RD_render", [b for b in draw["floor"] if b[3] - b[0] <= 1.0], STAIR, "-z +x")
+    m.boxes("RD_render", draw["trim"], DARK, "-y")
+    m.boxes("RD_render", draw["roof"], (0.24, 0.23, 0.22), "+x -x +z -z")
+    m.boxes("RD_render", draw["furn"], WOOD, "-y")
+    top = shell(m, hx, hz, floors, door=door, door_top=door_top, **style)
+    return m, solid, route, top
+
+
+def apartments(floors, look):
+    """The city blocks. Look "a": brick over a dark shop floor, with balconies. "b": pale render
+    with a stair tower fin, air units under the windows and washing lines. "c": stained concrete
+    with long balconies, half of them walled in."""
+    seed = floors * 10 + ord(look)
+    shop = [(-2.35, 2.3, 0.45, 2.45, "shop"), (2.35, 2.3, 0.45, 2.45, "shutter_tag" if floors == 3 else "shutter")]
+    looks = {"a": dict(wall="RD_brick", colour=(0.92, 0.88, 0.84), trim=(0.5, 0.46, 0.38), base=(0.4, 0.38, 0.36), front=shop),
+             "b": dict(colour=tint(176, 178, 164), trim=tint(110, 116, 112), base=tint(74, 86, 86), window=(1.4, 0.9, 2.3), front=shop[::-1]),
+             "c": dict(colour=tint(132, 130, 122), trim=tint(90, 88, 82), base=tint(70, 66, 60), window=(1.6, 0.8, 2.3))}
+    m, solid, route, top = model(floors, seed=seed, **looks[look])
+    rng = np.random.default_rng(seed)
+    rail, slab = (0.14, 0.14, 0.14), looks[look]["trim"]
+    if look == "b":    # a fin up the front corner, taller than the roof
+        m.box("RD_render", -HALF - 0.1, 0.0, HALF, -HALF + 0.75, top + 1.6, HALF + 0.55, tint(84, 98, 98), "-y")
+    if look != "c":    # the fascia, a sign on it, an awning
+        m.box("RD_render", -HALF + (0.8 if look == "b" else 0.0), 2.62, HALF, HALF, 3.12, HALF + 0.16, looks[look]["base"], "-z")
+        m.sheet("RD_render", [(0.75, 2.2, HALF + 1.2), (3.7, 2.2, HALF + 1.2), (3.7, 2.62, HALF + 0.1), (0.75, 2.62, HALF + 0.1)],
+                tint(104, 48, 38) if look == "a" else tint(58, 84, 70))
+    for k in range(1, floors):
+        f = GROUND + k * STOREY
+        spots = [(-2.4, 1.0), (2.4, 1.0)] if look != "c" else [(0.0, 3.6)]
+        for u, half in spots:
+            if look == "b" or (look == "a" and rng.random() < 0.3):
+                if rng.random() < 0.7:    # an air unit on brackets
+                    m.box("RD_render", u - 0.4, f + 0.15, HALF, u + 0.4, f + 0.75, HALF + 0.4, METAL, "-z")
+                    m.picture("vent", u, f + 0.45, HALF + 0.41, 0.55, 0.55)
+                continue
+            v = HALF + 1.1
+            m.box("RD_render", u - half, f - 0.2, HALF, u + half, f - 0.04, v, slab, "-z")
+            if look == "c" and rng.random() < 0.45:    # a solid parapet
+                m.box("RD_render", u - half, f - 0.04, v - 0.1, u + half, f + 0.95, v, looks[look]["colour"], "-y")
+            else:
+                m.beam("RD_render", (u - half, f + 0.95, v - 0.05), (u + half, f + 0.95, v - 0.05), 0.06, rail)
+                for a in np.linspace(u - half + 0.03, u + half - 0.03, 5 if half < 2 else 11):
+                    m.post("RD_render", a, v - 0.05, f - 0.04, f + 0.95, 0.04, rail)
+            for a in (u - half + 0.03, u + half - 0.03):
+                m.beam("RD_render", (a, f + 0.95, HALF), (a, f + 0.95, v - 0.05), 0.05, rail)
+            for a in np.arange(u - half + 0.15, u + half - 0.6, 0.55):    # what was left out to dry
+                if rng.random() < 0.3:
+                    c = [tint(112, 62, 54), tint(66, 78, 98), tint(134, 128, 108), tint(84, 92, 74)][rng.integers(4)]
+                    low, w = rng.uniform(0.15, 0.5), rng.uniform(0.3, 0.5)
+                    m.quad("RD_render", [(a, f + low, v + 0.02), (a + w, f + low + 0.08, v + 0.02), (a + w, f + 0.98, v + 0.02), (a, f + 0.98, v + 0.02)], c)
+    roof_plant(m, HALF, HALF, GROUND + floors * STOREY, seed, tank=look != "c")
+    return m, solid, route
 
 
 def weathered(kit, name, colour, base="RD_plaster_cream"):
@@ -195,9 +217,10 @@ def add_to_kit(kit, name, draw, wall, extra={}):
 def main():
     kit = Glb(KIT)
     layouts = {}
-    for name, (floors, wall) in BLOCKS.items():
-        draw, solid, route = block(floors)
-        add_to_kit(kit, name, draw, wall)
+    for name, floors in BLOCKS.items():
+        for look in "abc":    # world_variants.py hands out the looks, town by town
+            m, solid, route = apartments(floors, look)
+            m.write(kit, name if look == "a" else f"{name}~{look}")
         layouts[name] = (solid, route)
 
     rows = read_csv(INSTANCES)

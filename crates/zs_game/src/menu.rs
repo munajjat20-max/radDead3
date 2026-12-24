@@ -549,6 +549,8 @@ fn settings_screen(commands: &mut Commands, s: f32, settings: &Settings, look: &
                     for setting in [Setting::Master, Setting::Effects, Setting::Music] {
                         step_row(p, s, setting, settings, look);
                     }
+                    heading(p, s, "PICTURE");
+                    step_row(p, s, Setting::Quality, settings, look);
                     heading(p, s, "DEVELOPER");
                     p.spawn((
                         Button,

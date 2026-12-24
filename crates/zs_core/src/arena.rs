@@ -197,7 +197,6 @@ impl Arena {
     pub fn is_brick(&self, point: Vec2, height: f32) -> bool {
         self.brick_grid
             .candidates(point, point)
-            .into_iter()
             .map(|i| &self.brick[i])
             .any(|b| (b.base..b.top()).contains(&height) && b.contains(point))
     }
@@ -205,7 +204,6 @@ impl Arena {
     fn in_window(&self, point: Vec2, height: f32) -> bool {
         self.window_grid
             .candidates(point, point)
-            .into_iter()
             .map(|i| &self.windows[i])
             .any(|w| (w.base..w.top()).contains(&height) && w.contains(point))
     }
@@ -217,7 +215,6 @@ impl Arena {
         let max = Vec2::new(from.x.max(to.x), from.y.max(to.y));
         self.window_grid
             .candidates(min, max)
-            .into_iter()
             .filter_map(|i| {
                 let w = &self.windows[i];
                 let (a, b) = (w.to_local(from), w.to_local(to));
@@ -286,17 +283,11 @@ impl Arena {
         let r = Vec2::new(reach, reach);
         self.grid
             .candidates(point - r, point + r)
-            .into_iter()
             .map(|i| &self.solids[i])
     }
 
     fn solids_along(&self, a: Vec2, b: Vec2) -> impl Iterator<Item = &Solid> {
-        let min = Vec2::new(a.x.min(b.x), a.y.min(b.y));
-        let max = Vec2::new(a.x.max(b.x), a.y.max(b.y));
-        self.grid
-            .candidates(min, max)
-            .into_iter()
-            .map(|i| &self.solids[i])
+        self.grid.along(a, b).map(|i| &self.solids[i])
     }
 
     /// The grey test room used while the movement and zombie brains are tuned.
@@ -349,7 +340,8 @@ impl Arena {
             .filter(|o| o.height > feet + STEP_UP)
             .all(|obstacle| !obstacle.bounds.expanded(clearance).contains(point))
             && self
-                .solids_near(point, clearance)
+                // The corner of a turned box grown by `clearance` reaches this much further.
+                .solids_near(point, clearance * std::f32::consts::SQRT_2)
                 .filter(|s| blocks_body(s, feet, feet + BODY_HEIGHT))
                 .all(|s| !s.local_bounds(clearance).contains(s.to_local(point)))
     }

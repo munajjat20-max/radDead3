@@ -37,6 +37,18 @@ pub fn developer(settings: Res<Settings>) -> bool {
     settings.developer
 }
 
+/// How sharp and how heavy the picture is (see `mobile.rs`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Quality {
+    Low,
+    Medium,
+    High,
+}
+
+impl Quality {
+    const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
+}
+
 /// The settings that are not already a resource of their own (touch look speed is `LookScale`).
 #[derive(Resource, Clone)]
 pub struct Settings {
@@ -49,6 +61,7 @@ pub struct Settings {
     pub master: f32,
     pub effects: f32,
     pub music: f32,
+    pub quality: Quality,
     /// Shows the debug text and every current setting on screen.
     pub developer: bool,
 }
@@ -62,6 +75,7 @@ impl Default for Settings {
             master: 0.8,
             effects: 1.0,
             music: 0.7,
+            quality: if cfg!(target_os = "android") { Quality::Medium } else { Quality::High },
             developer: false,
         }
     }
@@ -77,6 +91,7 @@ pub enum Setting {
     Master,
     Effects,
     Music,
+    Quality,
     Developer,
 }
 
@@ -90,6 +105,7 @@ impl Setting {
             Self::Master => "Master volume",
             Self::Effects => "Effects volume",
             Self::Music => "Music volume",
+            Self::Quality => "Picture quality",
             Self::Developer => "Developer mode",
         }
     }
@@ -102,6 +118,7 @@ impl Setting {
             Self::TouchSize => (TOUCH_SIZE_RANGE.0, TOUCH_SIZE_RANGE.1, 0.1),
             Self::TouchVisibility => (0.2, 2.0, 0.2),
             Self::Master | Self::Effects | Self::Music => (0.0, 1.0, 0.05),
+            Self::Quality => (0.0, 2.0, 1.0),
             Self::Developer => (0.0, 1.0, 1.0),
         }
     }
@@ -115,6 +132,7 @@ impl Setting {
             Self::Master => settings.master,
             Self::Effects => settings.effects,
             Self::Music => settings.music,
+            Self::Quality => f32::from(settings.quality as u8),
             Self::Developer => f32::from(u8::from(settings.developer)),
         }
     }
@@ -128,6 +146,7 @@ impl Setting {
             Self::Master => settings.master = value,
             Self::Effects => settings.effects = value,
             Self::Music => settings.music = value,
+            Self::Quality => settings.quality = Quality::ALL[value as usize],
             Self::Developer => settings.developer = value > 0.5,
         }
     }
@@ -142,6 +161,7 @@ impl Setting {
             Self::TouchVisibility | Self::Master | Self::Effects | Self::Music => {
                 format!("{:.0}%", value * 100.0)
             }
+            Self::Quality => format!("{:?}", settings.quality),
             Self::Developer => (if value > 0.5 { "ON" } else { "OFF" }).to_string(),
         }
     }

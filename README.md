@@ -1,4 +1,4 @@
-# RadDead (sound effects: elevenlabs.io)
+# RadDead
 
 First-person zombie survival for Android, written in Rust with Bevy 0.16.
 
@@ -27,9 +27,9 @@ The first build is slow because Bevy compiles with full optimisation. Later buil
 | W A S D | Move |
 | Left Shift | Sprint (louder: zombies hear it from further away) |
 | Space | Jump (about 0.8 m; hold to keep hopping). A hard landing makes noise too |
-| 1 to 8 | M1911, Glock 19, AK-47, M4, Pump shotgun, AWM sniper, P90, UMP9 (each keeps its own rounds) |
+| 1 to 8 | M1911, Glock 19, AK-47, M4, Pump shotgun, AWM sniper, Marten 9, UMP9 (each keeps its own rounds) |
 | 0 | Empty hands |
-| Left click | Fire (the click that captures the mouse does not fire). The AK, M4, P90 and UMP9 are automatic; the pistols, shotgun and sniper are one shot per pull (the shotgun and sniper are slow). Shots are loud: the AWM carries 120 m, the shotgun 100 m, the AK 90 m, the M1911 45 m |
+| Left click | Fire (the click that captures the mouse does not fire). The AK, M4, Marten 9 and UMP9 are automatic; the pistols, shotgun and sniper are one shot per pull (the shotgun and sniper are slow). Shots are loud: the AWM carries 120 m, the shotgun 100 m, the AK 90 m, the M1911 45 m |
 | Right click (hold) | Look down the sights. The gun and hands slide until the rear and front sight sit on the middle of the screen (there is no crosshair), the view zooms in a little (pistols 66, SMGs 64, shotgun 62, rifles 60, sniper 50, from 80), the mouse turns slower to match, you walk slower and cannot sprint, and the gun sways less. Not while reloading or switching. The AWM sniper has a real scope: a second camera draws a 9 degree zoomed picture into the round lens on the scope (with a fine cross), while the rest of the screen, the gun and the hands stay in the normal view, so you see the world around the scope too |
 | R | Reload |
 
@@ -66,7 +66,7 @@ catch your breath, every shot shoves the
 gun back and lifts the view, the camera bob, the hands and the gun all move in step with your feet (one stride
 clock in `PlayerBody::stride_cycle`: they dip together every time a foot lands,
 which is also when the footstep noise is made),
-guns (keys 1-8: M1911, Glock 19, AK-47, M4, shotgun, AWM sniper, P90, UMP9) come in five classes (pistol, SMG, assault rifle, shotgun, sniper) and every gun in a class is held, carried and aimed the same way (`WeaponClass` in `zs_core/src/weapon.rs`); pistols are held on one hand (like the TTK footage), every other class on two with its muzzle angled in toward the middle of the screen,
+guns (keys 1-8: M1911, Glock 19, AK-47, M4, shotgun, AWM sniper, Marten 9, UMP9) come in five classes (pistol, SMG, assault rifle, shotgun, sniper) and every gun in a class is held, carried and aimed the same way (`WeaponClass` in `zs_core/src/weapon.rs`); pistols are held on one hand (like the TTK footage), every other class on two with its muzzle angled in toward the middle of the screen,
 while aiming, the mouse slides the sights across the screen and the camera stays still, until the sights are 15 percent of the way from the middle to the left, right or bottom edge, or 10 percent to the top; past that line the camera turns with the mouse and the sights stay on it (`zs_core/src/sway.rs`, tuned by `SwayConfig`, in percent of the half-width of the screen with the middle at 0). A small idle drift, strafe lag and a kick on every shot move them a little too, and the scope picture and the shot ray (`SightRay`) follow the sights, not the camera,
 a reload changes the magazine: the left hand leaves the fore-end, takes the magazine out (it is its own model, so it moves with the hand), and puts it back in before returning (`zs_core/src/reload.rs`; the M4 and shotgun models have no magazine part, so the M4 hand only goes to the magwell and the shotgun just dips),
 sprinting carries each class its own way (pistols lifted up at the right with the
@@ -119,9 +119,9 @@ Y up, character front facing +z (what Blender's glTF export produces).
 | File | What it is |
 |---|---|
 | `soldier/soldier_player.glb` | The player's whole body: the rigged BAMEN soldier (Mixamo skeleton) with its head and neck triangles in `fp_head_*` nodes, drawn only into shadows. Made by `tools/build_soldier_rig.py`, which also writes `zs_core/src/soldier_data.rs` (bone names, bind pose, the grips fitted to every gun, the crouch and prone poses). `zs_core::fp_rig` poses it every frame. |
-| `wpn_*.glb`, `wpn_*_mag.glb` | Guns, 1 unit = 1 m, **muzzle toward -z, origin at the spot the shooting hand holds**, and their magazines with the same origin. Made by `tools/prepare_weapons.py` (`--split` cuts the magazines out). Where each gun sits and where the hands go is `zs_core::weapon_hold`; the gun hangs from the soldier's right hand bone. |
+| `wpn_*.glb`, `wpn_*_mag.glb` | Guns, 1 unit = 1 m, **muzzle toward -z, origin at the spot the shooting hand holds**, and their magazines with the same origin. Made by `tools/prepare_weapons.py` (`--split` cuts the magazines out). The Marten 9 is our own design, modelled by `tools/make_marten.py`. Where each gun sits and where the hands go is `zs_core::weapon_hold`; the gun hangs from the soldier's right hand bone. |
 | `soldier_arm_*.glb`, `fp_soldier_crouch.glb`, `fp_soldier_prone.glb` | Not drawn any more: the grips and stances `tools/build_soldier_rig.py` fits the skeleton to. Hand space: palm centre at the origin, fingers toward -z. |
-| `map/map_kit.glb`, `map/map_roads.glb`, `terrain/map_*.csv` | The island from the map export. After every export run `python tools/grow_island.py`, `python tools/fix_buildings.py`, then `python tools/rebuild_roads.py` (numpy, scipy), then `python tools/restyle_assets.py` (house materials and window trim, car textures), then `python tools/replace_assets.py` (our own street props, rubble and plants): new towns, villages, hamlets, country houses, hills, dips and trees (the export's own files are kept in `tools/map_export/original/`), doors, floors, stairs and colliders for every building, and a connected road network with clean junctions. `cargo test -p zs_core --test buildings` then walks the player into every building. |
+| `map/map_kit.glb`, `map/map_roads.glb`, `terrain/map_*.csv` | The island. **Built files: never edit them by hand.** `python tools/build_map.py` (numpy, scipy, pillow) rebuilds all of it in about two minutes from the files kept in `tools/map_export/before_rework/`, running each step script in order: towns, blocks, services, landmarks, debris, trees, forests, streets, story scenes, paint schemes, windows, grass and ground. New or changed kit models go into `tools/map_export/before_rework/map_kit.glb`. `cargo test -p zs_core --test buildings` then walks the player into every building. |
 
 ## Not built yet
 

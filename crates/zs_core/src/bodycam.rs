@@ -53,23 +53,22 @@ const RUN_BOOST: f32 = 3.0;
 const RUN_NOD: f32 = 0.09;
 /// Running: how far the gun rocks side to side with each step, in radians.
 const RUN_ROCK: f32 = 0.10;
-/// Reload: how far the gun drops at the deepest point, in metres. None: from the low ready
-/// the magazine change already happens where the eyes see it.
-const RELOAD_DROP: f32 = 0.0;
-/// Reload: how far the muzzle tips up at the deepest point, in radians, turning the magazine
-/// well toward the eyes. Only a little: a gun stood on end hides the magazine change.
-const RELOAD_PITCH: f32 = 0.18;
-/// Reload: how far the gun comes back toward the chest, in metres.
-const RELOAD_BACK: f32 = 0.03;
-/// Reload: how far the gun rolls at the deepest point, in radians. The top goes right (a
-/// negative roll) so the magazine well turns toward the left hand coming up under it.
-const RELOAD_ROLL: f32 = -0.42;
-/// Reload: how far the gun comes in toward the middle of the body, in metres.
-const RELOAD_IN: f32 = 0.07;
-/// Switching: how far a lowered gun drops, in metres.
-const LOWERED_DROP: f32 = 0.35;
-/// Switching: how far a lowered gun tilts, in radians.
-const LOWERED_PITCH: f32 = -0.9;
+/// How quickly the gun swings into and out of the sprint carry (a critically damped spring).
+const SPRINT_STIFFNESS: f32 = 256.0;
+/// How fast the walking sway fades in and out, per second (a jump or a stop does not cut it).
+const WALK_EASE: f32 = 14.0;
+/// In the air the gun floats up a little, in metres.
+const AIR_LIFT: f32 = 0.02;
+/// Landing: how much speed the drop spring takes from each second spent in the air, up to the
+/// limit, in m/s. A plain jump (0.67 s) dips the gun about 3 cm.
+const LANDING_PER_AIR_SECOND: f32 = 1.3;
+const LANDING_MAX: f32 = 1.5;
+/// Share of the gun's landing dip the eyes take too.
+const LANDING_EYE_SHARE: f32 = 0.7;
+/// How far the muzzle dips per metre the gun drops on landing, in radians.
+const LANDING_NOD: f32 = 1.6;
+/// A knock of 1 ([`Bodycam::nudge`]) as a share of a shot's shove.
+const NUDGE_SHARE: f32 = 0.6;
 /// Walking sway side to side at full walking speed, in metres.
 const WALK_SWAY: f32 = 0.006;
 /// Walking bounce at full walking speed, in metres.
@@ -119,6 +118,35 @@ impl Spring {
     }
 }
 
+/// The eyes going down to a crouch, flat on the ground, or back up: speeds up and slows down
+/// like a body does, and never passes its goal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EyeLevel {
+    /// Height above the feet, in metres.
+    pub height: f32,
+    speed: f32,
+}
+
+impl EyeLevel {
+    /// How quickly the eyes settle at a new height, per second.
+    const RATE: f32 = 15.0;
+    /// The pull stops growing past this distance, which limits the speed to about 4 m/s.
+    const PULL_REACH: f32 = 0.55;
+
+    pub fn at(height: f32) -> Self {
+        Self { height, speed: 0.0 }
+    }
+
+    /// Moves toward `goal` and returns the height.
+    pub fn update(&mut self, goal: f32, dt: f32) -> f32 {
+        let dt = dt.clamp(0.0, MAX_STEP);
+        let pull = (goal - self.height).clamp(-Self::PULL_REACH, Self::PULL_REACH);
+        self.speed += (pull * Self::RATE - 2.0 * self.speed) * Self::RATE * dt;
+        self.height += self.speed * dt;
+        self.height
+    }
+}
+
 /// What the bodycam needs to know each frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BodycamInput {
@@ -132,10 +160,6 @@ pub struct BodycamInput {
     /// How fast the view is turning: x is yaw (positive left), y is pitch
     /// (positive up), in radians per second.
     pub look: Vec2,
-    /// 1 when the gun is ready, 0 when fully lowered (from `Armory::raise`).
-    pub raise: f32,
-    /// Progress through a reload from 0 to 1 (from `Armory::reload_progress`).
-    pub reload_progress: f32,
     /// How heavy the gun in hand feels (`WeaponSpec::weight`); 1 for none.
     pub weight: f32,
     /// How the gun in hand is carried while sprinting (`WeaponSpec::sprint`).
@@ -169,6 +193,36 @@ pub struct BodycamPose {
     pub camera_roll: f32,
 }
 
+impl std::ops::Add for BodycamPose {
+    type Output = Self;
+    fn add(self, o: Self) -> Self {
+        Self {
+            x: self.x + o.x,
+            y: self.y + o.y,
+            z: self.z + o.z,
+            pitch: self.pitch + o.pitch,
+            yaw: self.yaw + o.yaw,
+            roll: self.roll + o.roll,
+            camera_roll: self.camera_roll + o.camera_roll,
+        }
+    }
+}
+
+impl std::ops::Mul<f32> for BodycamPose {
+    type Output = Self;
+    fn mul(self, k: f32) -> Self {
+        Self {
+            x: self.x * k,
+            y: self.y * k,
+            z: self.z * k,
+            pitch: self.pitch * k,
+            yaw: self.yaw * k,
+            roll: self.roll * k,
+            camera_roll: self.camera_roll * k,
+        }
+    }
+}
+
 /// The springs and counters behind the bodycam feel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bodycam {
@@ -179,7 +233,11 @@ pub struct Bodycam {
     lag_yaw: Spring,
     lag_pitch: Spring,
     camera_roll: Spring,
-    sprint: f32,
+    sprint: Spring,
+    walk: f32,
+    drop: Spring,
+    /// Seconds off the ground.
+    airborne: f32,
     tired: f32,
     clock: f32,
 }
@@ -201,7 +259,10 @@ impl Bodycam {
             lag_yaw: Spring::new(LAG_STIFFNESS, LAG_DAMPING),
             lag_pitch: Spring::new(LAG_STIFFNESS, LAG_DAMPING),
             camera_roll: Spring::new(40.0, 7.0),
-            sprint: 0.0,
+            sprint: Spring::new(SPRINT_STIFFNESS, 2.0 * SPRINT_STIFFNESS.sqrt()),
+            walk: 0.0,
+            drop: Spring::new(130.0, 15.0),
+            airborne: 0.0,
             tired: 0.0,
             clock: 0.0,
         }
@@ -210,7 +271,19 @@ impl Bodycam {
     /// How far into the sprint pose the gun is, from 0 (ready) to 1 (tucked).
     /// The game blocks shooting while this is high.
     pub fn sprint_blend(&self) -> f32 {
-        self.sprint
+        self.sprint.value.clamp(0.0, 1.0)
+    }
+
+    /// Knocks the gun, as a magazine going home or a sight picture settling does. Positive
+    /// lifts the muzzle; 1 is a good share of a pistol shot.
+    pub fn nudge(&mut self, size: f32) {
+        self.kick_back.push(size * NUDGE_SHARE * KICK_BACK * 14.0);
+        self.kick_pitch.push(size * NUDGE_SHARE * KICK_PITCH * 14.0);
+    }
+
+    /// How far the eyes sink as the legs take a landing, in metres (0 or less).
+    pub fn landing_dip(&self) -> f32 {
+        self.drop.value.min(0.0) * LANDING_EYE_SHARE
     }
 
     /// Moves everything forward by `dt` seconds and returns the new pose.
@@ -250,8 +323,18 @@ impl Bodycam {
         self.camera_roll.step(roll_target, dt);
 
         let wants_sprint = input.grounded && input.speed >= SPRINT_SPEED;
-        let sprint_goal = if wants_sprint { 1.0 } else { 0.0 };
-        self.sprint += (sprint_goal - self.sprint) * (1.0 - (-8.0 * dt).exp());
+        self.sprint.step(f32::from(wants_sprint), dt);
+        let sprint = self.sprint_blend();
+
+        if input.grounded {
+            if self.airborne > 0.0 {
+                self.drop.push(-(self.airborne * LANDING_PER_AIR_SECOND).min(LANDING_MAX));
+            }
+            self.airborne = 0.0;
+        } else {
+            self.airborne += dt;
+        }
+        self.drop.step(if input.grounded { 0.0 } else { AIR_LIFT }, dt);
 
         let sprinting = f32::from(wants_sprint);
         self.tired = (self.tired + (TIRED_GAIN * sprinting - TIRED_LOSS * (1.0 - sprinting)) * dt)
@@ -261,45 +344,35 @@ impl Bodycam {
         let breath_yaw = (self.clock * 1.3).sin() * BREATH_YAW * drift;
         let breath_pitch = (self.clock * 0.9 + 1.0).sin() * BREATH_PITCH * drift;
 
-        let walk_amount = if input.grounded {
-            (input.speed / WALK_SPEED).min(1.0) * (1.0 + RUN_BOOST * self.sprint)
-        } else {
-            0.0
-        };
+        let walk = if input.grounded { (input.speed / WALK_SPEED).min(1.0) } else { 0.0 };
+        self.walk += (walk - self.walk) * (1.0 - (-WALK_EASE * dt).exp());
+        let walk_amount = self.walk * (1.0 + RUN_BOOST * sprint);
         let cycle = input.stride_cycle;
 
-        // Reload dip: down and tipped over in the middle, back at the ends.
-        let dip = (input.reload_progress.clamp(0.0, 1.0) * std::f32::consts::PI).sin();
-        let lowered = 1.0 - input.raise.clamp(0.0, 1.0);
-
         let (lag_yaw, lag_pitch) = (self.lag_yaw.value, self.lag_pitch.value);
-        let (sprint, carry) = (self.sprint, input.sprint_pose);
+        let carry = input.sprint_pose;
         let aim = input.aim.clamp(0.0, 1.0);
         let steady = (1.0 - AIM_STEADY * aim) * input.sway.clamp(0.0, 1.0);
         let kick = 1.0 - AIM_KICK_LOSS * aim;
         BodycamPose {
             x: (cycle.sin() * WALK_SWAY * walk_amount - lag_yaw * LAG_SLIDE) * steady
-                - sprint * carry.left
-                - dip * RELOAD_IN,
+                - sprint * carry.left,
             y: (-(1.0 + (cycle * 2.0).cos()) / 2.0 * WALK_BOUNCE * walk_amount
                 + lag_pitch * LAG_SLIDE)
                 * steady
                 + sprint * carry.up
-                - dip * RELOAD_DROP
-                - lowered * LOWERED_DROP,
-            z: self.kick_back.value * kick + sprint * carry.back + dip * RELOAD_BACK,
+                + self.drop.value,
+            z: self.kick_back.value * kick + sprint * carry.back,
             pitch: self.kick_pitch.value * kick
                 + (lag_pitch + breath_pitch) * steady
                 + sprint * carry.pitch
-                - (cycle * 2.0).cos() * RUN_NOD * self.sprint
-                + dip * RELOAD_PITCH
-                + lowered * LOWERED_PITCH,
+                - (cycle * 2.0).cos() * RUN_NOD * sprint
+                + self.drop.value * LANDING_NOD,
             yaw: self.twist_yaw.value * kick + (lag_yaw + breath_yaw) * steady + sprint * carry.yaw,
             roll: self.twist_roll.value * kick
                 + lag_yaw * LAG_ROLL * steady
-                + dip * RELOAD_ROLL
                 + sprint * carry.roll
-                + cycle.sin() * RUN_ROCK * self.sprint,
+                + cycle.sin() * RUN_ROCK * sprint,
             camera_roll: (self.camera_roll.value * steady).clamp(-CAMERA_ROLL_MAX, CAMERA_ROLL_MAX),
         }
     }
@@ -346,8 +419,6 @@ mod tests {
             stride_cycle: 0.0,
             grounded: true,
             look: Vec2::new(0.0, 0.0),
-            raise: 1.0,
-            reload_progress: 0.0,
             weight: 1.0,
             sprint_pose: SprintPose::default(),
             aim: 0.0,
@@ -647,25 +718,48 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_dips_the_gun_in_the_middle_and_returns_it_at_the_ends() {
-        let mut cam = Bodycam::new();
-        let mut mid = idle();
-        mid.reload_progress = 0.5;
-        let middle = settle(&mut cam, mid, 0.2);
-        assert!(middle.x < -0.05 && middle.z > 0.02 && middle.pitch > 0.15 && middle.roll < -0.3);
-        let mut end = idle();
-        end.reload_progress = 1.0;
-        let done = settle(&mut cam, end, 0.5);
-        assert!(done.x.abs() < 0.01 && done.y.abs() < 0.01 && done.pitch.abs() < 0.01);
+    fn the_eyes_go_down_and_up_smoothly_and_in_good_time() {
+        for (from, to) in [(1.65, 1.1), (1.65, 0.35), (0.35, 1.65)] {
+            let mut eyes = EyeLevel::at(from);
+            let (mut last_step, mut frames) = (0.0_f32, 0);
+            while (eyes.height - to).abs() > 0.01 {
+                let before = eyes.height;
+                let step = eyes.update(to, DT) - before;
+                assert!((step - last_step).abs() < 0.04, "a jerk of {} m", step - last_step);
+                assert!((step >= 0.0) == (to > from) || step.abs() < 1e-4, "went the wrong way");
+                last_step = step;
+                frames += 1;
+            }
+            assert!((10..45).contains(&frames), "{from} to {to} took {frames} frames");
+        }
     }
 
     #[test]
-    fn a_lowered_weapon_drops_out_of_view() {
+    fn a_landing_dips_the_gun_and_the_eyes_and_they_come_back() {
         let mut cam = Bodycam::new();
-        let mut lowered = idle();
-        lowered.raise = 0.0;
-        let pose = settle(&mut cam, lowered, 0.5);
-        assert!(pose.y < -0.3);
+        let mut flying = idle();
+        flying.grounded = false;
+        assert!(settle(&mut cam, flying, 0.67).y > 0.01, "no lift in the air");
+        let (mut last, mut lowest, mut fastest) = (cam.update(idle(), DT).y, 0.0_f32, 0.0_f32);
+        for _ in 0..40 {
+            let y = cam.update(idle(), DT).y;
+            lowest = lowest.min(y);
+            fastest = fastest.max((y - last).abs());
+            last = y;
+        }
+        assert!(lowest < -0.015 && lowest > -0.08, "dipped to {lowest}");
+        assert!(fastest < 0.02, "{fastest} m in one frame");
+        settle(&mut cam, idle(), 1.0);
+        assert!(cam.landing_dip() > -1e-3);
+    }
+
+    #[test]
+    fn a_nudge_lifts_the_muzzle_less_than_a_shot_and_settles() {
+        let mut cam = Bodycam::new();
+        cam.nudge(0.3);
+        let peak = (0..20).map(|_| cam.update(idle(), DT).pitch).fold(0.0, f32::max);
+        assert!(peak > 0.004 && peak < 0.03, "peak {peak}");
+        assert!(settle(&mut cam, idle(), 1.5).pitch.abs() < 0.005);
     }
 
     #[test]

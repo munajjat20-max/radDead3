@@ -43,7 +43,7 @@ pub fn muzzle_point(kind: WeaponKind) -> Vec3 {
         WeaponKind::M4 => Vec3::new(0.0, 0.0699, -0.615),
         WeaponKind::Shotgun => Vec3::new(0.0005, 0.0189, -0.75),
         WeaponKind::Awm => Vec3::new(-0.0037, 0.0072, -0.955),
-        WeaponKind::P90 => Vec3::new(0.0005, 0.0527, -0.1902),
+        WeaponKind::Marten => Vec3::new(0.0, 0.0800, -0.3925),
         WeaponKind::Ump9 => Vec3::new(0.0, 0.0835, -0.4144),
     }
 }
@@ -52,7 +52,7 @@ pub fn muzzle_point(kind: WeaponKind) -> Vec3 {
 fn flash_size(kind: WeaponKind) -> f32 {
     match kind {
         WeaponKind::M1911 | WeaponKind::Glock19 => 0.7,
-        WeaponKind::P90 | WeaponKind::Ump9 => 0.6,
+        WeaponKind::Marten | WeaponKind::Ump9 => 0.6,
         WeaponKind::Ak47 | WeaponKind::M4 => 1.0,
         WeaponKind::Shotgun => 1.5,
         WeaponKind::Awm => 1.8,

@@ -15,6 +15,8 @@ use crate::ik::solve_two_bone;
 use crate::math::Vec2;
 use crate::math3::{Pose, Quat, Vec3};
 use crate::reload::ReloadMotion;
+use crate::weapon::WeaponKind;
+use crate::weapon_hold;
 use crate::soldier_data::{self as data, HandCalibration, StancePose};
 
 /// How many bones the rig drives.
@@ -33,6 +35,13 @@ const MAX_COLLAR_TURN: f32 = 0.7;
 const MAX_REACH: f32 = 0.995;
 /// The knees keep at least this much bend when standing (share of the full leg length).
 const LEG_REACH: f32 = 0.985;
+/// The most the hips sink to let the feet reach the ground, in metres. The arms hang from them,
+/// so a deeper dip pulls the hands off the gun; past it the trailing heel lifts instead.
+const MAX_HIP_DROP: f32 = 0.06;
+/// Share of its missing reach that a trailing foot makes the hips sink.
+const TRAILING_DROP: f32 = 0.4;
+/// How far a trailing foot rolls up onto its toes, in radians.
+const MAX_HEEL_LIFT: f32 = 1.1;
 /// How far a two-handed hold turns the chest to bring the left shoulder forward (a bladed rifle
 /// stance), in radians: at least the first, and up to the second when the support hand needs it.
 const BLADE: (f32, f32) = (0.15, 1.2);
@@ -49,6 +58,8 @@ pub enum Grip {
     Gripping,
     /// The shooting hand round a pistol grip.
     Pistol,
+    /// Fitted to this gun: the shooting hand on its grip, the support hand in its place.
+    Gun(WeaponKind),
 }
 
 impl Grip {
@@ -61,6 +72,7 @@ impl Grip {
             (Self::Gripping, _) => &data::GRIPPING_RIGHT,
             (Self::Pistol, 0) => &data::PISTOL_LEFT,
             (Self::Pistol, _) => &data::PISTOL_RIGHT,
+            (Self::Gun(kind), _) => weapon_hold::hand(kind, side),
         }
     }
 }
@@ -312,7 +324,9 @@ fn reach_with_collar(locals: &mut [Quat; BONE_COUNT], globals: &mut [Pose; BONE_
     };
     let miss = |angle: f32| (pivot + Quat::from_axis_angle(axis, angle) * arm).distance(target) - span;
     let mut low = 0.0;
-    let mut high = MAX_COLLAR_TURN;
+    // Swung past the line to the target, the shoulder would move away from it again.
+    let toward = target - pivot;
+    let mut high = arm.cross(toward).length().atan2(arm.dot(toward)).min(MAX_COLLAR_TURN);
     if miss(high) > 0.0 {
         low = high;
     } else {
@@ -368,11 +382,39 @@ fn solve_arm(locals: &mut [Quat; BONE_COUNT], globals: &mut [Pose; BONE_COUNT], 
     globals[hand].position.distance(goal.position)
 }
 
-/// Two-bone IK for one leg: puts the ankle at `goal.ankle` with the foot flat and turned.
+/// A trailing foot too far behind for the leg rolls up onto its toes: returns the ankle's new
+/// place and how far the foot is tipped. The toes stay where they are planted.
+fn lift_heel(hip: Vec3, ankle: Vec3, toe: Vec3, span: f32) -> (Vec3, f32) {
+    let ankle_at = |tip: f32| toe + Quat::from_rotation_x(-tip) * (ankle - toe);
+    if ankle.z <= hip.z || hip.distance(ankle) <= span {
+        return (ankle, 0.0);
+    }
+    let (mut low, mut high) = (0.0, MAX_HEEL_LIFT);
+    if hip.distance(ankle_at(high)) > span {
+        low = high;
+    }
+    for _ in 0..10 {
+        let mid = 0.5 * (low + high);
+        if hip.distance(ankle_at(mid)) > span {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    (ankle_at(high), high)
+}
+
+/// Two-bone IK for one leg: puts the ankle at `goal.ankle` with the foot flat and turned, or up
+/// on its toes when it trails out of reach.
 fn solve_leg(locals: &mut [Quat; BONE_COUNT], globals: &mut [Pose; BONE_COUNT], side: usize, goal: FootGoal, flat: Quat) -> f32 {
-    let [thigh, shin, foot, _] = data::LEGS[side];
+    let [thigh, shin, foot, toe] = data::LEGS[side];
     let hip = globals[thigh].position;
     let (l1, l2) = (offset(shin).length(), offset(foot).length());
+    let level = Quat::from_rotation_y(goal.yaw) * flat;
+    let toe_at = goal.ankle + level * offset(toe);
+    let toe_turn = globals[foot].rotation.inverse() * globals[toe].rotation;
+    let (lifted, tip) = lift_heel(hip, goal.ankle, toe_at, (l1 + l2) * LEG_REACH);
+    let goal = FootGoal { ankle: lifted, ..goal };
     let sign = if side == 0 { -1.0 } else { 1.0 };
     // Knees point the way the foot does, a little out.
     let toes = Quat::from_rotation_y(goal.yaw) * Vec3::new(sign * 0.15, 0.0, -1.0);
@@ -388,8 +430,11 @@ fn solve_leg(locals: &mut [Quat; BONE_COUNT], globals: &mut [Pose; BONE_COUNT], 
     let shin_rot = aim_frame(along(foot), Vec3::X, (ankle - knee).normalize_or(-Vec3::Y), hinge);
     set_global(locals, globals, shin, shin_rot);
     forward_from(locals, globals, shin);
-    set_global(locals, globals, foot, Quat::from_rotation_y(goal.yaw) * flat);
+    set_global(locals, globals, foot, Quat::from_rotation_x(-tip) * level);
     forward_from(locals, globals, foot);
+    // The toes stay flat on the ground while the heel is up.
+    set_global(locals, globals, toe, level * toe_turn);
+    forward_from(locals, globals, toe);
     globals[foot].position.distance(goal.ankle)
 }
 
@@ -410,6 +455,7 @@ fn upper_body(input: &RigInput, blade: f32) -> ([Quat; BONE_COUNT], [Pose; BONE_
     hips.position += input.eye - eye;
     // Standing legs cannot stretch: lower the hips until both ankles are in reach with a bend.
     let standing = 1.0 - lying;
+    let mut drop = 0.0_f32;
     for side in 0..2 {
         let goal = input.feet[side];
         if goal.weight <= 0.0 || standing <= 0.0 {
@@ -419,16 +465,23 @@ fn upper_body(input: &RigInput, blade: f32) -> ([Quat; BONE_COUNT], [Pose; BONE_
         let hip = hips.transform_point(globals[data::HIPS].inverse().transform_point(globals[thigh].position));
         let span = (offset(shin).length() + offset(foot).length()) * LEG_REACH;
         let to = goal.ankle - hip;
-        let flat = Vec2::new(to.x, to.z).length();
-        if to.length() > span && flat < span {
-            let need = -to.y - (span * span - flat * flat).sqrt();
-            hips.position.y -= need.max(0.0) * goal.weight * standing;
+        if to.length() > span {
+            // Measured along the leg: straight down it runs away as the foot gets far. A foot
+            // behind lifts its heel (`lift_heel`) and asks for less.
+            let share = if to.z > 0.0 { TRAILING_DROP } else { 1.0 };
+            drop = drop.max((to.length() - span) * share * goal.weight * standing);
         }
     }
+    // Eases into the limit, so the hips never stop dead at it.
+    hips.position.y -= MAX_HIP_DROP * (1.0 - (-drop / MAX_HIP_DROP).exp());
     locals[data::HIPS] = hips.rotation;
     globals = forward(&locals, hips);
     (locals, globals, hips, flat_feet)
 }
+
+/// An arm this little short of its goal, in metres, reaches it. The collar bone's search ends
+/// exactly at zero, and without this the rounding picked a new chest turn from frame to frame.
+const REACH_SLACK: f32 = 2e-4;
 
 /// How far `goal` (a hand bone pose) is beyond the reach of arm `side`, after the collar bone
 /// has done what it can, in metres (negative when in reach).
@@ -437,7 +490,7 @@ fn arm_shortfall(locals: &[Quat; BONE_COUNT], globals: &[Pose; BONE_COUNT], side
     reach_with_collar(&mut locals, &mut globals, side, goal);
     let [_, upper, fore, hand] = data::ARMS[side];
     let span = (offset(fore).length() + offset(hand).length()) * MAX_REACH;
-    globals[upper].position.distance(goal) - span
+    globals[upper].position.distance(goal) - span - REACH_SLACK
 }
 
 /// The hand bone poses the arms are asked for, before the reload's trip to the pouch.
@@ -453,14 +506,15 @@ fn hand_targets(input: &RigInput) -> [(Pose, f32, Grip, Vec3); 2] {
     })
 }
 
-/// The grip a hand shows: the asked grip once the hand is mostly on, loose before.
-fn grip_shown(weight: f32, grip: Grip) -> Grip {
-    if weight > 0.5 { grip } else { Grip::Relaxed }
+/// Where the hand bone sits in the palm's frame while the hand is `weight` of the way from
+/// hanging loose to holding with `grip`.
+fn hand_on(weight: f32, grip: Grip, side: usize) -> Pose {
+    lerp_pose(hand_in_palm(Grip::Relaxed, side), hand_in_palm(grip, side), weight)
 }
 
 /// Slides a palm that is out of reach back along its `slide` until the arm reaches it.
-fn slide_into_reach(locals: &[Quat; BONE_COUNT], globals: &[Pose; BONE_COUNT], side: usize, palm: Pose, grip: Grip, slide: Vec3) -> Pose {
-    let wrist = |t: f32| (Pose::new(palm.rotation, palm.position + slide * t) * hand_in_palm(grip, side)).position;
+fn slide_into_reach(locals: &[Quat; BONE_COUNT], globals: &[Pose; BONE_COUNT], side: usize, palm: Pose, hand: Pose, slide: Vec3) -> Pose {
+    let wrist = |t: f32| (Pose::new(palm.rotation, palm.position + slide * t) * hand).position;
     if slide.length() < 1e-5 || arm_shortfall(locals, globals, side, wrist(0.0)) <= 0.0 {
         return palm;
     }
@@ -489,7 +543,7 @@ fn choose_blade(input: &RigInput, targets: &[(Pose, f32, Grip, Vec3); 2]) -> f32
         return 0.0;
     }
     let (palm, weight, grip, _) = targets[0];
-    let wrist = (palm * hand_in_palm(grip_shown(weight, grip), 0)).position;
+    let wrist = (palm * hand_on(weight, grip, 0)).position;
     let short = |blade: f32| {
         let (locals, globals, _, _) = upper_body(input, blade);
         arm_shortfall(&locals, &globals, 0, wrist)
@@ -501,7 +555,8 @@ fn choose_blade(input: &RigInput, targets: &[(Pose, f32, Grip, Vec3); 2]) -> f32
     if short(high) > 0.0 {
         return high * two;
     }
-    for _ in 0..14 {
+    // To a thousandth of a radian; every try poses the whole upper body.
+    for _ in 0..10 {
         let mid = 0.5 * (low + high);
         if short(mid) > 0.0 {
             low = mid;
@@ -532,12 +587,12 @@ pub fn solve(input: &RigInput) -> RigOutput {
     let mut hand_miss = [0.0; 2];
     for side in 0..2 {
         let (palm, weight, grip, slide) = targets[side];
-        let grip_now = grip_shown(weight, grip);
-        let mut palm = slide_into_reach(&locals, &globals, side, palm, grip_now, slide);
+        let hand = hand_on(weight, grip, side);
+        let mut palm = slide_into_reach(&locals, &globals, side, palm, hand, slide);
         if side == 0 {
             palm = toward_pouch(&globals, palm, input.reload);
         }
-        let target = palm * hand_in_palm(grip_now, side);
+        let target = palm * hand;
         hand_miss[side] = solve_arm(&mut locals, &mut globals, side, target);
         let relaxed = Grip::Relaxed.calibration(side);
         let held = grip.calibration(side);
@@ -580,7 +635,11 @@ fn toward_pouch(globals: &[Pose; BONE_COUNT], palm: Pose, reload: ReloadMotion) 
     // Palm toward the chest, fingers down into the pouch, thumb forward.
     let rotation = chest.rotation * Quat::from_rotation_y(PI * 0.5) * Quat::from_rotation_x(PI * 0.5);
     let t = reload.pouch * reload.pouch * (3.0 - 2.0 * reload.pouch);
-    lerp_pose(palm, Pose::new(rotation, at), t)
+    // The two holds are nearly half a turn apart, where a straight blend can flip from one way
+    // round to the other. Going through a hand held out thumb up keeps it turning one way.
+    let between = Quat::from_rotation_y(-0.6);
+    let turned = palm.rotation.slerp(between, t).slerp(between.slerp(rotation, t), t);
+    Pose::new(turned, palm.position.lerp(at, t))
 }
 
 /// Where a foot rests under the body in a stance, in body space: (ankle, turn of the foot).
@@ -641,8 +700,15 @@ const STEP_LIFT: f32 = 0.09;
 /// far from the body, in radians.
 const STEP_DISTANCE: f32 = 0.16;
 const STEP_TURN: f32 = 0.45;
-/// How far ahead of the body a stepping foot aims, in seconds of travel.
-const LEAD_SECONDS: f32 = 0.16;
+/// How far ahead of the body a stepping foot aims, in seconds of travel: half the time it then
+/// stays planted, so it lands as far in front of the hips as it leaves behind them.
+const LEAD_SECONDS: f32 = 0.18;
+/// A foot left further behind than this, in metres, hurries the step the other is taking, by
+/// this much per metre (setting off, one foot has to wait for the other).
+const HURRY_FROM: f32 = 0.38;
+const HURRY: f32 = 5.0;
+/// Running, the second foot leaves once the first is this far through its step.
+const RUN_OVERLAP: f32 = 0.7;
 /// Steepest the ground under a foot may be found above or below the body, in metres.
 const FOOT_REACH: f32 = 0.45;
 
@@ -694,7 +760,13 @@ impl Feet {
             }
         }
         if !follow {
-            // Finish steps in progress.
+            // Finish steps in progress, faster when the planted foot is being left behind.
+            let left_behind = feet
+                .iter()
+                .filter(|f| f.step.is_none())
+                .map(|f| f.at.distance(state.position))
+                .fold(0.0, f32::max);
+            let duration = duration / (1.0 + HURRY * (left_behind - HURRY_FROM).max(0.0));
             for (i, foot) in feet.iter_mut().enumerate() {
                 if let Some((from, from_ground, from_yaw, t)) = foot.step {
                     let t = (t + dt / duration).min(1.0);
@@ -708,11 +780,12 @@ impl Feet {
                 }
             }
             // Start a new step: one foot at a time, taking turns, the one furthest off first.
-            if feet.iter().all(|f| f.step.is_none()) {
+            let overlap = 1.0 - (1.0 - RUN_OVERLAP) * sprint;
+            if feet.iter().all(|f| f.step.is_none_or(|(_, _, _, t)| t > overlap)) {
                 let error = |i: usize, f: &Foot| f.at.distance(home_world[i] - lead);
                 let off: [f32; 2] = std::array::from_fn(|i| error(i, &feet[i]));
                 let turned: [f32; 2] = std::array::from_fn(|i| wrap(state.yaw - feet[i].yaw).abs());
-                let wants: [bool; 2] = std::array::from_fn(|i| off[i] > STEP_DISTANCE || turned[i] > STEP_TURN || (speed > 0.3 && off[i] > 0.05));
+                let wants: [bool; 2] = std::array::from_fn(|i| feet[i].step.is_none() && (off[i] > STEP_DISTANCE || turned[i] > STEP_TURN || (speed > 0.3 && off[i] > 0.05)));
                 let pick = match wants {
                     [true, true] => 1 - self.last,
                     [true, false] => 0,
@@ -881,6 +954,44 @@ mod tests {
         let chest = out.globals[data::SPINE[2]].transform_point(Vec3::from_array(data::POUCH_IN_CHEST));
         let palm = out.globals[data::ARMS[0][3]] * hand_in_palm(Grip::Relaxed, 0).inverse();
         assert!(palm.position.distance(chest) < 0.03, "palm {:?} pouch {chest:?}", palm.position);
+    }
+
+    #[test]
+    fn walking_keeps_the_body_under_the_eyes_and_a_still_chest_does_not_twitch() {
+        let arena = Arena::new(500.0, Vec::new());
+        for speed in [2.2, 4.6] {
+            let mut feet = Feet::default();
+            let mut state = BodyState { position: Vec2::ZERO, height: 0.0, yaw: 0.0, velocity: Vec2::ZERO, grounded: true, stance: STAND };
+            let mut last: Option<f32> = None;
+            for frame in 0..240 {
+                state.velocity = if (10..150).contains(&frame) { Vec2::new(0.0, -speed) } else { Vec2::ZERO };
+                state.position += state.velocity * (1.0 / 60.0);
+                let mut inp = input(STAND, 0.0);
+                inp.feet = feet.update(&state, &arena, 1.0 / 60.0);
+                let out = solve(&inp);
+                let sunk = out.eye().distance(inp.eye);
+                assert!(sunk < 0.075, "{speed} m/s, frame {frame}: the body sank {sunk} m from the eyes");
+                let hips = out.hips().position.y;
+                assert!(last.is_none_or(|y| (y - hips).abs() < 0.02), "{speed} m/s, frame {frame}: the hips jumped from {last:?} to {hips}, feet {:?}", inp.feet.map(|f| f.ankle));
+                last = Some(hips);
+            }
+        }
+    }
+
+    #[test]
+    fn a_hand_moved_a_hair_moves_the_chest_a_hair() {
+        let mut inp = input(STAND, 0.0);
+        inp.two_handed = 1.0;
+        let mut last: Option<Quat> = None;
+        for step in 0..400 {
+            let palm = Pose::new(Quat::from_euler_yxz(-1.1, 0.2, 1.4), inp.eye + Vec3::new(0.0, -0.34, -0.40 - step as f32 * 5e-4));
+            inp.hands[0] = Some(HandGoal { palm, weight: 1.0, grip: Grip::Gripping, slide: Vec3::ZERO });
+            let chest = solve(&inp).globals[data::SPINE[2]].rotation;
+            if let Some(before) = last {
+                assert!(before.angle_to(chest) < 0.03, "step {step}: the chest twitched {} rad", before.angle_to(chest));
+            }
+            last = Some(chest);
+        }
     }
 
     fn walk(feet: &mut Feet, arena: &Arena, velocity: Vec2, yaw_rate: f32, seconds: f32) -> (Vec2, f32, f32) {

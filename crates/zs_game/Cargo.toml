@@ -19,5 +19,9 @@ path = "src/main.rs"
 zs_core = { path = "../zs_core" }
 bevy.workspace = true
 
+# `build.rs` packs the map files with the same code that reads them.
+[build-dependencies]
+zs_core = { path = "../zs_core" }
+
 [lints]
 workspace = true

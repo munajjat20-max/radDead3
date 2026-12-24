@@ -103,7 +103,7 @@ impl Thrown {
 /// How a throwing arm moves, from the start of the wind-up (0) to the hand back at rest (1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThrowPose {
-    /// How far the hand is moved from where it rests, as (right, up, forward) in metres.
+    /// How far the hand is moved from where it rests, as (right, up, toward the camera) in metres.
     pub offset: [f32; 3],
     /// How far the hand is tilted back (positive) or forward (negative), in radians.
     pub tilt: f32,
@@ -116,35 +116,47 @@ pub const THROW_SECONDS: f32 = 0.75;
 /// The moment in the throw, from 0 to 1, when the thing leaves the hand.
 pub const RELEASE_AT: f32 = 0.5;
 
-/// The arm at `progress` (0 to 1): drawn back and up, flung forward, then brought back.
+/// From here on in the throw the hand is below the view, and comes back up with the next thing.
+pub const RELOADED_AT: f32 = 0.80;
+
+/// (progress, right, up, toward the camera, tilt) the arm passes through in a throw.
+const KEYS: [[f32; 5]; 6] = [
+    [0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.34, 0.06, 0.14, 0.12, 0.9],
+    [RELEASE_AT, 0.0, 0.05, -0.12, -0.2],
+    [0.62, -0.05, -0.10, -0.30, -0.6],
+    [RELOADED_AT, -0.02, -0.38, -0.05, -0.3],
+    [1.0, 0.0, 0.0, 0.0, 0.0],
+];
+
+/// The arm at `progress` (0 to 1): drawn back and up, flung forward, dropped out of view, then
+/// brought back.
 pub fn throw_pose(progress: f32) -> ThrowPose {
     let p = progress.clamp(0.0, 1.0);
-    // (progress, right, up, forward, tilt) the arm passes through.
-    const KEYS: [(f32, f32, f32, f32, f32); 5] = [
-        (0.0, 0.0, 0.0, 0.0, 0.0),
-        (0.38, 0.06, 0.14, 0.12, 0.9),
-        (0.5, 0.0, 0.02, -0.12, -0.2),
-        (0.62, -0.03, -0.06, -0.3, -0.6),
-        (1.0, 0.0, 0.0, 0.0, 0.0),
-    ];
-    let mut pose = [0.0; 4];
-    for pair in KEYS.windows(2) {
-        let (from, to) = (pair[0], pair[1]);
-        if p <= to.0 {
-            let t = ((p - from.0) / (to.0 - from.0)).clamp(0.0, 1.0);
-            let t = t * t * (3.0 - 2.0 * t);
-            pose = [
-                from.1 + (to.1 - from.1) * t,
-                from.2 + (to.2 - from.2) * t,
-                from.3 + (to.3 - from.3) * t,
-                from.4 + (to.4 - from.4) * t,
-            ];
-            break;
+    let last = KEYS.len() - 1;
+    let i = KEYS.windows(2).position(|pair| p <= pair[1][0]).unwrap_or(last - 1);
+    let (from, to) = (KEYS[i], KEYS[i + 1]);
+    let span = to[0] - from[0];
+    let t = (p - from[0]) / span;
+    // The speed at each key follows its neighbours, so the arm swings through the release
+    // instead of stopping at every key; it is at rest at both ends.
+    let speed = |key: usize, k: usize| {
+        if key == 0 || key == last {
+            0.0
+        } else {
+            (KEYS[key + 1][k] - KEYS[key - 1][k]) / (KEYS[key + 1][0] - KEYS[key - 1][0])
         }
-    }
+    };
+    let (t2, t3) = (t * t, t * t * t);
+    let at = |k: usize| {
+        from[k] * (2.0 * t3 - 3.0 * t2 + 1.0)
+            + speed(i, k) * span * (t3 - 2.0 * t2 + t)
+            + to[k] * (3.0 * t2 - 2.0 * t3)
+            + speed(i + 1, k) * span * (t3 - t2)
+    };
     ThrowPose {
-        offset: [pose[0], pose[1], pose[2]],
-        tilt: pose[3],
+        offset: [at(1), at(2), at(3)],
+        tilt: at(4),
         released: p >= RELEASE_AT,
     }
 }
@@ -245,7 +257,17 @@ mod tests {
         assert!(!throw_pose(0.3).released && throw_pose(0.3).tilt > 0.3, "winding up");
         assert!(throw_pose(RELEASE_AT).released);
         assert!(throw_pose(0.62).offset[2] < -0.2, "flung forward");
-        assert_eq!(throw_pose(1.0).tilt, 0.0);
+        assert!(throw_pose(1.0).tilt.abs() < 1e-5);
+        assert!(throw_pose(RELOADED_AT).offset[1] < -0.3, "out of view for the next one");
+        // Fast at the release, and no jumps at 60 frames a second.
+        let frame = 1.0 / 60.0 / THROW_SECONDS;
+        let step = |p: f32| {
+            let (a, b) = (throw_pose(p).offset, throw_pose(p + frame).offset);
+            (0..3).map(|k| (b[k] - a[k]).powi(2)).sum::<f32>().sqrt()
+        };
+        assert!(step(RELEASE_AT) > 0.02, "the arm stops at the release: {}", step(RELEASE_AT));
+        let worst = (0..44).map(|f| step(f as f32 * frame)).fold(0.0, f32::max);
+        assert!(worst < 0.07, "{worst} m in a frame");
     }
 
     #[test]

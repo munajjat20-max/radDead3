@@ -7,15 +7,17 @@
   https://sketchfab.com/3d-models/polygonal-modern-weapons-collection-1-a35fc24f512e448ebed403beffe09c0d
   Licence: **CC BY 4.0** (https://creativecommons.org/licenses/by/4.0/), so this
   credit must also appear in the game's credits screen and on the store page.
-  Used for the M4, pump shotgun, AWM sniper rifle, AK-47, M1911 and P90
-  (`wpn_m4.glb`, `wpn_shotgun.glb`, `wpn_awm.glb`, `wpn_ak47.glb`, `wpn_m1911.glb`,
-  `wpn_p90.glb` and their magazines). Changes made: each gun was split out of the collection,
+  Used for the M4, pump shotgun, AWM sniper rifle, AK-47 and M1911
+  (`wpn_m4.glb`, `wpn_shotgun.glb`, `wpn_awm.glb`, `wpn_ak47.glb`, `wpn_m1911.glb`
+  and their magazines). Changes made: each gun was split out of the collection,
   re-centred and scaled to real size, turned to point forward, its origin moved
   to the shooting hand, and its materials made less metallic
   (`tools/prepare_weapons.py --aligned`, `tools/replace_guns.py`).
 
 - **Glock 19 and UMP9** (`wpn_g19.glb`, `wpn_ump9.glb`): made for RadDead by
   `tools/replace_guns.py`, painted from the colour palette of the Aligned Games collection above.
+
+- **Marten 9** (`wpn_marten.glb` and its magazine): RadDead's own design, modelled by `tools/make_marten.py`.
 
 - **Modular Modern House Pack** by CN Entertainment
   https://sketchfab.com/3d-models/modular-modern-house-pack-61f151233c8b486ca05243d0cf61b8e0
@@ -79,10 +81,9 @@ fits the skeleton's grips and stances to them.
 
 ## Sound and music
 
-- Sound effects (guns, reloads, female zombie voices, footsteps, doors, ambience, menu
-  clicks, impacts): generated with ElevenLabs (**elevenlabs.io**) and Noise Alchemy.
+- Sound effects (guns, reloads, zombie voices, footsteps, ambience, menu clicks, impacts,
+  and every `_room` version): made for RadDead by `tools/make_sounds.py`.
 - Brick and glass breaking sounds: made for RadDead by `tools/break_sounds.py`.
-- Male zombie voices and every `_room` (indoor) version: made by Wans.
 - Menu music: made by Wans (`assets/audio/music/menu_theme.ogg`, currently a silent placeholder).
 
 ## Engine

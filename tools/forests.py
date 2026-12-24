@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Two lush forests: thick broadleaf woods with a few conifers, saplings and dead trunks, an
-undergrowth of bushes and tall grass, glades, fallen logs and mossy stones.
+"""Two lush forests in groves of one kind of wood each, with burnt spots, glades, fallen logs and
+mossy stones, and an undergrowth that changes from the edge (bushes, saplings) through the glades
+(tall and dry grass, weeds) to the dark core (ferns). Then reeds along the rivers and lakes.
 
     python tools/forests.py
 
@@ -14,17 +15,24 @@ import concept
 from add_blocks import save_instances
 from add_services import inside, road_mask
 from fix_buildings import INSTANCES, SOLIDS, TERRAIN, read_csv, write_csv
-from grow_island import GRID, SPAWN, sampler
+from grow_island import CELL, GRID, SPAWN, sampler
+from make_trees import burnt
 from rework_map import reserved_quads
 
 # name: (concept map pixel of the middle, radius in metres)
 FORESTS = {"Northwood": ((250, 415), 430.0), "Southern Woods": ((640, 800), 470.0)}
-LUSH = (("tree_oak", 0.28), ("tree_jungle", 0.22), ("tree_tropical", 0.18), ("tree_birch", 0.1),
-        ("tree_pine", 0.1), ("tree_fir", 0.04), ("tree_sapling", 0.06), ("tree_dead", 0.02))
+# groves: broad woods, wet jungle, and dark conifers
+GROVES = (
+    (("tree_oak", 0.55), ("tree_birch", 0.27), ("tree_sapling", 0.12), ("tree_dead", 0.03), ("tree_pine", 0.03)),
+    (("tree_jungle", 0.5), ("tree_tropical", 0.34), ("tree_sapling", 0.12), ("tree_dead", 0.04)),
+    (("tree_pine", 0.62), ("tree_fir", 0.26), ("tree_birch", 0.07), ("tree_dead", 0.05)),
+)
 HIGH = (("tree_pine", 0.45), ("tree_fir", 0.3), ("tree_oak", 0.15), ("tree_dead", 0.05), ("tree_sapling", 0.05))
 TRUNK = {"tree_oak": 0.32, "tree_jungle": 0.3, "tree_tropical": 0.3, "tree_birch": 0.18, "tree_pine": 0.26,
-         "tree_fir": 0.22, "tree_sapling": 0.08, "tree_dead": 0.22}
-UNDER = (("Fol_bush", 0.45), ("Fol_gl", 0.25), ("Fol_gm", 0.2), ("Fol_gs", 0.1))
+         "tree_fir": 0.22, "tree_sapling": 0.08, "tree_dead": 0.22, "tree_burnt": 0.22}
+EDGE = (("Fol_bush", 0.5), ("Fol_gl", 0.2), ("Fol_weed", 0.15), ("Fol_fern", 0.15))
+GLADE = (("Fol_gl", 0.32), ("Fol_dry", 0.28), ("Fol_weed", 0.22), ("Fol_gm", 0.13), ("Fol_bush", 0.05))
+CORE = (("Fol_fern", 0.6), ("Fol_gs", 0.17), ("Fol_bush", 0.15), ("Fol_gm", 0.08))
 TREE_GAP, BUSH_GAP = 6.5, 4.5
 
 
@@ -80,7 +88,12 @@ def main():
             ok &= ~inside(q, x, z)
         trees = 0
         for px, pz, py in zip(x[ok], z[ok], h[ok]):
-            name = pick(HIGH if py > 50 else LUSH, rng.random())
+            grove = noise(px, pz, 70.0, 5)
+            name = pick(HIGH if py > 50 else GROVES[0 if grove < 0.48 else 1 if grove < 0.68 else 2], rng.random())
+            if burnt(px, pz):
+                if rng.random() < 0.35:
+                    continue
+                name = "tree_burnt"
             s = rng.uniform(0.85, 1.35)
             tall = s * rng.uniform(0.9, 1.25)
             rows.append(["T", name, f"{px:.2f}", f"{py:.2f}", f"{pz:.2f}", f"{rng.uniform(0, 6.283):.4f}",
@@ -92,16 +105,18 @@ def main():
         gx, gz = np.meshgrid(np.arange(-radius, radius, BUSH_GAP), np.arange(-radius, radius, BUSH_GAP))
         x = cx + gx.ravel() + rng.uniform(-1.8, 1.8, gx.size)
         z = cz + gz.ravel() + rng.uniform(-1.8, 1.8, gx.size)
-        r = np.hypot(x - cx, z - cz)
-        ok = (r < radius * (0.7 + 0.3 * noise(x, z, 90.0, 1))) & (rng.random(x.size) < 0.7)
+        inward = radius * (0.7 + 0.3 * noise(x, z, 90.0, 1)) - np.hypot(x - cx, z - cz)
+        glade = noise(x, z, 45.0, 2) <= 0.25
+        ok = (inward > 0) & (rng.random(x.size) < np.where(glade, 0.85, np.where(inward < 45, 0.8, 0.62)))
+        ok &= ~np.array([burnt(*q) for q in zip(x, z)]) | (rng.random(x.size) < 0.12)
         h = ground(x, z)
         ok &= (h > 1.2) & (near_road(x, z) == 0) & (built.query(np.c_[x, z])[0] > 10)
         for q in kept_off:
             ok &= ~inside(q, x, z)
         bushes = 0
-        for px, pz, py in zip(x[ok], z[ok], h[ok]):
+        for px, pz, py, deep, open_ in zip(x[ok], z[ok], h[ok], inward[ok], glade[ok]):
             s = rng.uniform(0.9, 1.6)
-            rows.append(["F", pick(UNDER, rng.random()), f"{px:.2f}", f"{py:.2f}", f"{pz:.2f}",
+            rows.append(["F", pick(GLADE if open_ else EDGE if deep < 45 else CORE, rng.random()), f"{px:.2f}", f"{py:.2f}", f"{pz:.2f}",
                          f"{rng.uniform(0, 6.283):.4f}", f"{s:.2f}", f"{s:.2f}", f"{s:.2f}"])
             bushes += 1
         # fallen logs and mossy stones on the forest floor
@@ -115,6 +130,20 @@ def main():
                              f"{pz:.2f}", f"{rng.uniform(0, 6.283):.4f}", "1.000", "1.000", "1.000"])
                 extras += 1
         count[forest] = (trees, bushes, extras)
+
+    # reeds in clumps where the rivers and lakes meet soft ground, not on the open beaches
+    heights = np.fromfile(TERRAIN / "terrain_heightfield.bin", "<f4").reshape(GRID, GRID)
+    sand = np.fromfile(TERRAIN / "terrain_splat_rgba.bin", np.uint8).reshape(GRID, GRID, 4)[..., 3]
+    lines, cols = np.nonzero((heights < 0.0) & (sand < 128))
+    x, z = (np.repeat(cols, 24) * CELL - SPAWN[0], np.repeat(lines, 24) * CELL - SPAWN[1])
+    x, z = x + rng.uniform(-9, 9, x.size), z + rng.uniform(-9, 9, z.size)
+    h = ground(x, z)
+    ok = (h > -0.45) & (h < 0.35) & (noise(x, z, 9.0, 6) > 0.45) & (near_road(x, z) == 0) & (built.query(np.c_[x, z])[0] > 9)
+    for px, pz, py in zip(x[ok], z[ok], h[ok]):
+        s = rng.uniform(0.8, 1.3)
+        rows.append(["F", "Fol_reed", f"{px:.2f}", f"{py - 0.05:.2f}", f"{pz:.2f}", f"{rng.uniform(0, 6.283):.4f}", f"{s:.2f}", f"{s:.2f}", f"{s:.2f}"])
+    assert ok.sum() > 300, "hardly any reeds"
+    print(f"{ok.sum()} clumps of reeds")
 
     save_instances(rows)
     write_csv(SOLIDS, solids)

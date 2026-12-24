@@ -34,6 +34,7 @@ EXPORT = ROOT / "tools" / "map_export"
 BEFORE = EXPORT / "before_rework"
 FILES = ["map_instances.csv", "map_solids.csv", "house_interiors.csv", "building_routes.csv", "terrain_heightfield.bin"]
 MARK = BEFORE / "written.sha1"
+KIT = TERRAIN.parent / "models" / "map" / "map_kit.glb"
 HIGHWAY, LANE = rr.HIGHWAY, rr.LANE
 DECK = 2.2           # bridge deck height over the river (water is at 0)
 ROW = 48.0           # spacing of parallel streets
@@ -97,9 +98,14 @@ TUNNEL_HEIGHT = 6.0
 def inputs():
     BEFORE.mkdir(parents=True, exist_ok=True)
     current = hashlib.sha1((TERRAIN / "map_instances.csv").read_bytes().replace(b"\r", b"")).hexdigest()
-    if not MARK.exists() or MARK.read_text() != current:
+    # a finished map (it has services) is never an input, even when a merge has broken the mark
+    finished = ",Svc_" in (TERRAIN / "map_instances.csv").read_text()
+    if not finished and (not MARK.exists() or MARK.read_text() != current):
         for name in FILES:
             shutil.copy2(TERRAIN / name, BEFORE / name)
+    # The later steps drop what the finished map does not use, so the kit starts over too: put new
+    # or changed kit models in the copy in `before_rework/`, not in the finished one.
+    shutil.copy2(BEFORE / KIT.name, KIT)
     return {name: BEFORE / name for name in FILES}
 
 

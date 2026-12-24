@@ -1,14 +1,17 @@
 //! Resources that several systems read.
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
 use zs_core::hit::Zone;
 use zs_core::{
     Aabb, Arena, CrowdConfig, MoveConfig, NavGrid, Noise, SwayConfig, WeaponKind, ZombieConfig,
 };
 
-/// The room's walls and boxes, used for collision and line of sight.
+/// The room's walls and boxes, used for collision and line of sight. Shared, because the worker
+/// that builds the route grid reads it too and it is megabytes to copy.
 #[derive(Resource)]
-pub struct ArenaRes(pub Arena);
+pub struct ArenaRes(pub Arc<Arena>);
 
 /// Footprints of the roofed places (buildings, tunnels). Anything fired inside one sounds like a
 /// room; everywhere else is the open air. The map fills this in.
@@ -24,7 +27,7 @@ impl Interiors {
 
 /// Walkable-cell grid that zombies plan routes on.
 #[derive(Resource)]
-pub struct NavRes(pub NavGrid);
+pub struct NavRes(pub Arc<NavGrid>);
 
 /// Player movement tuning.
 #[derive(Resource, Default)]

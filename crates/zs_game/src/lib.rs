@@ -7,6 +7,7 @@
 //! real map exists. All rules live in `zs_core`; this crate only reads input,
 //! runs the core every frame and draws the result.
 
+mod anim_shots;
 mod audio;
 mod blood;
 mod bodycam_film;
@@ -34,6 +35,7 @@ mod map;
 mod map_visuals;
 mod grass;
 mod nav_stream;
+mod perf;
 mod terrain;
 mod throwables;
 mod touch;
@@ -48,7 +50,7 @@ mod zombies;
 
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
-use zs_core::{Arena, CrowdConfig, NavGrid, ZombieConfig};
+use zs_core::{CrowdConfig, NavGrid, ZombieConfig};
 
 use shared::{
     ArenaRes, CrowdConfigRes, GunSound, JointShaping, MoveConfigRes, NavRes, NoiseBus, SightRay,
@@ -83,6 +85,7 @@ fn crowd_config() -> CrowdConfigRes {
 /// Starts the game. On Android the `bevy_main` attribute makes this the app's entry point.
 #[bevy_main]
 pub fn main() {
+    perf::mark("main");
     // map: RADDEAD_MAP puts the whole island under the player instead of the test room.
     let (arena, nav, interiors) = if map::is_on() {
         let arena = map::island();
@@ -94,6 +97,8 @@ pub fn main() {
         (arena, nav, house::interiors())
     };
 
+    perf::mark("arena and routes");
+
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
@@ -103,9 +108,9 @@ pub fn main() {
         ..default()
     }))
     .insert_resource(ClearColor(Color::srgb(0.03, 0.035, 0.04)))
-    .insert_resource(ArenaRes(arena))
+    .insert_resource(ArenaRes(arena.into()))
     .insert_resource(interiors)
-    .insert_resource(NavRes(nav))
+    .insert_resource(NavRes(nav.into()))
     .init_resource::<MoveConfigRes>()
     .init_resource::<player::StanceEyes>()
     .insert_resource(zombie_config())
@@ -148,6 +153,8 @@ pub fn main() {
     .add_plugins(terrain::TerrainPlugin)
     .add_plugins(FrameTimeDiagnosticsPlugin::default())
     .add_plugins(shots::ShotsPlugin)
+    .add_plugins(perf::PerfPlugin)
+    .add_plugins(anim_shots::AnimShotsPlugin)
     .add_systems(
         Startup,
         (
@@ -172,7 +179,7 @@ pub fn main() {
     .add_systems(
         Update,
         (
-            (player::bind_soldier, weapons::seat_guns_in_hand).chain(),
+            (player::bind_soldier, weapons::seat_guns_in_hand, weapons::bind_gun_parts).chain(),
             player::cursor_grab,
             // The dead cannot move or shoot.
             player::drive_player.run_if(player_health::alive.and(vehicles::on_foot)),
@@ -197,13 +204,14 @@ pub fn main() {
                 player::animate_hands,
                 throwables::pose_hands,
                 player::pose_soldier,
+                weapons::work_gun,
                 weapons::update_magazines,
                 weapons::drop_magazines,
             )
                 .chain(),
             throwables::show_landing,
             (
-                zombies::disable_zombie_culling,
+                (zombies::fit_zombie_bounds, zombies::swap_far_bodies).chain(),
                 zombies::think_zombies,
                 zombies::clean_corpses,
                 zombies::remove_far_zombies,
@@ -248,5 +256,6 @@ pub fn main() {
         ),
     );
     zombies::add_joint_shaping(&mut app);
+    perf::mark("plugins");
     app.run();
 }

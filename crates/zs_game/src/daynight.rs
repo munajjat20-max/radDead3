@@ -11,6 +11,9 @@ use std::f32::consts::PI;
 
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
+use bevy::render::camera::Exposure;
+
+use zs_core::Weather;
 
 use crate::settings;
 use crate::weather::Skies;
@@ -19,29 +22,62 @@ use crate::weather::Skies;
 const DAY_MINUTES: f32 = 30.0;
 /// The hour the game starts at.
 const START_HOUR: f32 = 8.0;
-/// Seconds between pushes of the haze colour to the terrain material (each one re-uploads it).
-const HAZE_EVERY: f32 = 0.5;
+/// Change in the rain that is worth telling the ground shader about (each one re-uploads it).
+const RAIN_STEP: f32 = 0.02;
 
 /// Sun at noon and the moon at midnight, in lux.
 const SUN_LUX: f32 = 7500.0;
-const MOON_LUX: f32 = 260.0;
-const AMBIENT_DAY: f32 = 280.0;
-const AMBIENT_NIGHT: f32 = 45.0;
+const MOON_LUX: f32 = 900.0;
 
-/// Sky and haze colours (linear) for the middle of the day, sunset and the middle of the night:
-/// an overcast, washed-out day and a blood-red dusk, for the dead island.
-const SKY_DAY: Vec3 = Vec3::new(0.20, 0.225, 0.25);
-const SKY_DUSK: Vec3 = Vec3::new(0.40, 0.13, 0.05);
-const SKY_NIGHT: Vec3 = Vec3::new(0.010, 0.012, 0.022);
-/// Sky straight up, by day and by night (the constants above are the sky at the horizon).
-const ZENITH_DAY: Vec3 = Vec3::new(0.07, 0.095, 0.15);
-const ZENITH_NIGHT: Vec3 = Vec3::new(0.002, 0.003, 0.010);
-/// Haze over the far land, per metre: clearer by day, thick at night.
-const HAZE_DAY: f32 = 0.003;
-const HAZE_NIGHT: f32 = 0.0045;
-/// Added at dawn and dusk (ground mist), and under a full downpour.
-const HAZE_MIST: f32 = 0.0035;
+/// How the air looks at one part of the day. Colours are linear.
+#[derive(Clone, Copy)]
+struct Look {
+    /// Sky straight up.
+    zenith: Vec3,
+    /// Sky at the horizon, which is also what the distance fades to.
+    horizon: Vec3,
+    /// Light the haze takes on toward the sun or the moon.
+    glow: Vec3,
+    /// Light from the whole sky, and how bright it is.
+    ambient: Vec3,
+    ambient_brightness: f32,
+    /// Haze per metre (squared falloff: clear close by, thick far off).
+    haze: f32,
+}
+
+/// Overcast and washed out, but clear enough to read the hills.
+const DAY: Look = Look {
+    zenith: Vec3::new(0.060, 0.085, 0.130),
+    horizon: Vec3::new(0.185, 0.215, 0.240),
+    glow: Vec3::new(0.10, 0.085, 0.06),
+    ambient: Vec3::new(0.62, 0.72, 0.90),
+    ambient_brightness: 430.0,
+    haze: 0.0026,
+};
+/// Sunrise and sunset: a dim mauve sky with embers where the sun is, and ground mist.
+const DUSK: Look = Look {
+    zenith: Vec3::new(0.022, 0.026, 0.052),
+    horizon: Vec3::new(0.150, 0.078, 0.064),
+    glow: Vec3::new(0.62, 0.21, 0.05),
+    ambient: Vec3::new(0.62, 0.50, 0.62),
+    ambient_brightness: 480.0,
+    haze: 0.0044,
+};
+/// Moonlight: everything blue, the land darker than the sky, so its shapes stand out.
+const NIGHT: Look = Look {
+    zenith: Vec3::new(0.0030, 0.0050, 0.0130),
+    horizon: Vec3::new(0.0140, 0.0210, 0.0360),
+    glow: Vec3::new(0.018, 0.024, 0.036),
+    ambient: Vec3::new(0.34, 0.48, 0.86),
+    ambient_brightness: 210.0,
+    haze: 0.0038,
+};
+/// Added to the haze under a full downpour.
 const HAZE_RAIN: f32 = 0.0040;
+/// How much the haze hides at most, so far hills stay as shapes.
+const HAZE_LIMIT: f32 = 0.94;
+/// How tight the glow round the sun is.
+pub const GLOW_POWER: f32 = 6.0;
 /// Share of the sun's light that full cloud takes away.
 const CLOUD_SHADE: f32 = 0.8;
 /// Extra ambient light at the brightest of a lightning flash.
@@ -80,30 +116,61 @@ fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The sky colour for a sun at `height`.
-fn sky(height: f32) -> Vec3 {
-    let day = smoothstep(-0.08, 0.22, height);
-    let base = SKY_NIGHT.lerp(SKY_DAY, day);
-    // Red near the horizon, on both sides of it.
-    let dusk = 1.0 - smoothstep(0.0, 0.3, height.abs());
-    base.lerp(SKY_DUSK, dusk * 0.7)
+impl Look {
+    fn at(height: f32) -> Self {
+        let (to, share) = if height >= 0.0 {
+            (DAY, smoothstep(0.02, 0.34, height))
+        } else {
+            // Slowly, so the afterglow lights the ground until the moon is high enough to.
+            (NIGHT, smoothstep(0.0, 0.55, -height))
+        };
+        Self {
+            zenith: DUSK.zenith.lerp(to.zenith, share),
+            horizon: DUSK.horizon.lerp(to.horizon, share),
+            glow: DUSK.glow.lerp(to.glow, share),
+            ambient: DUSK.ambient.lerp(to.ambient, share),
+            ambient_brightness: DUSK.ambient_brightness.lerp(to.ambient_brightness, share),
+            haze: DUSK.haze.lerp(to.haze, share),
+        }
+    }
 }
 
-/// The sky straight up and at the horizon: cloud turns both grey.
-pub fn sky_colours(height: f32, cloud: f32) -> (Vec3, Vec3) {
-    let day = smoothstep(-0.08, 0.22, height);
+/// The sky straight up, at the horizon, and its glow round the sun or moon: cloud turns the first
+/// two grey and hides most of the third.
+pub fn sky_colours(height: f32, cloud: f32) -> (Vec3, Vec3, Vec3) {
+    let look = Look::at(height);
     let grey = |c: Vec3| {
         let flat = Vec3::splat(c.dot(Vec3::new(0.21, 0.72, 0.07))) * 0.85;
-        c.lerp(flat, cloud * cloud)
+        c.lerp(flat, 0.8 * cloud * cloud)
     };
-    (grey(ZENITH_NIGHT.lerp(ZENITH_DAY, day)), grey(sky(height)))
+    (grey(look.zenith), grey(look.horizon), look.glow * (1.0 - 0.7 * cloud * cloud))
 }
 
-/// How thick the haze is: more at night, with a mist at dawn and dusk, and in rain.
-fn haze(height: f32, rain: f32) -> f32 {
-    let day = smoothstep(-0.08, 0.22, height);
-    let mist = 1.0 - smoothstep(0.05, 0.45, height.abs());
-    HAZE_NIGHT + (HAZE_DAY - HAZE_NIGHT) * day + HAZE_MIST * mist + HAZE_RAIN * rain
+/// The sun or, opposite it all night, the moon: its lux through the clouds, and its colour.
+fn key_light(height: f32, cloud: f32) -> (f32, Vec3) {
+    let (lux, colour) = if height >= 0.0 {
+        let warm = Vec3::new(1.0, 0.55, 0.27);
+        let white = Vec3::new(1.0, 0.95, 0.88);
+        (SUN_LUX * smoothstep(0.0, 0.3, height), warm.lerp(white, smoothstep(0.05, 0.45, height)))
+    } else {
+        (MOON_LUX * smoothstep(0.0, 0.3, -height), Vec3::new(0.50, 0.66, 1.0))
+    };
+    (lux * (1.0 - CLOUD_SHADE * cloud * cloud), colour)
+}
+
+fn sky_light(look: &Look, weather: &Weather) -> f32 {
+    look.ambient_brightness * (1.0 - 0.25 * weather.rain) + FLASH_LIGHT * weather.flash
+}
+
+/// For shaders that do their own light (the water): the sun's or moon's light on the picture, and
+/// all the light that a white patch of level ground gives back.
+pub fn light_on_ground(height: f32, weather: &Weather) -> (Vec3, Vec3) {
+    let look = Look::at(height);
+    let (lux, colour) = key_light(height, weather.cloud);
+    let exposure = Exposure::default().exposure();
+    let key = colour * lux * exposure;
+    let blue = Color::srgb(look.ambient.x, look.ambient.y, look.ambient.z).to_linear().to_vec3();
+    (key, key * height.abs() / PI + blue * sky_light(&look, weather) * exposure)
 }
 
 pub struct DayNightPlugin;
@@ -122,54 +189,51 @@ fn tick(time: Res<Time>, mut clock: ResMut<Clock>) {
     clock.hour = (clock.hour + time.delta_secs() * hours_per_second).rem_euclid(24.0);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn light(
-    time: Res<Time>,
     clock: Res<Clock>,
     weather: Res<Skies>,
     mut suns: Query<(&mut DirectionalLight, &mut Transform)>,
     mut ambient: ResMut<AmbientLight>,
     mut clear: ResMut<ClearColor>,
     mut fogs: Query<&mut DistanceFog>,
-    mut since: Local<f32>,
     mut terrain: Option<ResMut<Assets<crate::terrain::TerrainMaterial>>>,
 ) {
     let height = clock.sun_height();
     let sun = toward_sun(clock.hour);
-    let (direction, lux, colour) = if height >= 0.0 {
-        let warm = Vec3::new(1.0, 0.62, 0.36);
-        let white = Vec3::new(1.0, 0.95, 0.88);
-        (sun, SUN_LUX * smoothstep(0.0, 0.3, height), warm.lerp(white, smoothstep(0.05, 0.45, height)))
-    } else {
-        // The moon: opposite the sun, so it is up all night.
-        (-sun, MOON_LUX * smoothstep(0.0, 0.3, -height), Vec3::new(0.55, 0.65, 1.0))
-    };
+    let direction = if height >= 0.0 { sun } else { -sun };
+    let (lux, colour) = key_light(height, weather.cloud);
     for (mut light, mut transform) in &mut suns {
-        light.illuminance = lux * (1.0 - CLOUD_SHADE * weather.cloud * weather.cloud);
+        light.illuminance = lux;
         light.color = Color::linear_rgb(colour.x, colour.y, colour.z);
         *transform = Transform::from_translation(direction * 100.0).looking_at(Vec3::ZERO, Vec3::Y);
     }
-    let day = clock.daylight();
-    ambient.brightness = (AMBIENT_NIGHT + (AMBIENT_DAY - AMBIENT_NIGHT) * day) * (1.0 - 0.25 * weather.rain)
-        + FLASH_LIGHT * weather.flash;
-    let cool = Vec3::new(0.30, 0.38, 0.62).lerp(Vec3::new(0.62, 0.68, 0.82), day);
-    ambient.color = Color::srgb(cool.x, cool.y, cool.z);
+    let look = Look::at(height);
+    ambient.brightness = sky_light(&look, &weather);
+    ambient.color = Color::srgb(look.ambient.x, look.ambient.y, look.ambient.z);
 
-    let (_, horizon) = sky_colours(height, weather.cloud);
+    let (_, horizon, glow) = sky_colours(height, weather.cloud);
     let sky = horizon + Vec3::splat(0.25 * weather.flash);
     let sky_colour = Color::linear_rgb(sky.x, sky.y, sky.z);
     clear.0 = sky_colour;
-    let density = haze(height, weather.rain);
+    // Bevy multiplies the glow by the sun's own light on the picture, so that is divided out: the
+    // haze then takes the same glow as the sky behind it (`sky.wgsl`).
+    let lit = colour * (lux * Exposure::default().exposure()).max(0.001);
+    let glow = glow / lit;
     for mut fog in &mut fogs {
-        fog.color = sky_colour;
-        fog.falloff = FogFalloff::Exponential { density };
+        fog.color = sky_colour.with_alpha(HAZE_LIMIT);
+        fog.directional_light_color = Color::linear_rgb(glow.x, glow.y, glow.z);
+        fog.directional_light_exponent = GLOW_POWER;
+        fog.falloff = FogFalloff::ExponentialSquared { density: look.haze + HAZE_RAIN * weather.rain };
     }
-    *since += time.delta_secs();
-    if *since >= HAZE_EVERY {
-        *since = 0.0;
-        if let Some(materials) = terrain.as_mut() {
-            for (_, material) in materials.iter_mut() {
-                material.extension.haze = sky.extend(density);
+    if let Some(materials) = terrain.as_mut() {
+        let stale: Vec<_> = materials
+            .iter()
+            .filter(|(_, m)| (m.extension.place.z - weather.rain).abs() > RAIN_STEP)
+            .map(|(id, _)| id)
+            .collect();
+        for id in stale {
+            if let Some(material) = materials.get_mut(id) {
+                material.extension.place.z = weather.rain;
             }
         }
     }
@@ -193,18 +257,15 @@ mod tests {
 
     #[test]
     fn the_sky_is_dark_at_night_and_red_at_sunset() {
-        let night = sky(at(0.0).sun_height());
-        let noon = sky(at(12.0).sun_height());
-        let sunset = sky(at(18.0).sun_height());
-        assert!(night.length() < 0.05 && noon.length() > night.length() * 8.0);
-        assert!(sunset.x > sunset.z * 2.0);
+        let horizon = |hour| Look::at(at(hour).sun_height()).horizon;
+        assert!(horizon(0.0).length() < 0.05 && horizon(12.0).length() > horizon(0.0).length() * 5.0);
+        assert!(horizon(18.0).x > horizon(18.0).z * 2.0);
     }
 
     #[test]
-    fn haze_is_thicker_at_night_at_dawn_and_in_rain() {
-        let h = |hour| at(hour).sun_height();
-        assert!(haze(h(0.0), 0.0) > haze(h(12.0), 0.0));
-        assert!(haze(h(6.0), 0.0) > haze(h(0.0), 0.0));
-        assert!(haze(h(12.0), 1.0) > haze(h(12.0), 0.0) * 2.0);
+    fn haze_is_thicker_at_night_and_thickest_at_dawn() {
+        let haze = |hour| Look::at(at(hour).sun_height()).haze;
+        assert!(haze(0.0) > haze(12.0));
+        assert!(haze(6.0) > haze(0.0));
     }
 }

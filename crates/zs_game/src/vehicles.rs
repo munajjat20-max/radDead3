@@ -244,7 +244,7 @@ fn park(mut commands: Commands, arena: Res<ArenaRes>, kit: Res<VehicleKit>) {
             spots.push((index, v));
         }
     }
-    for (n, (at, yaw)) in crate::map_visuals::car_spots().enumerate().step_by(5) {
+    for (n, (at, yaw)) in crate::map_visuals::car_spots().into_iter().enumerate().step_by(5) {
         let index = n / 5 % SPECS.len();
         let beside = [3.4, -3.4].into_iter().map(|side| Vehicle::parked(at + right(yaw) * side, yaw));
         if let Some(v) = beside.into_iter().find(|v| fits(&arena.0, &SPECS[index], v)) {

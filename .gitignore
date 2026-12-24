@@ -11,5 +11,3 @@ __pycache__/
 /android/app/src/main/jniLibs/
 /tools/backup/
 
-# sounds stay local: they may not be shared as loose files (ElevenLabs terms)
-/crates/zs_game/assets/audio/

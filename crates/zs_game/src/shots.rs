@@ -37,6 +37,8 @@ enum Step {
     /// Moves the player to a place and looks at it from above (true) or down the street (false).
     Place(String, Vec2, bool),
     Shot(String),
+    /// Stands the player at a place at an hour of the day and looks out through the eyes (yaw, pitch in radians).
+    Eyes(Vec2, f32, f32, f32),
     /// Brings the nearest zombie 8 m in front of the player and fires at it for a few seconds.
     ShootZombie,
     Exit,
@@ -75,7 +77,11 @@ impl Plugin for ShotsPlugin {
         } else {
             Vec::new()
         };
-        steps.extend(weapon_steps());
+        if let Some(tour) = std::env::var_os("RADDEAD_EYES") {
+            steps.extend(eye_steps(&std::fs::read_to_string(tour).unwrap_or_default()));
+        } else {
+            steps.extend(weapon_steps());
+        }
         if let Some(tour) = std::env::var_os("RADDEAD_TOUR") {
             steps.extend(tour_steps(&std::fs::read_to_string(tour).unwrap_or_default()));
         }
@@ -181,6 +187,27 @@ fn weapon_steps() -> Vec<Step> {
     steps
 }
 
+/// `RADDEAD_EYES=<csv of name,x,z,yaw,pitch,hour hour hour>`: what a player standing there sees, in the
+/// game's own light, fog and film. Degrees; yaw 0 looks north, 90 west.
+fn eye_steps(csv: &str) -> Vec<Step> {
+    let mut steps = vec![Step::Wait(5.0)];
+    for line in csv.lines() {
+        let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+        let [name, x, z, yaw, pitch, hours] = parts[..] else { continue };
+        let (Ok(x), Ok(z), Ok(yaw), Ok(pitch)) = (x.parse::<f32>(), z.parse::<f32>(), yaw.parse::<f32>(), pitch.parse::<f32>()) else {
+            continue;
+        };
+        for (i, hour) in hours.split_whitespace().filter_map(|h| h.parse::<f32>().ok()).enumerate() {
+            steps.extend([
+                Step::Eyes(Vec2::new(x, z), yaw.to_radians(), pitch.to_radians(), hour),
+                Step::Wait(if i == 0 { 5.0 } else { 0.8 }),
+                Step::Shot(format!("eyes_{name}_{hour:04.1}")),
+            ]);
+        }
+    }
+    steps
+}
+
 fn tour_steps(csv: &str) -> Vec<Step> {
     let mut steps = Vec::new();
     for line in csv.lines() {
@@ -247,6 +274,7 @@ fn run_script(
     mut exit: EventWriter<AppExit>,
     you: Single<&Transform, With<Player>>,
     mut zombies: Query<&mut ZombieBrain>,
+    mut clock: ResMut<crate::daynight::Clock>,
 ) {
     if *screen != Screen::Playing {
         *screen = Screen::Playing;
@@ -298,6 +326,13 @@ fn run_script(
                 let eye = Vec3::new(at.x - 30.0, arena.0.floor_at(zs_core::Vec2::new(at.x - 30.0, at.y - 30.0)) + 1.7, at.y - 30.0);
                 View::Fixed(eye, target + Vec3::Y * 2.0)
             });
+            true
+        }
+        Step::Eyes(at, yaw, pitch, hour) => {
+            // A new body, so its first step puts the feet on this ground.
+            player.body = zs_core::PlayerBody::new(zs_core::Vec2::new(at.x, at.y), yaw);
+            player.pitch = pitch;
+            clock.hour = hour;
             true
         }
         Step::Shot(name) => {

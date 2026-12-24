@@ -38,3 +38,10 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# What the phone runs. Optimising across crates makes a smaller and somewhat faster library for a
+# longer build. Panics still unwind: Bevy's asset loader survives a broken file that way.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

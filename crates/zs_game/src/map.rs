@@ -5,16 +5,18 @@
 //! The world origin is the central town, the same point `terrain.rs`
 //! uses, so the two line up.
 
-use zs_core::{parse_solids, Aabb, Arena, NavGrid, Vec2, WaterField};
+use zs_core::placements::Placements;
+use zs_core::{read_solids, Aabb, Arena, NavGrid, Vec2, WaterField};
 
 use crate::shared::Interiors;
 use crate::terrain::{HEIGHTFIELD, SPAWN_EAST, SPAWN_SOUTH};
 
-static SOLIDS: &str = include_str!("../assets/terrain/map_solids.csv");
-static WINDOWS: &str = include_str!("../assets/terrain/map_windows.csv");
-static BRICK: &str = include_str!("../assets/terrain/map_brick.csv");
+// Packed from `assets/terrain/map_*.csv` by `build.rs`.
+static SOLIDS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/map_solids.bin"));
+static WINDOWS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/map_windows.bin"));
+static BRICK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/map_brick.bin"));
+static INSTANCES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/map_instances.bin"));
 static HOUSES: &str = include_str!("../assets/terrain/house_interiors.csv");
-static INSTANCES: &str = include_str!("../assets/terrain/map_instances.csv");
 const SIDE_METRES: f32 = 5000.0;
 /// Reaches past every shore of the island from the town.
 const ISLAND_HALF: f32 = 3500.0;
@@ -32,9 +34,9 @@ pub fn island() -> Arena {
     let field = WaterField::from_f32_le(HEIGHTFIELD, SIDE_METRES, 0.0).expect("heightfield is 512 by 512");
     Arena::new(ISLAND_HALF, Vec::new())
         .with_ground(field, Vec2::new(SPAWN_EAST, SPAWN_SOUTH))
-        .with_solids(parse_solids(SOLIDS))
-        .with_windows(parse_solids(WINDOWS))
-        .with_brick(parse_solids(BRICK))
+        .with_solids(read_solids(SOLIDS))
+        .with_windows(read_solids(WINDOWS))
+        .with_brick(read_solids(BRICK))
 }
 
 /// Route-finding grid on the ground around `at`.
@@ -107,26 +109,25 @@ pub fn hidden_spot(
 /// Every building on the map and how many people it stands for: a house 1, a block of flats 3,
 /// a hospital 8. `zs_core::population::crowd_for` turns the sum near you into a zombie count.
 pub fn places() -> Vec<(Vec2, u32)> {
-    INSTANCES
-        .lines()
-        .filter(|line| line.starts_with("B,"))
-        .filter_map(|line| {
-            let mut f = line.split(',').skip(1);
-            let weight = weight_of(f.next()?);
-            let x: f32 = f.next()?.parse().ok()?;
-            let z: f32 = f.nth(1)?.parse().ok()?;
-            (weight > 0).then(|| (Vec2::new(x, z), weight))
-        })
+    let map = placements();
+    map.all(b'B')
+        .map(|b| (Vec2::new(b.at[0], b.at[2]), weight_of(map.names[b.kind])))
+        .filter(|(_, weight)| *weight > 0)
         .collect()
+}
+
+/// Where everything on the island stands.
+pub fn placements() -> Placements {
+    Placements::read(INSTANCES).expect("the build script packed the map")
 }
 
 fn weight_of(name: &str) -> u32 {
     let starts = |heads: &[&str]| heads.iter().any(|h| name.starts_with(h));
     if starts(&["R2_", "R3_", "house_Material"]) {
         1
-    } else if name == "Block5_A" {
+    } else if name.starts_with("Block5_A") {
         3
-    } else if name == "Block3_A" || starts(&["building ", "Lm_warehouse", "Lm_hangar", "Lm_containers", "Lm_lumber", "Lm_ship"]) {
+    } else if starts(&["Block3_A", "building ", "Lm_warehouse", "Lm_hangar", "Lm_containers", "Lm_lumber", "Lm_ship"]) {
         2
     } else if name == "Svc_hospital" || name == "Lm_terminal" || name == "Lm_outpost" {
         8

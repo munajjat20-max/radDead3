@@ -1,22 +1,27 @@
 //! Draws the island's buildings, cars, props, debris, grass and trees, only near the player.
 //!
 //! `assets/models/map/map_kit.glb` holds one mesh per kind of thing and `map_instances.csv` says
-//! where each one stands. The map is cut into 128 m squares; the squares within each kind's range
-//! are spawned and the ones that fall behind are removed, so the phone never holds the whole
-//! island. Map mode only. Buildings and cars are plain meshes (no scenes), so the same kind shares
-//! its mesh and draws in one batch; small things are merged per square (`Cat::merged`).
+//! where each one stands (packed by `build.rs`, see `zs_core::placements`). The map is cut into
+//! squares; the squares within each kind's range are spawned, nearest first, and the ones that
+//! fall behind are removed, so the phone never holds the whole island. Map mode only. Buildings and
+//! cars are plain meshes (no scenes), so the same kind shares its mesh and draws in one batch;
+//! small things are merged per square (`Cat::merged`) on a worker thread.
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bevy::{
     gltf::{Gltf, GltfMesh, GltfNode},
     pbr::{DistanceFog, FogFalloff, NotShadowCaster},
     prelude::*,
     render::{
-        mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
+        mesh::{Indices, MeshVertexAttribute, PrimitiveTopology, VertexAttributeValues, VertexFormat},
         render_asset::RenderAssetUsages,
     },
+    tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future},
 };
+use zs_core::placements::{Cell, INTERIOR, Placed, Placements, square_side};
 
 use crate::map;
 use crate::player::{Player, PlayerCamera};
@@ -25,13 +30,13 @@ use crate::vehicles::{VehicleKit, spawn_wreck};
 const KIT: &str = "models/map/map_kit.glb";
 /// Streets and highways, already cut into 128 m pieces in world coordinates.
 const ROADS: &str = "models/map/map_roads.glb";
-static INSTANCES: &str = include_str!("../assets/terrain/map_instances.csv");
-/// Side of a square of the map that is spawned or removed as a unit, in metres.
-const CHUNK: f32 = 128.0;
 /// Seconds between looks at which squares to spawn and remove.
 const TICK: f32 = 0.25;
-/// At most this many squares are spawned per look, so crossing a boundary never hitches.
-const SPAWNS_PER_TICK: usize = 3;
+/// Time a frame may spend spawning squares. One is always spawned, so a slow phone gets there too.
+const SPAWN_BUDGET: Duration = Duration::from_micros(1500);
+/// Squares being merged at once, and merged squares handed to the graphics card in one frame.
+const MERGES_AT_ONCE: usize = 4;
+const UPLOADS_PER_FRAME: usize = 2;
 /// A square stays this much longer than it takes to spawn, so walking back and forth on a
 /// boundary does not rebuild it every time.
 const KEEP_EXTRA: f32 = 40.0;
@@ -52,14 +57,15 @@ enum Cat {
 }
 
 impl Cat {
-    fn from_code(code: &str) -> Option<Self> {
+    fn from_code(code: u8) -> Option<Self> {
         Some(match code {
-            "B" => Self::Building,
-            "C" => Self::Car,
-            "P" => Self::Prop,
-            "D" => Self::Debris,
-            "F" => Self::Foliage,
-            "T" => Self::Tree,
+            b'B' => Self::Building,
+            INTERIOR => Self::Interior,
+            b'C' => Self::Car,
+            b'P' => Self::Prop,
+            b'D' => Self::Debris,
+            b'F' => Self::Foliage,
+            b'T' => Self::Tree,
             _ => return None,
         })
     }
@@ -75,10 +81,9 @@ impl Cat {
             Self::Car => 200.0,
             Self::Prop => 150.0,
             Self::Debris => 100.0,
-            Self::Foliage if phone => 40.0,
-            Self::Foliage => 70.0,
-            Self::Tree if phone => 140.0,
-            Self::Tree => 230.0,
+            Self::Foliage if phone => 56.0,
+            Self::Foliage => 90.0,
+            Self::Tree => tree_range(),
         }
     }
 
@@ -89,29 +94,49 @@ impl Cat {
     fn merged(self) -> bool {
         matches!(self, Self::Prop | Self::Debris | Self::Foliage | Self::Tree)
     }
-    /// Only the big things cast shadows: every shadow is another pass over the thing.
+    /// Only the big things cast shadows: every shadow is another pass over the thing. Furniture
+    /// stands under a roof that already keeps the sun out.
     fn casts_shadow(self) -> bool {
-        matches!(self, Self::Building | Self::Interior | Self::Car)
+        matches!(self, Self::Building | Self::Car)
     }
 }
 
-struct Instance {
-    kind: usize,
-    at: Vec3,
-    yaw: f32,
-    scale: Vec3,
+/// How far full trees are drawn, in metres. Whatever stands in for them further out starts here.
+pub(crate) fn tree_range() -> f32 {
+    if cfg!(target_os = "android") { 140.0 } else { 230.0 }
 }
 
 type Parts = Vec<(Handle<Mesh>, Handle<StandardMaterial>)>;
 
+/// Materials of building parts that lie flat on a wall or on the ground: their shadows would not
+/// be seen, and they are nearly half of a town's parts.
+const NO_SHADOW: [&str; 4] = ["Glass", "RD_foundation", "RD_decor", "RD_signs"];
+
+/// The kit's meshes, sorted by how they are drawn.
+struct Kit {
+    /// The meshes and materials of each kind that is drawn as it is (in `Placements::names` order).
+    parts: Vec<Parts>,
+    /// The meshes of the kinds that are only ever merged, for the worker to read.
+    sources: Arc<Vec<Vec<(Mesh, Handle<StandardMaterial>)>>>,
+    /// The materials in `NO_SHADOW`.
+    no_shadow: Vec<Handle<StandardMaterial>>,
+}
+
+/// A square that is spawned, or on its way.
+enum Live {
+    Merging(Task<Vec<(Mesh, Handle<StandardMaterial>)>>),
+    Drawn(Entity),
+}
+
 #[derive(Resource)]
 struct Visuals {
-    kit: Handle<Gltf>,
-    names: Vec<String>,
-    cells: HashMap<(i32, i32, Cat), Vec<Instance>>,
-    live: HashMap<(i32, i32, Cat), Entity>,
-    /// The meshes and materials of each kind (in `names` order), once the kit has loaded.
-    parts: Option<Vec<Parts>>,
+    gltf: Handle<Gltf>,
+    map: Placements,
+    /// By place in `Placements::cells`.
+    live: HashMap<usize, Live>,
+    /// Squares in range that are not spawned yet, the nearest last.
+    missing: Vec<usize>,
+    kit: Option<Kit>,
     since_tick: f32,
 }
 
@@ -130,47 +155,71 @@ impl Plugin for MapVisualsPlugin {
 struct RoadsGltf(Handle<Gltf>, bool);
 
 fn load(mut commands: Commands, assets: Res<AssetServer>) {
+    let _span = crate::perf::span("map_load");
     commands.insert_resource(RoadsGltf(assets.load(ROADS), false));
-    let mut names: Vec<String> = Vec::new();
-    let mut cells: HashMap<(i32, i32, Cat), Vec<Instance>> = HashMap::new();
-    for line in INSTANCES.lines().skip(1) {
-        let f: Vec<&str> = line.split(',').collect();
-        let (Some(cat), [x, y, z, yaw, sx, sy, sz]) = (Cat::from_code(f[0]), &f[2..]) else {
-            continue;
-        };
-        let n: Vec<f32> = [x, y, z, yaw, sx, sy, sz].iter().filter_map(|s| s.parse().ok()).collect();
-        if n.len() != 7 {
-            continue;
-        }
-        let cat = if cat == Cat::Building && f[1].starts_with("Int_") { Cat::Interior } else { cat };
-        let kind = names.iter().position(|name| name == f[1]).unwrap_or_else(|| {
-            names.push(f[1].to_string());
-            names.len() - 1
-        });
-        let key = ((n[0] / CHUNK).floor() as i32, (n[2] / CHUNK).floor() as i32, cat);
-        cells.entry(key).or_default().push(Instance {
-            kind,
-            at: Vec3::new(n[0], n[1], n[2]),
-            yaw: n[3],
-            scale: Vec3::new(n[4], n[5], n[6]),
-        });
-    }
     commands.insert_resource(Visuals {
-        kit: assets.load(KIT),
-        names,
-        cells,
+        gltf: assets.load(KIT),
+        map: map::placements(),
         live: HashMap::new(),
-        parts: None,
+        missing: Vec::new(),
+        kit: None,
         since_tick: TICK,
     });
 }
 
 /// How far `at` is from a square of the map, 0 inside it.
-fn distance_to_cell(at: zs_core::Vec2, (cx, cz): (i32, i32)) -> f32 {
-    let (x0, z0) = (cx as f32 * CHUNK, cz as f32 * CHUNK);
-    let dx = (x0 - at.x).max(at.x - (x0 + CHUNK)).max(0.0);
-    let dz = (z0 - at.y).max(at.y - (z0 + CHUNK)).max(0.0);
+fn distance_to_cell(at: zs_core::Vec2, cell: &Cell) -> f32 {
+    let side = square_side(cell.category);
+    let (x0, z0) = (cell.x as f32 * side, cell.z as f32 * side);
+    let dx = (x0 - at.x).max(at.x - (x0 + side)).max(0.0);
+    let dz = (z0 - at.y).max(at.y - (z0 + side)).max(0.0);
     dx.hypot(dz)
+}
+
+/// Finds the kit's mesh for every name on the map. Meshes that are only merged are taken out of
+/// `meshes`: nothing draws them, so the graphics card need not hold them.
+fn unpack_kit(
+    map: &Placements,
+    kit: &Gltf,
+    nodes: &Assets<GltfNode>,
+    gltf_meshes: &Assets<GltfMesh>,
+    meshes: &mut Assets<Mesh>,
+) -> Kit {
+    let mut parts: Vec<Parts> = map
+        .names
+        .iter()
+        .map(|&name| {
+            let mesh = kit
+                .named_nodes
+                .get(name)
+                .and_then(|node| nodes.get(node))
+                .and_then(|node| node.mesh.as_ref())
+                .and_then(|mesh| gltf_meshes.get(mesh));
+            mesh.map(|mesh| {
+                mesh.primitives.iter().map(|p| (p.mesh.clone(), p.material.clone().unwrap_or_default())).collect()
+            })
+            .unwrap_or_default()
+        })
+        .collect();
+    let mut merged = vec![false; parts.len()];
+    let mut drawn = vec![false; parts.len()];
+    for cell in &map.cells {
+        let is_merged = Cat::from_code(cell.category).is_some_and(Cat::merged);
+        for thing in map.things(cell) {
+            if is_merged { merged[thing.kind] = true } else { drawn[thing.kind] = true }
+        }
+    }
+    let sources = parts
+        .iter_mut()
+        .enumerate()
+        .map(|(kind, parts)| match (merged[kind], drawn[kind]) {
+            (false, _) => Vec::new(),
+            (true, true) => parts.iter().filter_map(|(m, material)| Some((meshes.get(m)?.clone(), material.clone()))).collect(),
+            (true, false) => parts.drain(..).filter_map(|(m, material)| Some((meshes.remove(&m)?, material))).collect(),
+        })
+        .collect();
+    let no_shadow = NO_SHADOW.iter().filter_map(|&name| kit.named_materials.get(name).cloned()).collect();
+    Kit { parts, sources: Arc::new(sources), no_shadow }
 }
 
 fn stream(
@@ -184,93 +233,141 @@ fn stream(
     player: Single<&Player>,
     vehicles: Res<VehicleKit>,
 ) {
-    visuals.since_tick += time.delta_secs();
-    if visuals.since_tick < TICK {
-        return;
-    }
-    visuals.since_tick = 0.0;
-
-    if visuals.parts.is_none() {
-        let Some(kit) = gltfs.get(&visuals.kit) else {
+    let _span = crate::perf::span("map_stream");
+    let Visuals { gltf, map, live, missing, kit, since_tick } = &mut *visuals;
+    if kit.is_none() {
+        let Some(loaded) = gltfs.get(&*gltf) else {
             return;
         };
-        let parts = visuals
-            .names
-            .iter()
-            .map(|name| {
-                let mesh = kit
-                    .named_nodes
-                    .get(name.as_str())
-                    .and_then(|node| nodes.get(node))
-                    .and_then(|node| node.mesh.as_ref())
-                    .and_then(|mesh| gltf_meshes.get(mesh));
-                mesh.map(|mesh| {
-                    mesh.primitives
-                        .iter()
-                        .map(|p| (p.mesh.clone(), p.material.clone().unwrap_or_default()))
-                        .collect()
-                })
-                .unwrap_or_default()
-            })
-            .collect();
-        visuals.parts = Some(parts);
+        *kit = Some(unpack_kit(map, loaded, &nodes, &gltf_meshes, &mut meshes));
+        crate::perf::mark("kit loaded");
+    }
+    let Some(kit) = kit else {
+        return;
+    };
+
+    *since_tick += time.delta_secs();
+    if *since_tick >= TICK {
+        *since_tick = 0.0;
+        look_around(&mut commands, player.body.position, map, live, missing);
     }
 
-    let at = player.body.position;
-    let mut spawned = 0;
-    let keys: Vec<_> = visuals.cells.keys().copied().collect();
-    for key in keys {
-        let (cx, cz, cat) = key;
-        let distance = distance_to_cell(at, (cx, cz));
-        let live = visuals.live.contains_key(&key);
-        if live && distance > cat.range() + KEEP_EXTRA {
-            if let Some(entity) = visuals.live.remove(&key) {
-                commands.entity(entity).despawn();
+    // Squares the worker has finished.
+    let mut merging = 0;
+    let mut uploads = 0;
+    for (&index, state) in live.iter_mut() {
+        let Live::Merging(task) = state else { continue };
+        if uploads == UPLOADS_PER_FRAME {
+            merging += 1;
+        } else if let Some(merged) = block_on(future::poll_once(task)) {
+            uploads += 1;
+            let shadows = Cat::from_code(map.cells[index].category).is_some_and(Cat::casts_shadow);
+            *state = Live::Drawn(spawn_merged(&mut commands, merged, shadows, &mut meshes));
+        } else {
+            merging += 1;
+        }
+    }
+
+    let began = Instant::now();
+    while let Some(index) = missing.pop() {
+        let cell = map.cells[index];
+        let Some(cat) = Cat::from_code(cell.category) else { continue };
+        if cat.merged() {
+            if merging == MERGES_AT_ONCE {
+                missing.push(index);
+                break;
             }
-        } else if !live && distance <= cat.range() && spawned < SPAWNS_PER_TICK {
-            spawned += 1;
-            let entity = spawn_cell(&mut commands, &visuals, key, &mut meshes, &vehicles);
-            visuals.live.insert(key, entity);
+            merging += 1;
+            let (sources, things) = (kit.sources.clone(), map.things(&cell));
+            live.insert(index, Live::Merging(AsyncComputeTaskPool::get().spawn(async move { merge(things, &sources) })));
+        } else {
+            live.insert(index, Live::Drawn(spawn_cell(&mut commands, map, &cell, cat, kit, &vehicles)));
+        }
+        if began.elapsed() > SPAWN_BUDGET {
+            break;
         }
     }
 }
 
-fn spawn_cell(commands: &mut Commands, visuals: &Visuals, key: (i32, i32, Cat), meshes: &mut Assets<Mesh>, vehicles: &VehicleKit) -> Entity {
-    let cat = key.2;
-    let parts = visuals.parts.as_ref().expect("kit is loaded before cells spawn");
-    let merged = if cat.merged() { merge(&visuals.cells[&key], parts, meshes) } else { Vec::new() };
+/// Removes the squares that fell behind and lists the ones in range that are not there yet.
+fn look_around(
+    commands: &mut Commands,
+    at: zs_core::Vec2,
+    map: &Placements,
+    live: &mut HashMap<usize, Live>,
+    missing: &mut Vec<usize>,
+) {
+    let mut found = Vec::new();
+    for (index, cell) in map.cells.iter().enumerate() {
+        let Some(cat) = Cat::from_code(cell.category) else { continue };
+        let distance = distance_to_cell(at, cell);
+        if distance <= cat.range() {
+            if !live.contains_key(&index) {
+                found.push((distance, index));
+            }
+        } else if distance > cat.range() + KEEP_EXTRA
+            && let Some(Live::Drawn(entity)) = live.remove(&index)
+        {
+            commands.entity(entity).despawn();
+        }
+    }
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    *missing = found.into_iter().map(|(_, index)| index).collect();
+}
+
+fn spawn_merged(
+    commands: &mut Commands,
+    merged: Vec<(Mesh, Handle<StandardMaterial>)>,
+    shadows: bool,
+    meshes: &mut Assets<Mesh>,
+) -> Entity {
     commands
         .spawn((Transform::default(), Visibility::default()))
         .with_children(|parent| {
-            for (mesh, material) in &merged {
-                let mut part = parent.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Transform::default()));
-                if !cat.casts_shadow() {
+            for (mesh, material) in merged {
+                let mut part = parent.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
+                if !shadows {
                     part.insert(NotShadowCaster);
                 }
             }
-            if cat.merged() {
-                return;
-            }
-            for instance in &visuals.cells[&key] {
+        })
+        .id()
+}
+
+/// Spawns a square's buildings, furniture or cars, each a copy of its kit meshes.
+fn spawn_cell(
+    commands: &mut Commands,
+    map: &Placements,
+    cell: &Cell,
+    cat: Cat,
+    kit: &Kit,
+    vehicles: &VehicleKit,
+) -> Entity {
+    let _span = crate::perf::span("map_spawn_cell");
+    commands
+        .spawn((Transform::default(), Visibility::default()))
+        .with_children(|parent| {
+            for thing in map.things(cell) {
+                let at = Vec3::from(thing.at);
                 // Two car wrecks in three become a wreck of one of the drivable models.
-                let name = &visuals.names[instance.kind];
-                let seed = seed_of(instance.at);
+                let name = map.names[thing.kind];
+                let seed = seed_of(at);
                 if cat == Cat::Car && name.starts_with("Car_") && seed % 3 != 0 {
                     let length = if name.starts_with("Car_A") { 3.96 } else { 3.43 };
-                    spawn_wreck(parent, vehicles, instance.at, instance.yaw, length, seed / 3);
+                    spawn_wreck(parent, vehicles, at, thing.yaw, length, seed / 3);
                     continue;
                 }
-                for (mesh, material) in &parts[instance.kind] {
+                for (mesh, material) in &kit.parts[thing.kind] {
                     let mut part = parent.spawn((
                         Mesh3d(mesh.clone()),
                         MeshMaterial3d(material.clone()),
                         Transform {
-                            translation: instance.at,
-                            rotation: Quat::from_rotation_y(instance.yaw),
-                            scale: instance.scale,
+                            translation: at,
+                            rotation: Quat::from_rotation_y(thing.yaw),
+                            scale: Vec3::from(thing.scale),
                         },
                     ));
-                    if !cat.casts_shadow() {
+                    if !cat.casts_shadow() || kit.no_shadow.contains(material) {
                         part.insert(NotShadowCaster);
                     }
                 }
@@ -286,47 +383,49 @@ fn seed_of(at: Vec3) -> u32 {
 }
 
 /// Where every car on the map stands, and which way it points.
-pub fn car_spots() -> impl Iterator<Item = (zs_core::Vec2, f32)> {
-    INSTANCES.lines().filter(|line| line.starts_with("C,")).filter_map(|line| {
-        let f: Vec<f32> = line.split(',').skip(2).filter_map(|s| s.parse().ok()).collect();
-        Some((zs_core::Vec2::new(*f.first()?, *f.get(2)?), *f.get(3)?))
-    })
+pub fn car_spots() -> Vec<(zs_core::Vec2, f32)> {
+    map::placements().all(b'C').map(|c| (zs_core::Vec2::new(c.at[0], c.at[2]), c.yaw)).collect()
 }
 
-/// One mesh per material holding every instance of a square, each part moved into place.
-fn merge(instances: &[Instance], parts: &[Parts], meshes: &mut Assets<Mesh>) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>)> {
+/// Normals in one byte an axis. The attribute's number is what the shader finds it by; the
+/// format is only how it is stored, and a merged square of bushes is a quarter smaller for it.
+const SMALL_NORMAL: MeshVertexAttribute =
+    MeshVertexAttribute { format: VertexFormat::Snorm8x4, ..Mesh::ATTRIBUTE_NORMAL };
+
+/// One mesh per material holding every thing of a square, each part moved into place.
+fn merge(
+    things: impl Iterator<Item = Placed>,
+    sources: &[Vec<(Mesh, Handle<StandardMaterial>)>],
+) -> Vec<(Mesh, Handle<StandardMaterial>)> {
+    #[derive(Default)]
     struct Build {
         material: Handle<StandardMaterial>,
         positions: Vec<[f32; 3]>,
-        normals: Vec<[f32; 3]>,
+        normals: Vec<[i8; 4]>,
         uvs: Vec<[f32; 2]>,
         colours: Vec<[f32; 4]>,
         coloured: bool,
         indices: Vec<u32>,
     }
     let mut builds: HashMap<AssetId<StandardMaterial>, Build> = HashMap::new();
-    for instance in instances {
-        let place = Mat4::from_scale_rotation_translation(instance.scale, Quat::from_rotation_y(instance.yaw), instance.at);
-        let turn = Mat3::from_mat4(place).inverse().transpose();
-        for (mesh, material) in &parts[instance.kind] {
-            let Some(source) = meshes.get(mesh) else { continue };
+    for thing in things {
+        let (scale, turn) = (Vec3::from(thing.scale), Quat::from_rotation_y(thing.yaw));
+        let place = Mat4::from_scale_rotation_translation(scale, turn, thing.at.into());
+        for (source, material) in &sources[thing.kind] {
             let (Some(VertexAttributeValues::Float32x3(p)), Some(VertexAttributeValues::Float32x3(n))) =
                 (source.attribute(Mesh::ATTRIBUTE_POSITION), source.attribute(Mesh::ATTRIBUTE_NORMAL))
             else {
                 continue;
             };
-            let build = builds.entry(material.id()).or_insert_with(|| Build {
-                material: material.clone(),
-                positions: Vec::new(),
-                normals: Vec::new(),
-                uvs: Vec::new(),
-                colours: Vec::new(),
-                coloured: false,
-                indices: Vec::new(),
-            });
+            let build = builds
+                .entry(material.id())
+                .or_insert_with(|| Build { material: material.clone(), ..Default::default() });
             let base = build.positions.len() as u32;
             build.positions.extend(p.iter().map(|v| place.transform_point3(Vec3::from(*v)).to_array()));
-            build.normals.extend(n.iter().map(|v| (turn * Vec3::from(*v)).normalize_or_zero().to_array()));
+            build.normals.extend(n.iter().map(|v| {
+                let n = (turn * (Vec3::from(*v) / scale)).normalize_or_zero() * 127.0;
+                [n.x.round() as i8, n.y.round() as i8, n.z.round() as i8, 0]
+            }));
             match source.attribute(Mesh::ATTRIBUTE_UV_0) {
                 Some(VertexAttributeValues::Float32x2(uv)) => build.uvs.extend_from_slice(uv),
                 _ => build.uvs.extend(std::iter::repeat_n([0.0, 0.0], p.len())),
@@ -350,13 +449,13 @@ fn merge(instances: &[Instance], parts: &[Parts], meshes: &mut Assets<Mesh>) -> 
         .map(|b| {
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, b.positions)
-                .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, b.normals)
+                .with_inserted_attribute(SMALL_NORMAL, VertexAttributeValues::Snorm8x4(b.normals))
                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, b.uvs)
                 .with_inserted_indices(Indices::U32(b.indices));
             if b.coloured {
                 mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, b.colours);
             }
-            (meshes.add(mesh), b.material)
+            (mesh, b.material)
         })
         .collect()
 }
@@ -384,6 +483,7 @@ fn spawn_roads(
     gltf_meshes: Res<Assets<GltfMesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let _span = crate::perf::span("map_spawn_roads");
     if roads.1 {
         return;
     }

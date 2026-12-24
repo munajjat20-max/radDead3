@@ -50,7 +50,7 @@ def openings(kit, name):
 
 
 def brick_box(kit, name):
-    """(low, high) of a building that is mostly brick wall, else None."""
+    """(low, high) of a building with brick walls, else None."""
     names = [m.get("name", "") for m in kit.doc["materials"]]
     node = kit.doc["nodes"][kit.node(name)]
     area, every = {}, []
@@ -63,7 +63,8 @@ def brick_box(kit, name):
         upright = np.abs(normal[:, 1]) < 0.5 * size
         key = names[prim.get("material", 0)]
         area[key] = area.get(key, 0.0) + size[upright].sum()
-    if "brick" not in max(area, key=area.get).lower():
+    # the hand-made blocks have rendered inside walls, so brick outside is about a third of the whole
+    if sum(a for k, a in area.items() if "brick" in k.lower()) < 0.33 * sum(area.values()):
         return None
     every = np.concatenate(every)
     return every.min(0), every.max(0)

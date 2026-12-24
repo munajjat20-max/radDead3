@@ -1,17 +1,18 @@
 //! How each gun is held: where it sits in front of the eye, where each palm goes on it, and
 //! where the left hand goes during a magazine change.
 //!
-//! These numbers were fitted in Blender against each gun's mesh and the soldier's arms (see
-//! `tools/build_soldier_rig.py` for the arms and `tools/prepare_weapons.py` for the guns). The
-//! game reads them to place the gun and the hands; they live here so the whole hold can be
+//! The palms and fingers are fitted to each gun's mesh ([`crate::grip_data`]); the sights come
+//! from `tools/sight_line.py`, and `tools/check_grips.py` measures the lot. The game reads them to place the gun and the hands; they live here so the whole hold can be
 //! tested against the soldier's skeleton without an engine.
 //!
 //! Camera space: metres, x right, y up, -z forward (the camera's own frame). Gun space: the
 //! origin at the spot the shooting hand holds, the muzzle toward -z.
 
 use crate::bodycam::BodycamPose;
+use crate::grip_data::{self, HandOnGun};
 use crate::math3::{Pose, Quat, Vec3};
 use crate::reload::ReloadMotion;
+use crate::soldier_data::HandCalibration;
 use crate::weapon::WeaponKind;
 
 /// Where a palm (hand space: palm centre at the origin, fingers toward -z, arm toward +z) sits
@@ -78,28 +79,39 @@ pub struct GunHold {
     pub support_slide: f32,
 }
 
-/// The right hand round a pistol's grip: arm coming up from the lower right. Fitted in Blender
-/// so the hand touches the M1911 and Glock grips; re-fitted with a 5 mm skin overlap at most on the
-/// M1911 and 2 mm on the Glock (the arm model's fingers are baked, so only the palm can move).
-const PISTOL_GRIP: Placement = Placement::new(Vec3::new(0.0584, -0.0516, 0.0109), 0.1888, 0.0758, 0.1307);
+/// Both hands on `kind`, left then right.
+fn grips(kind: WeaponKind) -> &'static [HandOnGun; 2] {
+    match kind {
+        WeaponKind::M1911 => &grip_data::M1911,
+        WeaponKind::Glock19 => &grip_data::GLOCK19,
+        WeaponKind::Ak47 => &grip_data::AK47,
+        WeaponKind::M4 => &grip_data::M4,
+        WeaponKind::Shotgun => &grip_data::SHOTGUN,
+        WeaponKind::Awm => &grip_data::AWM,
+        WeaponKind::Marten => &grip_data::MARTEN,
+        WeaponKind::Ump9 => &grip_data::UMP9,
+    }
+}
 
-/// The left hand under and round a pistol's grip, supporting the right hand. Fitted in Blender
-/// against the M1911 and the right hand; re-fitted with at most 4 mm of the hand inside the M1911
-/// and none inside the Glock.
-const PISTOL_SUPPORT: Placement = Placement::new(Vec3::new(-0.0626, -0.0382, -0.0185), -0.4497, 0.1434, 0.2867);
+/// How the fingers of `side` (0 left, 1 right) close round `kind`: the left on the fore-end or
+/// over the shooting hand on a pistol, the right on the grip with its index on the trigger.
+pub fn hand(kind: WeaponKind, side: usize) -> &'static HandCalibration {
+    &grips(kind)[side].hand
+}
 
 /// The hold of `kind`.
 #[allow(clippy::too_many_lines)] // a table of numbers, one entry per gun
 pub fn hold(kind: WeaponKind) -> GunHold {
+    let grips = grips(kind);
     let magazine = |hand: Vec3, out: Vec3| MagazineHold { hand, out };
     match kind {
         WeaponKind::M1911 => GunHold {
             rest: Vec3::new(0.052, -0.119, -0.236),
-            right_hand: PISTOL_GRIP,
-            left_hand: PISTOL_SUPPORT,
-            ads: Vec3::new(0.0, -0.0718, -0.2167),
+            right_hand: grips[1].palm,
+            left_hand: grips[0].palm,
+            ads: Vec3::new(0.0, -0.0718, -0.3367),
             ads_pitch: 0.0091,
-            rest_yaw: 0.14,
+            rest_yaw: 0.07,
             rest_pitch: 0.132,
             magazine: magazine(Vec3::new(-0.03, -0.035, 0.0), Vec3::new(0.0, -0.13, 0.0)),
             sprint_origin: Vec3::new(0.052, -0.119, -0.236),
@@ -108,11 +120,11 @@ pub fn hold(kind: WeaponKind) -> GunHold {
         },
         WeaponKind::Glock19 => GunHold {
             rest: Vec3::new(0.048, -0.111, -0.263),
-            right_hand: PISTOL_GRIP,
-            left_hand: PISTOL_SUPPORT,
-            ads: Vec3::new(0.0, -0.0715, -0.2354),
+            right_hand: grips[1].palm,
+            left_hand: grips[0].palm,
+            ads: Vec3::new(0.0, -0.0715, -0.3554),
             ads_pitch: 0.0033,
-            rest_yaw: 0.14,
+            rest_yaw: 0.07,
             rest_pitch: 0.132,
             magazine: magazine(Vec3::new(-0.03, -0.03, -0.005), Vec3::new(0.0, -0.12, 0.0)),
             sprint_origin: Vec3::new(0.048, -0.111, -0.263),
@@ -122,11 +134,11 @@ pub fn hold(kind: WeaponKind) -> GunHold {
         WeaponKind::Ak47 => GunHold {
             // Held like the SMGs (the UMP9 is the reference): the left hand sits where theirs
             // does, so the arm comes up from the bottom middle.
-            rest: Vec3::new(0.109, -0.130, -0.197),
-            right_hand: Placement::new(Vec3::new(0.0391, -0.0887, 0.0647), -0.1754, 0.3311, -0.4521),
-            left_hand: Placement::new(Vec3::new(0.0433, 0.0271, -0.1854), -1.0799, 0.1553, 1.3709),
-            ads: Vec3::new(0.0, -0.0931, -0.0553),
-            ads_pitch: -0.0282,
+            rest: Vec3::new(0.085, -0.130, -0.135),
+            right_hand: grips[1].palm,
+            left_hand: grips[0].palm,
+            ads: Vec3::new(0.0, -0.1045, -0.2150),
+            ads_pitch: 0.0,
             rest_yaw: 0.123,
             rest_pitch: 0.141,
             magazine: magazine(Vec3::new(-0.035, -0.06, -0.12), Vec3::new(0.0, -0.17, -0.098)),
@@ -136,10 +148,10 @@ pub fn hold(kind: WeaponKind) -> GunHold {
         },
         WeaponKind::M4 => GunHold {
             // Held like the AK: the M4's trigger sits exactly where the AK's does on screen.
-            rest: Vec3::new(0.122, -0.145, -0.092),
-            right_hand: Placement::new(Vec3::new(0.0345, -0.0649, 0.0293), 0.1375, 0.3982, -0.0764),
-            left_hand: Placement::new(Vec3::new(-0.0029, -0.0016, -0.2889), -1.0382, 0.0425, 1.8013),
-            ads: Vec3::new(0.0, -0.1345, -0.1107),
+            rest: Vec3::new(0.095, -0.145, -0.075),
+            right_hand: grips[1].palm,
+            left_hand: grips[0].palm,
+            ads: Vec3::new(0.0, -0.1345, -0.1407),
             ads_pitch: 0.0056,
             rest_yaw: 0.123,
             rest_pitch: 0.141,
@@ -153,11 +165,11 @@ pub fn hold(kind: WeaponKind) -> GunHold {
         },
         WeaponKind::Shotgun => GunHold {
             // Held like the SMGs: the pump hand in the same spot.
-            rest: Vec3::new(0.156, -0.103, 0.018),
-            right_hand: Placement::new(Vec3::new(0.0501, -0.0882, -0.0385), 0.1268, 0.3881, 0.4618),
-            left_hand: Placement::new(Vec3::new(0.009, -0.0481, -0.3928), -1.0339, 0.2679, 1.5579),
-            ads: Vec3::new(0.0, -0.0388, -0.0996),
-            ads_pitch: -0.0111,
+            rest: Vec3::new(0.130, -0.103, 0.018),
+            right_hand: grips[1].palm,
+            left_hand: grips[0].palm,
+            ads: Vec3::new(0.0, -0.0417, -0.1202),
+            ads_pitch: 0.0037,
             rest_yaw: 0.123,
             rest_pitch: 0.141,
             // No magazine: shells go in through the loading port under the receiver, just in
@@ -170,9 +182,9 @@ pub fn hold(kind: WeaponKind) -> GunHold {
         WeaponKind::Awm => GunHold {
             // Held like the SMGs, a little lower and to the right with the muzzle turned out
             // so the long scope stays out of the middle of the screen.
-            rest: Vec3::new(0.149, -0.095, -0.0795),
-            right_hand: Placement::new(Vec3::new(-0.017, -0.0403, 0.0245), 0.6137, 0.581, 0.1924),
-            left_hand: Placement::new(Vec3::new(0.0196, -0.0836, -0.2942), -1.0378, 0.4857, 1.6291),
+            rest: Vec3::new(0.125, -0.095, -0.050),
+            right_hand: grips[1].palm,
+            left_hand: grips[0].palm,
             // The scope's tube sits 3.5 mm left of the gun's middle, so the gun is moved 3.5 mm
             // right to put the scope's circle in the middle of the screen.
             ads: Vec3::new(0.0035, -0.1079, -0.0812),
@@ -184,25 +196,25 @@ pub fn hold(kind: WeaponKind) -> GunHold {
             one_hand_sprint: false,
             support_slide: 0.06,
         },
-        WeaponKind::P90 => GunHold {
-            // A short gun: the muzzle just right of and below the middle of the screen.
-            rest: Vec3::new(0.099, -0.093, -0.27),
-            right_hand: Placement::new(Vec3::new(-0.0073, -0.0135, -0.01), 0.3732, 0.0901, 0.0172),
-            left_hand: Placement::new(Vec3::new(-0.0047, -0.0174, -0.0966), -1.218, 0.2587, 1.7741),
-            ads: Vec3::new(0.0, -0.1400, -0.1950),
+        WeaponKind::Marten => GunHold {
+            // Its grip and trigger sit where the UMP9's do, so it is carried like the UMP9.
+            rest: Vec3::new(0.110, -0.155, -0.075),
+            right_hand: grips[1].palm,
+            left_hand: grips[0].palm,
+            ads: Vec3::new(0.0, -0.1460, -0.2030),
             ads_pitch: 0.0,
             rest_yaw: 0.123,
             rest_pitch: 0.141,
-            // The magazine lies along the top and comes out upward and back.
-            magazine: magazine(Vec3::new(-0.04, 0.08, 0.03), Vec3::new(0.0, 0.07, 0.09)),
-            sprint_origin: Vec3::new(0.099, -0.093, -0.27),
+            // Down and forward, along the magazine's curve.
+            magazine: magazine(Vec3::new(-0.032, -0.04, -0.195), Vec3::new(0.0, -0.13, -0.040)),
+            sprint_origin: Vec3::new(0.127, -0.155, -0.075),
             one_hand_sprint: false,
             support_slide: 0.03,
         },
         WeaponKind::Ump9 => GunHold {
-            rest: Vec3::new(0.127, -0.155, -0.055),
-            right_hand: Placement::new(Vec3::new(-0.0105, -0.0222, 0.0191), 0.3432, 0.2128, 0.2048),
-            left_hand: Placement::new(Vec3::new(0.0118, 0.027, -0.3391), -1.3947, 0.2632, 1.8434),
+            rest: Vec3::new(0.110, -0.155, -0.055),
+            right_hand: grips[1].palm,
+            left_hand: grips[0].palm,
             ads: Vec3::new(0.0, -0.1523, -0.1770),
             ads_pitch: -0.0236,
             rest_yaw: 0.123,
@@ -288,7 +300,6 @@ mod tests {
     use crate::bodycam::{Bodycam, BodycamInput};
     use crate::fp_rig::{self, FootGoal, Grip, HandGoal, RigInput, StanceMix};
     use crate::math::Vec2;
-    use crate::weapon::WeaponClass;
 
     /// The bodycam pose after a few seconds of standing still, walking or sprinting, and aimed.
     fn settled(kind: WeaponKind, speed: f32, aim: f32) -> (BodycamPose, f32) {
@@ -302,8 +313,6 @@ mod tests {
                     stride_cycle: 0.0,
                     grounded: true,
                     look: Vec2::ZERO,
-                    raise: 1.0,
-                    reload_progress: 0.0,
                     weight: spec.weight,
                     sprint_pose: spec.sprint,
                     aim,
@@ -324,7 +333,7 @@ mod tests {
         let camera = Pose::new(Quat::from_rotation_x(pitch), eye);
         let gun = camera * pivot(kind, &pose, sprint, aim, ready_room(pitch, mix.prone));
         let h = hold(kind);
-        let grip = if kind.class() == WeaponClass::Pistol { Grip::Pistol } else { Grip::Gripping };
+        let grip = Grip::Gun(kind);
         let left_on = !(h.one_hand_sprint && sprint > 0.95);
         let feet = std::array::from_fn(|side| FootGoal {
             ankle: fp_rig::foot_home(mix, side),
@@ -336,7 +345,7 @@ mod tests {
             pitch,
             eye,
             hands: [
-                left_on.then_some(HandGoal { palm: gun * left_palm(kind, reload).pose(), weight: 1.0, grip: Grip::Gripping, slide: gun.rotation * Vec3::new(0.0, 0.0, h.support_slide) }),
+                left_on.then_some(HandGoal { palm: gun * left_palm(kind, reload).pose(), weight: 1.0, grip, slide: gun.rotation * Vec3::new(0.0, 0.0, h.support_slide) }),
                 Some(HandGoal { palm: gun * h.right_hand.pose(), weight: 1.0, grip, slide: Vec3::ZERO }),
             ],
             feet,

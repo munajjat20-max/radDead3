@@ -530,6 +530,10 @@ def write_player_glb():
         if not head_tris.any():
             continue
         moved += int(head_tris.sum())
+        if head_tris.all():
+            # All of it (the visor): an empty mesh left behind makes the glTF loader panic.
+            node["name"] = f"fp_head_{node_index}"
+            continue
         for keep, target in ((~head_tris, prim), (head_tris, None)):
             data = triangles[keep].astype("<u4").tobytes()
             while len(binary) % 4:

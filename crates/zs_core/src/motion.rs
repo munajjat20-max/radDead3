@@ -10,7 +10,9 @@
 use std::f32::consts::TAU;
 
 use crate::skeleton::{BoneId, Joint, Side, limit, limp_side};
+use crate::math::wrap_angle;
 use crate::variation::Variant;
+use crate::walk::{cycles_per_second, stride_share, walk_pose};
 use crate::zombie::ZombieState;
 
 /// How many styles each motion has.
@@ -215,6 +217,115 @@ pub fn motion_offset(
     limit(bone).scaled(1.4).clamp(turn)
 }
 
+/// How fast one motion fades into the next, per second.
+const FADE_RATE: f32 = 7.0;
+/// How fast the size of the stride follows the speed, per second.
+const STRIDE_RATE: f32 = 8.0;
+/// How far from the middle of the body the feet stand, in metres: turning on the spot moves
+/// them round this circle, so it takes steps.
+const FOOT_CIRCLE: f32 = 0.22;
+/// Ground speed at which the legs have fully left their standing pose for the stride, in m/s.
+const FULL_STRIDE_SPEED: f32 = 0.15;
+
+/// What one zombie's body is doing: where it is in its stride and how much of each motion shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionMix {
+    /// The stride in radians, one turn per cycle of the walk.
+    pub cycle: f32,
+    /// Seconds about, for the slow idle sway.
+    time: f32,
+    /// How much of each of [`Motion::ALL`] shows; they add up to 1.
+    weights: [f32; 3],
+    /// How fast the feet move over the ground, eased, in m/s at scale 1.
+    pace: f32,
+    yaw: f32,
+    turning: f32,
+}
+
+impl MotionMix {
+    /// A zombie standing at `yaw`, somewhere of its own in the stride and in the idle sway, so
+    /// a crowd that sets off together does not march in step.
+    pub fn new(variant: &Variant, yaw: f32) -> Self {
+        Self {
+            cycle: variant.phase.fract() * TAU,
+            time: variant.phase.fract() * 60.0,
+            weights: [1.0, 0.0, 0.0],
+            pace: 0.0,
+            yaw,
+            turning: 0.0,
+        }
+    }
+
+    /// Moves on by `dt` seconds. `ahead` and `speed` are the ground speed along the way it
+    /// faces and in all, in m/s.
+    pub fn update(&mut self, variant: &Variant, state: ZombieState, (ahead, speed): (f32, f32), yaw: f32, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        let ease = |rate: f32| 1.0 - (-rate * dt).exp();
+        let target = Motion::of(state, speed);
+        for (weight, motion) in self.weights.iter_mut().zip(Motion::ALL) {
+            let goal = if motion == target { 1.0 } else { 0.0 };
+            *weight += (goal - *weight) * ease(FADE_RATE);
+        }
+        self.time = (self.time + dt) % 3600.0;
+        let turn = wrap_angle(yaw - self.yaw).abs() / dt;
+        self.yaw = yaw;
+        self.turning += (turn.min(4.0) - self.turning) * ease(STRIDE_RATE);
+        // A bigger body covers more ground with the same turn of its legs.
+        let over_ground = speed.hypot(self.turning * FOOT_CIRCLE) / variant.scale.max(0.1);
+        self.pace += (over_ground - self.pace) * ease(STRIDE_RATE);
+        // The stride's size is eased, its rate is not: with the size there is now, the planted
+        // foot keeps still. Knocked backward, it steps backward.
+        let rate = cycles_per_second(self.pace) * over_ground / self.pace.max(1e-3);
+        let way = if ahead < -0.05 { -1.0 } else { 1.0 };
+        self.cycle = (self.cycle + way * TAU * rate * dt).rem_euclid(TAU);
+    }
+
+    /// The turn the mixed motions add to `bone` (see [`motion_offset`]).
+    pub fn offset(&self, variant: &Variant, bone: BoneId) -> [f32; 3] {
+        let mut total = [0.0; 3];
+        for (weight, motion) in self.weights.into_iter().zip(Motion::ALL) {
+            if weight > 0.01 {
+                let turn = motion_offset(variant, motion, self.cycle, self.time, bone);
+                for (sum, add) in total.iter_mut().zip(turn) {
+                    *sum += add * weight;
+                }
+            }
+        }
+        total
+    }
+
+    /// The stride's turn of a leg `bone` and how much of it shows (0 standing still), or `None`
+    /// for a bone that is not in a leg.
+    pub fn leg(&self, bone: BoneId) -> Option<([f32; 3], f32)> {
+        if !matches!(bone.joint, Joint::Thigh | Joint::Calf | Joint::Foot | Joint::Toe) {
+            return None;
+        }
+        let turn = walk_pose(self.cycle / TAU, stride_share(self.pace), bone)?;
+        Some((turn, (self.pace / FULL_STRIDE_SPEED).min(1.0)))
+    }
+}
+
+/// How far a zombie is into its attack, and the clock its swing runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AttackMix {
+    /// 0 not attacking, 1 fully swinging.
+    pub blend: f32,
+    /// Seconds into the attack. It runs on while the attack fades out, so the arms finish the
+    /// swing they were in instead of starting another.
+    pub seconds: f32,
+}
+
+impl AttackMix {
+    /// `attacking` is the seconds since the attack began, or `None` when not attacking.
+    pub fn update(&mut self, attacking: Option<f32>, dt: f32) {
+        let goal = if attacking.is_some() { 1.0 } else { 0.0 };
+        self.blend += (goal - self.blend) * (1.0 - (-12.0 * dt).exp());
+        self.seconds = attacking.unwrap_or(self.seconds + dt);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,5 +470,119 @@ mod tests {
         assert_eq!(Motion::of(ZombieState::Investigate, 1.0), Motion::Walk);
         assert_eq!(Motion::of(ZombieState::Chase, 2.0), Motion::Run);
         assert_eq!(Motion::of(ZombieState::Chase, 0.0), Motion::Idle);
+    }
+
+    const DT: f32 = 1.0 / 60.0;
+
+    /// Runs a zombie through standing, walking, chasing, stopping dead and turning on the spot,
+    /// and hands every frame to `see`.
+    fn live(variant: &Variant, mut see: impl FnMut(&MotionMix, f32)) {
+        let mut mix = MotionMix::new(variant, 0.0);
+        let mut yaw = 0.0;
+        for (state, speed, turn, seconds) in [
+            (ZombieState::Idle, 0.0, 0.0, 1.0),
+            (ZombieState::Idle, 0.6, 0.0, 1.0),
+            (ZombieState::Chase, 2.0, 0.5, 1.0),
+            // Cut off in the middle of a blend.
+            (ZombieState::Investigate, 0.9, 0.0, 0.1),
+            (ZombieState::Attack, 0.0, 0.0, 0.8),
+            (ZombieState::Idle, 0.0, 1.5, 1.0),
+        ] {
+            for _ in 0..(seconds / DT) as usize {
+                yaw += turn * DT;
+                mix.update(variant, state, (speed, speed), yaw, DT);
+                see(&mix, speed);
+            }
+        }
+    }
+
+    #[test]
+    fn no_joint_jumps_when_a_zombie_changes_what_it_does() {
+        let mut rng = Rng::new(4);
+        for _ in 0..40 {
+            let variant = Variant::roll_any(&mut rng);
+            for joint in [Joint::Spine, Joint::Head, Joint::UpperArm, Joint::Forearm, Joint::Thigh, Joint::Calf] {
+                for side in [Side::Left, Side::Right, Side::Centre] {
+                    let bone = id(joint, side);
+                    let mut last: Option<[f32; 3]> = None;
+                    live(&variant, |mix, _| {
+                        let mut now = mix.offset(&variant, bone);
+                        if let Some((leg, on)) = mix.leg(bone) {
+                            now = std::array::from_fn(|k| now[k] + leg[k] * on);
+                        }
+                        if let Some(before) = last {
+                            let jump = (0..3).map(|k| (now[k] - before[k]).abs()).fold(0.0, f32::max);
+                            assert!(jump < 0.30, "{bone:?} jumped {jump} rad in a frame");
+                        }
+                        last = Some(now);
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_weights_always_add_up_to_one() {
+        live(&walker(), |mix, _| {
+            let sum: f32 = mix.weights.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-4, "{sum}");
+        });
+    }
+
+    #[test]
+    fn the_planted_foot_keeps_pace_with_the_ground_at_every_size() {
+        for scale in [0.85, 1.0, 1.2] {
+            for speed in [0.4, 1.0, 2.3] {
+                let mut variant = walker();
+                variant.scale = scale;
+                let mut mix = MotionMix::new(&variant, 0.0);
+                let (mut turned, frames) = (0.0, 600);
+                for frame in 0..frames + 120 {
+                    let before = mix.cycle;
+                    mix.update(&variant, ZombieState::Chase, (speed, speed), 0.0, DT);
+                    if frame >= 120 {
+                        turned += (mix.cycle - before).rem_euclid(TAU);
+                    }
+                }
+                let stepped = turned / TAU * crate::walk::CYCLE_METRES * stride_share(speed / scale) * scale;
+                let walked = speed * frames as f32 * DT;
+                assert!((stepped - walked).abs() < 0.02 * walked, "scale {scale} {speed} m/s: steps {stepped} m, walks {walked} m");
+            }
+        }
+    }
+
+    #[test]
+    fn turning_on_the_spot_takes_steps_and_standing_does_not() {
+        let variant = walker();
+        let steps = |rate: f32| {
+            let mut mix = MotionMix::new(&variant, 0.0);
+            let start = mix.cycle;
+            for frame in 1..=90 {
+                mix.update(&variant, ZombieState::Idle, (0.0, 0.0), rate * frame as f32 * DT, DT);
+            }
+            (mix.cycle - start).rem_euclid(TAU)
+        };
+        assert!(steps(0.0) < 1e-4);
+        assert!(steps(1.5) > 1.0, "{}", steps(1.5));
+    }
+
+    #[test]
+    fn a_crowd_does_not_start_in_step() {
+        let mut rng = Rng::new(9);
+        let mut cycles: Vec<f32> = (0..16).map(|_| MotionMix::new(&Variant::roll_any(&mut rng), 0.0).cycle).collect();
+        cycles.sort_by(f32::total_cmp);
+        assert!(cycles[15] - cycles[0] > 3.0, "bunched: {cycles:?}");
+        assert!(cycles.windows(2).filter(|w| w[1] - w[0] < 1e-3).count() < 3);
+    }
+
+    #[test]
+    fn an_attack_cut_short_finishes_its_swing_as_it_fades() {
+        let mut attack = AttackMix::default();
+        for frame in 0..60 {
+            attack.update(Some(frame as f32 * DT), DT);
+        }
+        let before = attack;
+        attack.update(None, DT);
+        assert!(attack.seconds > before.seconds && attack.blend < before.blend && attack.blend > 0.7);
     }
 }

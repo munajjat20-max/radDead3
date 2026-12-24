@@ -14,6 +14,7 @@ use zs_core::{Front, Rng, Vec2 as Ground, Weather};
 use crate::daynight::{self, Clock};
 use crate::player::PlayerCamera;
 use crate::settings;
+use crate::terrain::water::WaterMaterial;
 use crate::shared::{ArenaRes, Interiors, MAX_STEP_SECONDS};
 
 /// Streaks of rain round the player, fewer on a phone.
@@ -21,6 +22,8 @@ use crate::shared::{ArenaRes, Interiors, MAX_STEP_SECONDS};
 const DROPS: usize = 220;
 #[cfg(not(target_os = "android"))]
 const DROPS: usize = 600;
+/// Seconds between pushes of the sky's colours to the shader.
+const SKY_SECONDS: f32 = 0.25;
 /// Rain falls this far round the camera and from this far above it, in metres.
 const REACH: f32 = 14.0;
 const ABOVE: f32 = 9.0;
@@ -35,14 +38,23 @@ pub struct Skies(pub Weather);
 pub struct SkyMaterial {
     #[uniform(0)]
     colours: SkyColours,
+    /// The ground's soft noise (`tools/nature_ground.py`), for the clouds.
+    #[texture(1)]
+    #[sampler(2)]
+    noise: Handle<Image>,
 }
 
 #[derive(bevy::render::render_resource::ShaderType, Debug, Clone, Default)]
-struct SkyColours {
+pub(crate) struct SkyColours {
     zenith: Vec4,
     horizon: Vec4,
+    /// w = how tight it is.
+    glow: Vec4,
     sun: Vec4,
     weather: Vec4,
+    /// Light falling on level ground, and the sun's or moon's own light (for the water).
+    ground: Vec4,
+    key: Vec4,
 }
 
 impl Material for SkyMaterial {
@@ -102,11 +114,13 @@ fn spawn(
     mut meshes: ResMut<Assets<Mesh>>,
     mut skies: ResMut<Assets<SkyMaterial>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    assets: Res<AssetServer>,
 ) {
+    let noise = assets.load_with_settings("terrain/ground_noise.png", crate::terrain::tiling);
     commands.spawn((
         Dome,
         Mesh3d(meshes.add(Sphere::new(1.0).mesh().ico(3).expect("a small ball"))),
-        MeshMaterial3d(skies.add(SkyMaterial { colours: SkyColours::default() })),
+        MeshMaterial3d(skies.add(SkyMaterial { colours: SkyColours::default(), noise })),
         NoFrustumCulling,
         NotShadowCaster,
     ));
@@ -135,23 +149,44 @@ fn tick(time: Res<Time>, mut skies: ResMut<Skies>) {
     skies.tick(time.delta_secs().min(MAX_STEP_SECONDS));
 }
 
+/// The sky's colours change slowly, so they go to the graphics card a few times a second, and
+/// every frame only while lightning flashes. The clouds drift on the shader's own clock.
 fn paint_sky(
     time: Res<Time>,
     clock: Res<Clock>,
     weather: Res<Skies>,
     dome: Single<&MeshMaterial3d<SkyMaterial>, With<Dome>>,
     mut materials: ResMut<Assets<SkyMaterial>>,
+    mut waters: Option<ResMut<Assets<WaterMaterial>>>,
+    mut since: Local<f32>,
+    mut flashing: Local<bool>,
 ) {
-    let Some(material) = materials.get_mut(&dome.0) else {
+    *since += time.delta_secs();
+    let flash = weather.flash > 0.0;
+    if *since < SKY_SECONDS && !flash && !*flashing {
         return;
-    };
-    let (zenith, horizon) = daynight::sky_colours(clock.sun_height(), weather.cloud);
-    material.colours = SkyColours {
+    }
+    *since = 0.0;
+    *flashing = flash;
+    let (zenith, horizon, glow) = daynight::sky_colours(clock.sun_height(), weather.cloud);
+    let (key, ground) = daynight::light_on_ground(clock.sun_height(), &weather);
+    let colours = SkyColours {
         zenith: zenith.extend(1.0),
         horizon: horizon.extend(1.0),
+        glow: glow.extend(daynight::GLOW_POWER),
         sun: daynight::toward_sun(clock.hour).extend(clock.daylight()),
-        weather: Vec4::new(weather.cloud, time.elapsed_secs() % 3600.0, weather.flash, weather.bolt_bearing),
+        weather: Vec4::new(weather.cloud, weather.rain, weather.flash, weather.bolt_bearing),
+        ground: ground.extend(1.0),
+        key: key.extend(1.0),
     };
+    if let Some(waters) = waters.as_mut() {
+        for (_, water) in waters.iter_mut() {
+            water.sky = colours.clone();
+        }
+    }
+    if let Some(material) = materials.get_mut(&dome.0) {
+        material.colours = colours;
+    }
 }
 
 /// Lets the streaks fall round the camera. One that would start over a roof stays hidden, so it
@@ -165,6 +200,7 @@ fn rain_down(
     mut drops: Query<(&mut Drop, &mut Transform, &mut Visibility)>,
     mut rng: Local<Option<Rng>>,
 ) {
+    let _span = crate::perf::span("rain_down");
     let rng = rng.get_or_insert_with(|| Rng::new(0x0DD5));
     let dt = time.delta_secs().min(MAX_STEP_SECONDS);
     let eye = camera.translation();

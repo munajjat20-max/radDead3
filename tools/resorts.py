@@ -12,16 +12,22 @@ frame on the shore: u along the beach, v out to sea (+) or inland (-), origin at
 """
 import numpy as np
 
-from add_blocks import SILL, HEAD, STOREY, WALL, add_to_kit, block, weathered
+from add_blocks import SILL, HEAD, STOREY, WALL, add_to_kit, model, weathered
 from fix_buildings import to_world
 from grow_island import corners, overlap
 from make_trees import cone, material, primitive
+from world_kit import tint
 
 COLOURS = {"RD_rs_thatch": ((0.2, 0.15, 0.07), "RD_plaster_cream"), "RD_rs_white": ((0.48, 0.48, 0.45), "RD_plaster_cream"),
            "RD_rs_cream": ((0.5, 0.42, 0.3), "RD_plaster_cream"), "RD_rs_terracotta": ((0.32, 0.09, 0.035), "RD_plaster_cream"),
            "RD_rs_azure": ((0.02, 0.1, 0.28), "RD_roof_rust"), "RD_rs_teal": ((0.02, 0.18, 0.2), "RD_roof_rust"),
            "RD_rs_coral": ((0.4, 0.09, 0.06), "RD_plaster_cream"), "RD_rs_canvas": ((0.45, 0.43, 0.38), "RD_plaster_cream"),
-           "RD_rs_tile": ((0.22, 0.22, 0.21), "RD_concrete")}
+           "RD_rs_tile": ((0.22, 0.22, 0.21), "RD_concrete"),
+           "RD_lm_metal": ((0.12, 0.13, 0.14), "RD_roof_rust"), "RD_lm_red": ((0.3, 0.04, 0.025), "RD_roof_rust")}
+# how each walkable building looks (world_kit.shell)
+STYLES = {"Rs_palm_lodge": dict(wall="RD_wood", colour=(1.0, 0.95, 0.9), trim=tint(150, 134, 104), window=(1.6, 0.8, 2.3), seed=81, parapet=0.1, boarded=0.1),
+          "Rs_seaview_tower": dict(colour=tint(196, 198, 190), trim=tint(120, 134, 142), base=tint(48, 78, 108), window=(1.9, 0.5, 2.4), spacing=2.9, seed=82, boarded=0.08, broken=0.25),
+          "Rs_villa": dict(colour=tint(196, 180, 146), trim=tint(150, 134, 106), base=tint(140, 88, 62), seed=83, boarded=0.15, parapet=0.1, spacing=2.8, margin=2.17)}
 POOL = (0.03, 0.2, 0.24, 0.85)
 NAMES = ("Palm Cove Resort", "Grand Seaview Hotel", "Villa Azure")
 
@@ -142,14 +148,13 @@ def build(island, rng):
     walks, starts = [], []
     made = set()
 
-    def walkable(name, floors, hx, hz, wall, roof, frame, u, v, extra=None):
-        draw, solid, route = block(floors, hx, hz, door=(-1.3, 1.3), door_top=2.6)
+    def walkable(name, floors, hx, hz, roof, frame, u, v, extra=None):
+        m, solid, route, top = model(floors, hx, hz, door=(-1.3, 1.3), door_top=2.6, **STYLES[name])
         if name not in made:
-            add_to_kit(kit, name, draw, wall)
+            m.write(kit, name)
             node = kit.doc["nodes"][kit.node(name)]
-            top = 0.06 + floors * STOREY + 0.7
             if roof:
-                kit.doc["meshes"][node["mesh"]]["primitives"].append(primitive(kit, hip(hx, hz, top, roof[1]), names.index(roof[0])))
+                kit.doc["meshes"][node["mesh"]]["primitives"].append(primitive(kit, hip(hx, hz, top + 0.1, roof[1]), names.index(roof[0])))
             if extra:
                 boxes, tris = split(extra)
                 add_to_kit(kit, name + "_trim", boxes, "RD_concrete", {c: c for c in boxes})
@@ -187,7 +192,7 @@ def build(island, rng):
         starts.append((np.array(to_world(p[0], p[1], yaw, 0.0, -128.0)), NAMES[k]))
 
         if k == 0:    # Palm Cove: tropical
-            walkable("Rs_palm_lodge", 1, 9.0, 6.0, "RD_wood", ("RD_rs_thatch", 3.2), frame, 0.0, -78.0)
+            walkable("Rs_palm_lodge", 1, 9.0, 6.0, ("RD_rs_thatch", 3.2), frame, 0.0, -78.0)
             hut = {"RD_wood": [box(u, w, 0.25, 0.25, 0.0, 1.0) for u in (-2.3, 2.3) for w in (-2.3, 2.3)]
                    + [box(0, 0, 5.6, 5.6, 0.8, 1.0), box(0, 2.9, 2.2, 1.2, 0.8, 0.95)],
                    "RD_rs_canvas": [box(0, 0, 4.4, 4.4, 1.0, 3.4)], "RD_rs_teal": [box(0, 2.21, 1.0, 0.06, 1.0, 3.0)],
@@ -213,7 +218,7 @@ def build(island, rng):
                 trim["RD_rs_tile"].append((-10.5, y - 0.2, 7.0, 10.5, y, 8.8))
                 trim["Glass"].append((-10.5, y, 8.7, 10.5, y + 1.0, 8.8))
             trim["RD_rs_azure"] += [(u - 0.15, 0.0, 6.9, u + 0.15, 25.0, 7.3) for u in (-11.0, -5.5, 5.5, 11.0)]
-            walkable("Rs_seaview_tower", 8, 11.0, 7.0, "RD_rs_white", None, frame, 0.0, -85.0, trim)
+            walkable("Rs_seaview_tower", 8, 11.0, 7.0, None, frame, 0.0, -85.0, trim)
             grounds = {}
             pool(0.0, -52.0, 24.0, 8.0, 4.0, grounds)
             grounds["RD_rs_tile"].append(box(0.0, -52.0, 46.0, 22.0, -0.3, 0.1))
@@ -228,7 +233,7 @@ def build(island, rng):
             fronts = {}
             shutters(7.0, 5.0, 2, fronts)
             for i, (u, v) in enumerate(((-26.0, -70.0), (26.0, -70.0), (0.0, -96.0))):
-                walkable("Rs_villa", 2, 7.0, 5.0, "RD_rs_cream", ("RD_rs_terracotta", 2.4), frame, u, v, fronts)
+                walkable("Rs_villa", 2, 7.0, 5.0, ("RD_rs_terracotta", 2.4), frame, u, v, fronts)
             grounds = {"RD_wood": []}
             pool(0.0, -62.0, 14.0, 6.0, 2.0, grounds)
             for u in np.arange(-9.0, 9.1, 3.0):
