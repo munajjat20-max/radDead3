@@ -24,7 +24,8 @@ from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 MODELS = Path(__file__).resolve().parent.parent / "crates/zs_game/assets/models/zombies"
-PEOPLE = ["walker_male_a", "walker_male_b", "walker_female_a", "walker_female_b", "brute_male", "brute_female"]
+PEOPLE = ["walker_male_a", "walker_male_b", "walker_female_a", "walker_female_b", "brute_male", "brute_female",
+          "sprinter_male", "sprinter_female", "limper_male", "limper_female", "listener_male", "listener_female"]
 ALL = PEOPLE + [f"{sex}_{n}" for sex in ("male", "female") for n in "abcde"] + ["crawler", "screamer", "bloater", "riot", "berserker"]
 SIZE = 400
 GREY = 0.42
