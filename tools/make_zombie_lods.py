@@ -29,6 +29,8 @@ SHARE = 0.20
 MOST_TRIANGLES = 2200  # of a light body; the oldest ones are a hair over
 # Furthest a surface may move, as a share of the body's size. Generous: it is seen from 14 m on.
 ERROR = 0.03
+# The bodies whose eyes are brought out in the light copy; the others stay as they were made.
+PEOPLE = ("zombie_walker", "zombie_brute")
 TYPES = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
 WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
 
@@ -54,9 +56,16 @@ def write(gltf, blob, data, like, target):
     return len(gltf["accessors"]) - 1
 
 
-def lighten(gltf, blob, primitive):
+def lighten(gltf, blob, primitive, person):
     kept = {name: read(gltf, blob, index) for name, index in primitive["attributes"].items()}
     indices = read(gltf, blob, primitive["indices"]).astype(np.uint32).ravel()
+    if len(indices) < 600 and person and primitive["material"] == 1:
+        # The eyes: a light face is rounder than the full one and would cover them, so bring them out.
+        kept["POSITION"][:, 2] += 0.008
+        accessors = gltf["accessors"]
+        attributes = {name: write(gltf, blob, data, accessors[primitive["attributes"][name]], 34962) for name, data in kept.items()}
+        faces = write(gltf, blob, indices.astype("<u2"), {"componentType": 5123, "type": "SCALAR"}, 34963)
+        return primitive | {"attributes": attributes, "indices": faces}
     if len(indices) < 600:
         return primitive  # already tiny
     positions = np.ascontiguousarray(kept["POSITION"], np.float32)
@@ -93,7 +102,7 @@ for path in [MODELS / f"{name}.glb" for name in names]:
         del gltf["accessors"][first:], gltf["bufferViews"][view:]
         assert gltf["nodes"].pop()["mesh"] == 1
     [full] = gltf["meshes"]
-    far = {"name": full["name"] + "_far", "primitives": [lighten(gltf, blob, p) for p in full["primitives"]]}
+    far = {"name": full["name"] + "_far", "primitives": [lighten(gltf, blob, p, path.stem.startswith(PEOPLE)) for p in full["primitives"]]}
     gltf["meshes"].append(far)
     assert path.stem.startswith(("zombie_male", "zombie_female")) or triangles(gltf, far) <= MOST_TRIANGLES, f"{path.stem}: {triangles(gltf, far)} triangles"
     gltf["nodes"].append({"name": far["name"], "mesh": 1, "skin": 0})

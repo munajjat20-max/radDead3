@@ -70,10 +70,10 @@ pub const CREDITS: &[Credit] = &[
         used_for: "House furniture",
     },
     Credit {
-        name: "Walker zombies",
+        name: "Walker and brute zombies",
         author: "RadDead",
         license: "Own work",
-        used_for: "The ten walker zombies, male and female, and their walk",
+        used_for: "The walker and brute zombies, male and female, and their walk",
     },
     Credit {
         name: "Crawler, screamer, bloater and riot zombie",

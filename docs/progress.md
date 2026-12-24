@@ -2,6 +2,7 @@
 
 Newest first. One or two lines each.
 
+- 2026-12-24: Six new bodies for the Walker (4) and the Brute (2), with real clothes, shoes, hair and faces. Made by the `PEOPLE` part of `tools/build_zombies.py`; the old bodies stay for the other kinds.
 - 2026-12-24: Water works in the game: wading, swimming, diving (crouch) in murky water, air, splashes, sinking things; zombies keep out of deep water. Rules in `zs_core::water` and `movement`, effects in `water_fx.rs`.
 - 2026-12-24: The five river crossings are real bridges (`tools/bridges.py`, `Br_` models). `map_decks.csv` lists the decks; `zs_core/tests/bridges.rs` crosses them all. `make_sounds.py` now makes 254 sounds.
 - 2026-12-24: Four new zombies: crawler, screamer, bloater and riot. Rules in `zs_core/src/{crawl,special}.rs`, shown by `special_zombies.rs`, models by `tools/build_zombies.py`.
