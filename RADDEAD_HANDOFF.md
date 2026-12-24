@@ -149,6 +149,7 @@ PowerShell, from `C:\Github\Raddead\radDead3`. Variables stay set until you clos
 | Speed test | `$env:RADDEAD_PERF="target\perf.csv"`, then `python tools\perf_report.py target\perf.csv` |
 | Speed with a crowd | The speed test plus `$env:RADDEAD_LOAD="30,10"` (30 living and 10 dead zombies in view) |
 | Start at an hour | `$env:RADDEAD_HOUR="19"` |
+| Start with the flashlight on | `$env:RADDEAD_LIGHT="1"` |
 
 How zombies stand, chase, crowd and fall, as tables: `cargo run -p zs_core --example zombie_baseline`.
 

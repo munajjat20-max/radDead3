@@ -36,9 +36,11 @@ fn let_light_through_glass(
     }
 }
 
-/// A warm cone that rides on the camera. It starts off. It casts shadows, so walls stop the beam
+/// A warm cone that rides on the camera. It starts off (on with `RADDEAD_LIGHT`, for pictures on
+/// a desktop; a phone has no environment variables). It casts shadows, so walls stop the beam
 /// and window panes (see above) let it through.
 fn attach_flashlight(mut commands: Commands, cameras: Query<Entity, Added<PlayerCamera>>) {
+    let lit = std::env::var_os("RADDEAD_LIGHT").is_some();
     for camera in &cameras {
         commands.entity(camera).with_child((
             Flashlight,
@@ -53,7 +55,7 @@ fn attach_flashlight(mut commands: Commands, cameras: Query<Entity, Added<Player
             },
             // At the eye, so the shadows of your own hands and gun stay hidden behind them.
             Transform::default(),
-            Visibility::Hidden,
+            if lit { Visibility::Inherited } else { Visibility::Hidden },
         ));
     }
 }
