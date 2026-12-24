@@ -5,8 +5,9 @@
 
 A model is a file name without `zombie_` and `.glb` (`male_a`); none means every one.
 Writes `<out>/sheets/<model>.png` (ten angles, face, chest, hands, feet), `<model>_far.png` (the light
-body) and `<model>_bent.png` (elbows, shoulders, knees and hips bent 90 degrees and an arm straight up,
-one at a time: two rows for the left side, two for the right).
+body) and `<model>_bent.png` (elbows and knees bent 90 degrees, shoulders 60, 90, 150 and straight up, hips
+60 and 90, wrists 21 and ankles 30 both ways, one at a time: two rows for the left side, two for the right),
+`<model>_far_bent.png` the same for the light body.
 `--checks` only measures, into `<out>/checks.json`; `--overview` only draws every model side by
 side, into `<out>/overview.png`. Anything RED is the back of a face: a hole or a flipped face.
 """
@@ -29,7 +30,9 @@ SIZE = 400
 GREY = 0.42
 CLOTH = "cloth"
 # (joint, degrees about the zombie's left-right axis) for the bend test: the way each one folds.
-BENDS = {"elbow": ("ForeArm", -90), "shoulder": ("Arm", -90), "arm up": ("Arm", -180), "knee": ("Leg", 90), "hip": ("UpLeg", -90)}
+BENDS = {"elbow": ("ForeArm", -90), "shoulder 60": ("Arm", -60), "shoulder": ("Arm", -90), "shoulder 150": ("Arm", -150), "arm up": ("Arm", -180),
+         "wrist in": ("Hand", 21), "wrist out": ("Hand", -21), "hip 60": ("UpLeg", -60), "hip": ("UpLeg", -90), "knee": ("Leg", 90),
+         "ankle up": ("Foot", -30), "ankle down": ("Foot", 30)}
 BERSERKER = {"Arm": "upper_arm", "ForeArm": "forearm", "Hand": "hand", "UpLeg": "thigh", "Leg": "shin", "Foot": "foot",
              "Head": "head", "HandMiddle1": "finger_middle.01"}
 
@@ -179,7 +182,7 @@ def stretch(armature, obj, name):
     rest = length(co)
     out = {}
     for word, (joint, degrees) in BENDS.items():
-        if joint in ("Leg", "UpLeg") and not has_legs(name):
+        if joint in ("Leg", "UpLeg", "Foot") and not has_legs(name):
             continue
         for side in ("Left", "Right"):
             now = length(bent(armature, obj, co, side, joint, degrees))
@@ -357,24 +360,33 @@ def sheets(name, out):
         only(far, near)
         save([[over_grey(picture(camera, middle, way, wide)) for way in ((0, -1, 0), (1, 0, 0), (0, 1, 0))]], out / f"sheets/{name}_far.png")
         only(near, far)
-    # Bent joints, from the side that shows the fold.
-    inverse = np.array(near.matrix_world.inverted())
-    flat = [m for m in near.modifiers if m.type == "ARMATURE"]
-    for m in flat:
-        m.show_render = False
+    for body, word in ((near, ""), (far, "_far")):
+        if body:
+            only(body, near if body is far else far)
+            save(bends(armature, body, name, camera), out / f"sheets/{name}{word}_bent.png")
+
+
+def bends(armature, body, name, camera):
+    """The bent joints, from the sides that show the fold."""
+    co, _ = arrays(body)
+    inverse = np.array(body.matrix_world.inverted())
+    for m in body.modifiers:
+        if m.type == "ARMATURE":
+            m.show_render = False
     rows = []
     for side, s in (("Left", 1), ("Right", -1)):
         rows += [[], []]
         for joint, degrees in BENDS.values():
-            if joint in ("Leg", "UpLeg") and not has_legs(name):
+            if joint in ("Leg", "UpLeg", "Foot") and not has_legs(name):
                 continue
-            moved = bent(armature, near, co, side, joint, degrees)
-            near.data.vertices.foreach_set("co", (moved @ inverse[:3, :3].T + inverse[:3, 3]).ravel())
-            near.data.update()
+            moved = bent(armature, body, co, side, joint, degrees)
+            body.data.vertices.foreach_set("co", (moved @ inverse[:3, :3].T + inverse[:3, 3]).ravel())
+            body.data.update()
             at = bone_at(armature, side, joint)
-            rows[-2].append(over_grey(picture(camera, at, (s, -0.5, 0.15), 0.6)))
-            rows[-1].append(over_grey(picture(camera, at, (s, 0.7, 0.15), 0.6)))
-    save(rows, out / f"sheets/{name}_bent.png")
+            wide = 0.36 if joint in ("Hand", "Foot") else 0.6
+            rows[-2].append(over_grey(picture(camera, at, (s, -0.5, 0.15), wide)))
+            rows[-1].append(over_grey(picture(camera, at, (s, 0.7, 0.15), wide)))
+    return rows
 
 
 def overview(names, out):

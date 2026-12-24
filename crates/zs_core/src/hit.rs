@@ -594,17 +594,19 @@ impl BodyPart {
 /// How thick each part of body `body` is, in metres at scale 1, in the order of [`Part::ALL`].
 ///
 /// The walkers' rows are printed by `tools/build_zombies.py`: the radius holding 90 per cent of
-/// the skin round each bone, with the thin parts padded so a thumb can still hit them. Bodies are in the order of the game's body list: male A to E, then female A to E, then the berserker.
+/// the skin round each bone, with the thin parts padded so a thumb can still hit them.
+/// The rows follow the game's body numbers: `BODY_FILES` in `zombies.rs` (four walkers, two sprinters,
+/// two limpers, two listeners, two brutes), then the berserker, crawler, screamer, bloater and riot.
 pub fn part_radii(body: usize) -> [f32; Part::COUNT] {
     const RADII: [[f32; Part::COUNT]; 17] = [
     // zombie_walker_male_a
-    [0.182, 0.171, 0.151, 0.091, 0.110, 0.080, 0.067, 0.060, 0.075, 0.079, 0.073, 0.104],
+    [0.182, 0.170, 0.149, 0.091, 0.110, 0.078, 0.068, 0.060, 0.070, 0.079, 0.072, 0.104],
     // zombie_walker_male_b
-    [0.177, 0.168, 0.153, 0.080, 0.110, 0.085, 0.074, 0.060, 0.073, 0.066, 0.070, 0.089],
+    [0.181, 0.169, 0.152, 0.080, 0.110, 0.087, 0.077, 0.060, 0.070, 0.066, 0.070, 0.091],
     // zombie_walker_female_a
-    [0.183, 0.168, 0.161, 0.078, 0.110, 0.077, 0.065, 0.060, 0.071, 0.067, 0.070, 0.096],
+    [0.183, 0.167, 0.162, 0.078, 0.110, 0.077, 0.065, 0.060, 0.070, 0.067, 0.070, 0.102],
     // zombie_walker_female_b
-    [0.156, 0.135, 0.145, 0.077, 0.110, 0.067, 0.065, 0.060, 0.073, 0.067, 0.070, 0.088],
+    [0.157, 0.135, 0.145, 0.077, 0.110, 0.068, 0.065, 0.060, 0.070, 0.067, 0.070, 0.081],
     // zombie_male_d
     [0.114, 0.121, 0.160, 0.070, 0.110, 0.059, 0.065, 0.060, 0.070, 0.075, 0.070, 0.071],
     // zombie_female_a
@@ -618,9 +620,9 @@ pub fn part_radii(body: usize) -> [f32; Part::COUNT] {
     // zombie_female_c
     [0.116, 0.101, 0.147, 0.070, 0.110, 0.059, 0.065, 0.060, 0.070, 0.074, 0.070, 0.072],
     // zombie_brute_male
-    [0.202, 0.206, 0.216, 0.106, 0.110, 0.129, 0.127, 0.122, 0.085, 0.103, 0.096, 0.109],
+    [0.205, 0.207, 0.213, 0.106, 0.110, 0.074, 0.129, 0.121, 0.070, 0.131, 0.115, 0.089],
     // zombie_brute_female
-    [0.243, 0.238, 0.214, 0.097, 0.110, 0.114, 0.116, 0.109, 0.084, 0.106, 0.100, 0.091],
+    [0.243, 0.234, 0.220, 0.095, 0.110, 0.116, 0.121, 0.110, 0.070, 0.137, 0.120, 0.084],
     // zombie_berserker: measured by hand. The head is a ball round the head bone.
     [0.160, 0.150, 0.170, 0.070, 0.160, 0.080, 0.070, 0.060, 0.060, 0.100, 0.080, 0.070],
     // zombie_crawler

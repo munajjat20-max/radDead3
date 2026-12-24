@@ -1086,24 +1086,26 @@ def folds(p):
 class Slit:
     """A thin slot cut through every layer, `at` the zombie's left at shoulder height and further out
     below by `slope`. It parts an arm from the ribs and the legs from each other: were they one
-    piece there, lifting the limb would tear it."""
+    piece there, lifting the limb would tear it. `turn` sets it aslant from front to back, so no
+    light falls through between heavy thighs."""
 
-    def __init__(self, s, at, slope, low, high):
-        self.s, self.at, self.slope, self.low, self.high = s, at, slope, low, high
+    def __init__(self, s, at, slope, low, high, turn=0.0):
+        self.s, self.at, self.slope, self.low, self.high, self.turn = s, at, slope, low, high, turn
 
     def beyond(self, p):
         """How far past the slot's middle a point lies, away from the body."""
-        return p[:, 0] * self.s - self.at - (AT["LeftArm"][1] - p[:, 1]) * self.slope
+        return p[:, 0] * self.s - self.at - p[:, 2] * self.turn - (AT["LeftArm"][1] - p[:, 1]) * self.slope
 
     def sdf(self, p):
         return np.maximum(np.abs(self.beyond(p)) - 0.007, np.maximum(self.low - p[:, 1], p[:, 1] - self.high))
 
 
-def slits(arms):
-    """`arms` is (sleeve radius, how far the arm stands off) of the left and right arm."""
+def slits(arms, turn=0.0):
+    """The two beside the ribs, then the one between the legs. `arms` is (sleeve radius, how far the
+    arm stands off) of the left and right arm."""
     arm, elbow = AT["LeftArm"], AT["LeftForeArm"]
     slope = (elbow[0] - arm[0]) / (arm[1] - elbow[1])
-    return [Slit(s, arm[0] + out * 0.75 - r - 0.004, slope, 0.94, 1.365) for s, (r, out) in zip((1, -1), arms)] + [Slit(1, 0.0, 0.0, 0.10, 0.815)]
+    return [Slit(s, arm[0] + out * 0.75 - r - 0.004, slope, 0.94, 1.365) for s, (r, out) in zip((1, -1), arms)] + [Slit(1, 0.0, 0.0, 0.10, 0.815, turn)]
 
 
 class Wounds:
@@ -1122,7 +1124,7 @@ def body_sdf(p, layers, wounds):
     return d
 
 
-def mesh_of(sdf, lo, hi, triangles, voxel):
+def mesh_of(sdf, lo, hi, triangles, voxel, exact=False):
     """`surface`, for a field given as a function."""
     axes = [np.arange(lo[i] - 0.03, hi[i] + 0.03 + voxel, voxel) for i in range(3)]
     shape = [len(a) for a in axes]
@@ -1136,8 +1138,9 @@ def mesh_of(sdf, lo, hi, triangles, voxel):
     f = f[size[piece[f[:, 0]]] > 0.02 * len(f)]
     used, f = np.unique(f, return_inverse=True)
     v, f = v[used], f.reshape(-1, 3).astype(np.int32)
-    if len(f) > triangles:
-        v, f = fast_simplification.simplify(v, f, 1 - triangles / len(f), agg=3)
+    for _ in range(3 if exact else 1):  # one go stops early on thin parts, which is as well for toes
+        if len(f) > triangles:
+            v, f = fast_simplification.simplify(v, f, 1 - triangles / len(f), agg=3)
     v, f = v.astype(float), f.astype(int)
     if np.einsum("ij,ij->i", v[f[:, 0]], np.cross(v[f[:, 1]], v[f[:, 2]])).sum() < 0:
         f = f[:, ::-1]
@@ -1219,33 +1222,57 @@ def over_legs(v, wide, top, deep):
     return np.stack([1 - legs, legs * left, legs * (1 - left)], 1)
 
 
-def even_weights(v, f, shapes, reach=1.0, arm_slits=()):
+def even_weights(v, f, shapes, reach=1.0, gaps=()):
     """Every vertex first follows the bone it lies on alone; that is then spread along the surface,
     never through the air: by about 2 cm at an elbow and 5 cm at the armpit and hip."""
     used = sorted({s.bone for s in shapes}, key=str)
     d = np.stack([np.min([s.sdf(v) for s in shapes if s.bone == b], 0) for b in used], 1)
-    for slit in arm_slits:  # an arm that overlapped the ribs before the slot was cut
+    for i, slit in enumerate(gaps):  # what lay over the other side before the slot was cut
         side, beside = "Left" if slit.s > 0 else "Right", (v[:, 1] < slit.high) & (v[:, 1] > slit.low)
-        of_arm = np.array([b in (side + "Arm", side + "ForeArm") for b in used])
-        d[np.ix_(beside & (slit.beyond(v) < 0), of_arm)] = 9
-        d[np.ix_(beside & (slit.beyond(v) > 0), ~of_arm)] = 9
+        if i < 2:
+            out = np.array([b in (side + "Arm", side + "ForeArm") for b in used])
+            back = ~out
+        else:
+            out, back = (np.array([b in (s + "UpLeg", s + "Leg") for b in used]) for s in ("Left", "Right"))
+        d[np.ix_(beside & (slit.beyond(v) < 0), out)] = 9
+        d[np.ix_(beside & (slit.beyond(v) > 0), back)] = 9
     nearest = d.argmin(1)
     trunk = np.array(("Hips", "Spine", "Spine1", "Spine2", "Neck"))[np.searchsorted((1.055, 1.18, 1.30, 1.505), v[:, 1])]
     owner = [NAMES.index(trunk[i] if used[n] == "Trunk" else used[n]) for i, n in enumerate(nearest)]
     first = np.zeros((len(v), len(NAMES)))
     first[np.arange(len(v)), owner] = 1
-    # Whatever hangs below the hips goes with the legs it hangs over.
+    # Whatever hangs below the hips goes with the legs it hangs over, and so does the seat. From
+    # there down the inside of a heavy thigh lets go of the other leg little by little.
     if "Trunk" in used:
-        hangs = np.flatnonzero((nearest == used.index("Trunk")) & (v[:, 1] < 1.0))
-        first[hangs] = 0
-        first[np.ix_(hangs, [NAMES.index(b) for b in ("Hips", "LeftUpLeg", "RightUpLeg")])] = over_legs(v[hangs], 0.24, 1.0, 0.12)
+        # Measured from the slot between the legs, so both ends of a slanting one move as one.
+        turn = gaps[2].turn if len(gaps) > 2 else 0
+        across, low = v - np.outer(np.clip(v[:, 2], -0.1, 0.1) * turn, (1, 0, 0)), 0.55 if turn else 0.814
+        seat = np.isin(nearest, [used.index(b) for b in ("LeftUpLeg", "RightUpLeg") if b in used]) & (v[:, 1] > low)
+        hangs = np.flatnonzero(((nearest == used.index("Trunk")) | seat) & (v[:, 1] < 1.05))
+        share = np.zeros((len(hangs), len(NAMES)))
+        share[:, [NAMES.index(b) for b in ("Hips", "LeftUpLeg", "RightUpLeg")]] = over_legs(across[hangs], 0.24, 1.05, 0.22)
+        own = np.where(seat[hangs], np.clip((0.815 - v[hangs, 1]) / (0.815 - low), 0, 1), 0)[:, None]
+        first[hangs] = first[hangs] * own + share * (1 - own)
+    # Over the top of a shoulder the arm takes over little by little, by place alone: folds of cloth
+    # that lie on each other then move as one and never turn inside out.
+    for side, s in (("Left", 1), ("Right", -1)):
+        if side + "Arm" in used:
+            arm, joint = NAMES.index(side + "Arm"), AT[side + "Arm"]
+            out = np.clip((v[:, 0] * s - joint[0] * s) / (0.12 * reach**0.5) + 0.6, 0, 1)
+            out = out * out * (3 - 2 * out)
+            top = np.clip((v[:, 1] - joint[1] + 0.07) / 0.06, 0, 1) * (v[:, 0] * s > 0.04) * (v[:, 1] < joint[1] + 0.12)
+            rest = np.where((np.array(owner) == arm)[:, None], np.eye(len(NAMES))[NAMES.index(side + "Shoulder")], first)
+            rest[:, arm] = 0
+            place = rest * (1 - out)[:, None]
+            place[:, arm] = out
+            first = first * (1 - top)[:, None] + place * top[:, None]
 
     def by(joint):
         return np.min([np.linalg.norm(v - AT[side + joint], axis=1) for side in ("Left", "Right")], 0)
 
     soft = np.full(len(v), 0.020)
     soft = np.where(np.abs(v[:, 0]) < 0.19, np.where(v[:, 1] > 1.02, 0.036, soft), soft)
-    soft = np.maximum(soft, 0.064 * np.clip(2 - by("Arm") / 0.11, 0, 1))
+    soft = np.maximum(soft, 0.074 * np.clip(2 - by("Arm") / 0.11, 0, 1))
     soft = np.maximum(soft, 0.058 * np.clip(2 - by("UpLeg") / 0.13, 0, 1))
     soft = np.where(by("HandMiddle1") < 0.13, 0.008, soft)
     soft = np.where(v[:, 1] > 1.53, 0.012, soft) * reach
@@ -1256,7 +1283,7 @@ def even_weights(v, f, shapes, reach=1.0, arm_slits=()):
     full = np.clip(splu(system.tocsc()).solve(first), 0, 1)
     joints = np.argsort(full, 1)[:, ::-1][:, :4]
     top = np.take_along_axis(full, joints, 1)
-    top[top < 0.03] = 0
+    top[top < 0.01] = 0
     return joints, top / top.sum(1, keepdims=True)
 
 
@@ -1307,10 +1334,14 @@ def leg_flesh(side, s, r):
     ]
 
 
-def shoulders(rise, r, low_side=0, drop=0.0):
-    """The slope from neck to arm. The low side hangs `drop` lower."""
+# How far a walker's other shoulder is drawn up, in metres.
+HUNCH = 0.020
+
+
+def shoulders(rise, r, low_side, drop):
+    """The slope from neck to arm. The low side hangs `drop` lower, and the other is hunched up."""
     return both(lambda side, s: [
-        Cone(side + "Shoulder", (s * 0.045, 1.490 + rise, -0.022), (s * 0.165, 1.447 - drop * (s == low_side), -0.014), r, r * 0.95)])
+        Cone(side + "Shoulder", (s * 0.045, 1.490 + rise, -0.022), (s * 0.165, 1.447 - (drop if s == low_side else -HUNCH), -0.014), r, r * 0.95)])
 
 
 def trouser_leg(side, s, r, end=0.075, ragged=0.0):
@@ -1352,18 +1383,20 @@ def shirt_collar(neck, r=0.0125, open_to=1.425, high=1.516):
         Cone("Spine2", (s * 0.022, open_to + 0.022, 0.084), (s * 0.052, open_to - 0.016, 0.100), r, r * 0.6)])
 
 
-def fingers(side, s, thick, claw):
-    """A hand on its own, meshed finer than the body so the fingers stay apart."""
+def fingers(side, s, thick, claw, wrist):
+    """A hand on its own, meshed finer than the body so the fingers stay apart. It begins
+    in a ball round the wrist joint, wider than the forearm's end: a wrist that turns shows no stump,
+    and the two cross steeply enough for a clean seam."""
     at = lambda n: AT[side + n]
     palm = at("Hand") + (s * 0.006, -0.036, -0.003)
-    adds = [Cone(side + "Hand", at("Hand") + (-s * 0.018, 0.062, -0.006), at("Hand") + (0, -0.01, 0), 0.0175 * thick, 0.0225 * thick),
+    adds = [Cone(side + "Hand", at("Hand"), palm + (0, 0.004, 0), wrist * 1.12 + 0.0008, 0.0175 * thick),
             Ball(side + "Hand", palm, (0.0155 * thick, 0.050, 0.038 * thick**0.7)),
             Cone(side + "Hand", at("Hand") + (0, -0.012, 0.012), at("HandThumb1") + (0, -0.012, 0.004), 0.015 * thick, 0.0115 * thick)]
     for finger in ("Index", "Middle", "Ring", "Pinky", "Thumb"):
         joints = [at(f"Hand{finger}{i}") for i in (1, 2, 3)]
         reach = 0.85 if finger != "Pinky" else 0.7
         tip = joints[2] + (joints[2] - joints[1]) * reach
-        size = min(thick, 1.24) * {"Pinky": 0.85, "Thumb": 1.15}.get(finger, 1.0)
+        size = min(thick, 1.5) * {"Pinky": 0.85, "Thumb": 1.15}.get(finger, 1.0)
         if finger != "Thumb":
             adds.append(Cone(side + "Hand", at("Hand") + (joints[0] - at("Hand")) * 0.5, joints[0], 0.0105 * size, 0.0098 * size))
         for i, (a, b, ra, rb) in enumerate(zip(joints, joints[1:] + [tip], (0.0098, 0.0086, 0.0078), (0.0086, 0.0078, 0.0062))):
@@ -1374,29 +1407,32 @@ def fingers(side, s, thick, claw):
 
 
 def bare_foot(side, s, size=1.0):
+    """A foot on its own: it begins just over its joint, cut flat, and the heel hangs from that."""
     ankle, ball = AT[side + "Foot"], AT[side + "ToeBase"]
-    adds = [Cone(side + "Leg", ankle + (0, 0.085, 0.003), ankle + (0, 0.02, 0), 0.029 * size, 0.031 * size),
-            Ball(side + "Foot", ankle + (0, -0.048, -0.022), (0.031 * size, 0.040, 0.034 * size)),
-            Cone(side + "Foot", ankle + (0, -0.012, 0.005), ball + (0, 0.002, -0.012), 0.032 * size, 0.026 * size),
+    adds = [Cone(side + "Foot", ankle + (0, 0.004, 0), ankle + (0, -0.052, -0.016), 0.0325 * size, 0.034 * size),
+            Cone(side + "Foot", ankle + (0, -0.008, 0.004), ball + (0, 0.002, -0.012), 0.034 * size, 0.026 * size),
+            Cone(side + "Foot", ankle + (0, -0.050, -0.010), ball + (s * 0.004, -0.010, -0.020), 0.030 * size, 0.024 * size),
             Cone(side + "Foot", ball + (s * 0.016, -0.008, -0.055), ball + (s * 0.020, -0.012, 0.0), 0.020 * size),
             Cone(side + "Foot", ball + (-s * 0.018, -0.004, -0.02), ball + (-s * 0.018, -0.010, 0.012), 0.022 * size)]
     for i, (x, z, r) in enumerate(((-0.024, 0.080, 0.0125), (-0.004, 0.078, 0.0085), (0.012, 0.068, 0.0082), (0.026, 0.055, 0.0078), (0.039, 0.040, 0.0078))):
         root = ball + (s * x * 0.85 * size, -0.012, 0.008)
-        adds.append(Cone(side + "ToeBase", root, ball + (s * x * size, -0.020, z), r * 1.1 * size, r * size))
-    return [Between(a, low=0.002) for a in adds]
+        adds.append(Cone(side + "ToeBase", root, ball + (s * x * size, -0.020, z), r * size, r * 0.9 * size))
+    return [Between(a, low=0.002, high=ankle[1] + 0.016) for a in adds]
 
 
 def shoe(side, s, size=1.0, shaft=0.15):
-    """A worn work boot with a thick sole; `shaft` is how high it goes."""
+    """A worn work boot with a thick sole: (upper, sole, shaft). `shaft` is how high it goes; one over
+    the ankle is a piece of its own that stays with the shin, so a lost foot comes off clean."""
     ankle, ball, toe = AT[side + "Foot"], AT[side + "ToeBase"], AT[side + "Toe_End"]
     heel = ankle + (0, -0.045, -0.018)
+    high = shaft > 0.12
+    collar = [Between(Cone(side + ("Leg" if high else "Foot"), ankle + (0, 0.13, 0.0), ankle, 0.045 * size, 0.0415 * size), high=shaft)]
     upper = [Cone(side + "Foot", heel, ball + (0, 0.012, -0.01), 0.041 * size, 0.043 * size),
-             Cone(side + "Foot", ankle + (0, -0.015, 0.0), ball + (0, 0.020, -0.02), 0.043 * size, 0.034 * size),
-             Cone(side + "ToeBase", ball + (0, 0.010, 0.0), toe + (-s * 0.002, 0.008, -0.022), 0.043 * size, 0.036 * size),
-             Between(Cone(side + "Leg", ankle + (0, 0.13, 0.0), ankle + (0, -0.02, 0.0), 0.045 * size, 0.042 * size), high=shaft)]
-    sole = [Cone(side + "Foot", heel + (0, -0.035, 0), ball + (0, -0.02, 0), 0.046 * size, 0.050 * size),
-            Cone(side + "ToeBase", ball + (0, -0.02, 0), toe + (-s * 0.002, -0.015, -0.018), 0.050 * size, 0.043 * size)]
-    return [Between(a, low=0.004) for a in upper], [Between(a, low=0.0, high=0.030) for a in sole]
+             Cone(side + "Foot", ankle + (0, -0.008, 0.0), ball + (0, 0.020, -0.02), 0.048 * size, 0.034 * size),
+             Cone(side + "ToeBase", ball + (0, 0.010, 0.0), toe + (-s * 0.002, 0.008, -0.022), 0.043 * size, 0.036 * size)] + ([] if high else collar)
+    sole = [Cone(side + "Foot", heel + (0, -0.035, 0), ball + (0, -0.02, 0), 0.049 * size, 0.052 * size),
+            Cone(side + "ToeBase", ball + (0, -0.02, 0), toe + (-s * 0.002, -0.015, -0.018), 0.052 * size, 0.044 * size)]
+    return [Between(a, low=0.004, high=ankle[1] + 0.010 if high else shaft) for a in upper], [Between(a, low=0.0, high=0.030) for a in sole], collar if high else []
 
 
 # What makes a face. Lengths in metres at the size of the head before `size`.
@@ -1521,17 +1557,17 @@ def entrails(centre, radius, count, rng, r=0.015):
 
 def walker_male_a(rng):
     """A working man of forty: check shirt hanging out, sleeves rolled, loose trousers, boots."""
-    low = dict(drop=0.026)
+    low, high = dict(drop=0.034), dict(drop=-HUNCH)
     trunk = [(y, wide + 0.004, deep + 0.006 + 0.016 * np.exp(-((y - 1.08) / 0.09) ** 2), z + 0.010 * np.exp(-((y - 1.08) / 0.09) ** 2)) for y, wide, deep, z in MAN]
-    flesh = [Loft(trunk)] + shoulders(0.0, 0.040, 1, 0.026)
-    flesh += both(lambda side, s: arm_flesh(side, s, (0.049, 0.043, 0.035, 0.039, 0.0185), **(low if s == 1 else {})) + leg_flesh(side, s, (0.072, 0.047, 0.043, 0.028)))
+    flesh = [Loft(trunk)] + shoulders(0.0, 0.040, 1, 0.034)
+    flesh += both(lambda side, s: arm_flesh(side, s, (0.049, 0.043, 0.035, 0.039, 0.0185), **(low if s == 1 else high)) + leg_flesh(side, s, (0.072, 0.047, 0.043, 0.028)))
     trousers = [grown(trunk, 0.006, 0.890, 1.05)] + both(lambda side, s: trouser_leg(side, s, (0.088, 0.066, 0.064 if s == 1 else 0.060), 0.055, 0.02))
-    shirt = [grown(trunk, [(0.86, 0.040), (0.95, 0.031), (1.08, 0.019), (1.2, 0.017), (1.5, 0.010)], 0.865, 1.478, ragged=0.045)] + shoulders(0.0, 0.049, 1, 0.026)
-    shirt += both(lambda side, s: sleeve(side, s, (0.058, 0.054, 0.051, 0.052), 1.16 if s == 1 else 1.04, ragged=0.02, **(low if s == 1 else {})))
+    shirt = [grown(trunk, [(0.86, 0.040), (0.95, 0.031), (1.08, 0.019), (1.2, 0.017), (1.5, 0.010)], 0.865, 1.478, ragged=0.045)] + shoulders(0.0, 0.049, 1, 0.034)
+    shirt += both(lambda side, s: sleeve(side, s, (0.058, 0.054, 0.051, 0.052), 1.16 if s == 1 else 1.04, ragged=0.02, **(low if s == 1 else high)))
     rolled = both(lambda side, s: [Sleeve(side + "ForeArm" if s == 1 else side + "Arm", *([AT[side + "ForeArm"] + (AT[side + "Hand"] - AT[side + "ForeArm"]) * t for t in ((0.05, 0.17) if s == 1 else (-0.09, 0.03))]), 0.0555)])
     wound = Ball("Trunk", (-0.078, 1.265, 0.100), (0.058, 0.066, 0.060))
     return {
-        "arms": ((0.062, 0), (0.055, 0)), "skin": (108, 97, 84), "hair": (38, 31, 25), "hand": (1.08, 0.004), "shoes": (1.02, 1.02), "shaft": 0.16,
+        "arms": ((0.062, 0), (0.055, 0)), "drops": (0.030, 0), "skin": (108, 97, 84), "hair": (38, 31, 25), "hand": (1.08, 0.004, 0.0185), "shoes": (1.02, 1.02), "shaft": 0.16,
         "looks": {"trousers": ((44, 47, 52), "work"), "shirt": ((86, 50, 42), "check"), "collar": ((66, 38, 33), "plain"), "shoe": ((42, 33, 25), "leather")},
         "layers": [Layer("skin", flesh, k=0.022), Layer("trousers", trousers, wrinkle=0.010, k=0.012),
                    Layer("shirt", shirt + rolled, [Ball("Trunk", (-0.055, 0.875, 0.13), (0.055, 0.085, 0.08)), Opening(1.40, 0.004, 1.49, 0.034, 0.03)], wrinkle=0.009),
@@ -1549,7 +1585,7 @@ def walker_male_b(rng):
     """Thin, long-faced, in an open jacket much too big for him; opened belly, one trouser leg and shoe gone."""
     trunk = [(y, wide - 0.018, deep - 0.012 - 0.012 * np.exp(-((y - 1.12) / 0.07) ** 2), z) for y, wide, deep, z in MAN]
     flesh = [Loft(trunk)] + shoulders(0.0, 0.034, -1, 0.026)
-    side_drop = lambda s: 0.026 if s == -1 else 0.0
+    side_drop = lambda s: 0.026 if s == -1 else -HUNCH
     flesh += both(lambda side, s: arm_flesh(side, s, (0.042, 0.035, 0.030, 0.033, 0.0165), drop=side_drop(s)) + leg_flesh(side, s, (0.066, 0.045, 0.043, 0.026)))
     trousers = [grown(trunk, 0.006, 0.890, 1.045)] + trouser_leg("Left", 1, (0.074, 0.055, 0.050), 0.055, 0.02) + trouser_leg("Right", -1, (0.074, 0.055, 0.062), 0.40, 0.05)
     vest = [grown(trunk, 0.010, 0.985, 1.470, ragged=0.05)] + shoulders(0.0, 0.037, -1, 0.026)
@@ -1559,7 +1595,7 @@ def walker_male_b(rng):
                                    Cone("Spine2", (0, 1.512, -0.068), (s * 0.055, 1.506, -0.040), 0.017), Cone("Spine2", (s * 0.055, 1.506, -0.040), (s * 0.062, 1.490, 0.010), 0.017, 0.015)])
     belly = Ball("Trunk", (0.012, 1.105, 0.085), (0.062, 0.070, 0.062))
     return {
-        "arms": ((0.058, 0), (0.065, 0)), "skin": (99, 96, 88), "hair": (58, 52, 44), "hand": (0.98, 0.010), "shoes": (0.98, None), "shaft": 0.10,
+        "arms": ((0.058, 0), (0.065, 0)), "drops": (0, 0.022), "skin": (99, 96, 88), "hair": (58, 52, 44), "hand": (0.98, 0.010, 0.0165), "shoes": (0.98, None), "shaft": 0.10,
         "looks": {"trousers": ((62, 55, 42), "work"), "vest": ((104, 98, 84), "plain"), "coat": ((40, 46, 38), "heavy"), "shoe": ((30, 27, 25), "leather")},
         "layers": [Layer("skin", flesh, k=0.020), Layer("trousers", trousers, wrinkle=0.008, k=0.012), Layer("vest", vest, wrinkle=0.006),
                    Layer("coat", coat + lapels, [Opening(0.78, 0.085, 1.40, 0.060, 0.0)], wrinkle=0.012),
@@ -1575,18 +1611,18 @@ def walker_male_b(rng):
 def walker_female_a(rng):
     """A woman in a long open cardigan over a vest and trousers; long hair over her face."""
     trunk = WOMAN
-    flesh = [Loft(trunk)] + shoulders(-0.004, 0.033, 1, 0.018) + chest(0.044)
-    drop = lambda s: 0.018 if s == 1 else 0.0
+    flesh = [Loft(trunk)] + shoulders(-0.004, 0.033, 1, 0.030) + chest(0.044)
+    drop = lambda s: 0.030 if s == 1 else -HUNCH
     flesh += both(lambda side, s: arm_flesh(side, s, (0.041, 0.035, 0.029, 0.031, 0.0155), drop=drop(s)) + leg_flesh(side, s, (0.075, 0.044, 0.038, 0.025)))
     trousers = [grown(trunk, 0.005, 0.890, 1.05)] + both(lambda side, s: trouser_leg(side, s, (0.080, 0.055, 0.044), 0.10 if s == 1 else 0.16, 0.03))
     vest = [grown(trunk, 0.007, 0.960, 1.400, ragged=0.03)] + chest(0.050) + both(lambda side, s: [Cone("Spine2", (s * 0.075, 1.38, 0.070), (s * 0.085, 1.46, 0.0), 0.017), Cone("Spine2", (s * 0.085, 1.46, 0.0), (s * 0.075, 1.39, -0.085), 0.017)])
-    knit = [grown(trunk, [(0.93, 0.034), (1.05, 0.042), (1.14, 0.046), (1.3, 0.030), (1.5, 0.018)], 0.930, 1.474)] + shoulders(-0.002, 0.048, 1, 0.018) + chest(0.056)
+    knit = [grown(trunk, [(0.93, 0.034), (1.05, 0.042), (1.14, 0.046), (1.3, 0.030), (1.5, 0.018)], 0.930, 1.474)] + shoulders(-0.002, 0.048, 1, 0.030) + chest(0.056)
     knit += both(lambda side, s: sleeve(side, s, (0.056, 0.053, 0.052, 0.054), 1.97 if s == 1 else 1.86, drop=drop(s), ragged=0.02))
     edge = both(lambda side, s: [Cone("Trunk", (s * 0.058, 1.480, -0.035), (s * 0.068, 1.440, 0.050), 0.016), Cone("Trunk", (s * 0.068, 1.440, 0.050), (s * 0.078, 1.300, 0.118), 0.016),
                                  Cone("Trunk", (s * 0.078, 1.300, 0.118), (s * 0.080, 1.100, 0.118), 0.016), Cone("Trunk", (s * 0.080, 1.100, 0.118), (s * 0.084, 0.945, 0.124), 0.016), Cone("Trunk", (s * 0.058, 1.480, -0.035), (0, 1.488, -0.066), 0.016)])
     side = Ball("Trunk", (0.112, 1.165, 0.062), (0.052, 0.062, 0.055))
     return {
-        "arms": ((0.061, 0), (0.054, 0)), "skin": (112, 103, 90), "hair": (46, 32, 24), "hand": (0.90, 0.008), "shoes": (0.93, 0.93), "shaft": 0.085,
+        "arms": ((0.061, 0), (0.054, 0)), "drops": (0.026, 0), "skin": (112, 103, 90), "hair": (46, 32, 24), "hand": (0.90, 0.008, 0.0155), "shoes": (0.93, 0.93), "shaft": 0.085,
         "looks": {"trousers": ((38, 40, 50), "denim"), "vest": ((112, 104, 92), "plain"), "knit": ((82, 72, 60), "knit"), "shoe": ((52, 46, 42), "leather")},
         "layers": [Layer("skin", flesh, k=0.020), Layer("trousers", trousers, wrinkle=0.006, k=0.012), Layer("vest", vest, wrinkle=0.005),
                    Layer("knit", knit + edge, [Opening(0.92, 0.080, 1.40, 0.062, 0.0)], wrinkle=0.009),
@@ -1604,22 +1640,22 @@ def walker_female_a(rng):
 def walker_female_b(rng):
     """A summer dress, torn and stiff with dirt; bare arms and legs, one shoe, hair in a coming-down knot."""
     trunk = [(y, wide - 0.004, deep - 0.002, z) for y, wide, deep, z in WOMAN]
-    flesh = [Loft(trunk)] + shoulders(-0.004, 0.032, -1, 0.024) + chest(0.041, z=0.068)
-    drop = lambda s: 0.024 if s == -1 else 0.0
+    flesh = [Loft(trunk)] + shoulders(-0.004, 0.032, -1, 0.032) + chest(0.041, z=0.068)
+    drop = lambda s: 0.032 if s == -1 else -HUNCH
     flesh += both(lambda side, s: arm_flesh(side, s, (0.041, 0.034, 0.028, 0.030, 0.0155), drop=drop(s)) + leg_flesh(side, s, (0.076, 0.047, 0.048, 0.026)))
-    dress = [grown(trunk, [(1.0, 0.012), (1.1, 0.008), (1.5, 0.008)], 1.000, 1.455)] + shoulders(-0.004, 0.039, -1, 0.024) + chest(0.048, z=0.068)
+    dress = [grown(trunk, [(1.0, 0.012), (1.1, 0.008), (1.5, 0.008)], 1.000, 1.455)] + shoulders(-0.004, 0.039, -1, 0.032) + chest(0.048, z=0.068)
     dress += [grown(trunk, 0.004, 0.880, 1.010)] + both(lambda side, s: trouser_leg(side, s, (0.081, 0.06, 0.066), 0.70))  # a slip under the skirt
-    dress += sleeve("Left", 1, (0.050, 0.05, 0.05, 0.054), 0.42, ragged=0.02) + sleeve("Right", -1, (0.050, 0.05, 0.05, 0.053), 0.22, drop=0.024, ragged=0.03)
+    dress += sleeve("Left", 1, (0.050, 0.05, 0.05, 0.054), 0.42, drop=-HUNCH, ragged=0.02) + sleeve("Right", -1, (0.050, 0.05, 0.05, 0.053), 0.22, drop=0.032, ragged=0.03)
     belt = [grown(trunk, 0.016, 1.090, 1.130)]
     arm = AT["LeftForeArm"] + (AT["LeftHand"] - AT["LeftForeArm"]) * 0.40
     return {
-        "arms": ((0.044, 0), (0.049, 0)), "skin": (108, 101, 92), "hair": (74, 60, 40), "hand": (0.90, 0.012), "shoes": (None, 0.93), "shaft": 0.075,
+        "arms": ((0.044, 0), (0.049, 0)), "drops": (0, 0.028), "skin": (108, 101, 92), "hair": (74, 60, 40), "hand": (0.90, 0.012, 0.0155), "shoes": (None, 0.93), "shaft": 0.075,
         "looks": {"dress": ((78, 40, 40), "plain"), "belt": ((40, 30, 26), "leather"), "shoe": ((58, 44, 38), "leather")},
         "layers": [Layer("skin", flesh, k=0.020), Layer("dress", dress, [Ball("Trunk", (0, 1.475, 0.070), (0.062, 0.060, 0.060))], wrinkle=0.006), Layer("belt", belt)],
         "wounds": Wounds([Ball("LeftForeArm", arm + (0.022, 0, 0.014), (0.026, 0.055, 0.026)), Ball("RightLeg", (-0.125, 0.36, 0.030), (0.030, 0.060, 0.032)), Ball("Trunk", (-0.105, 1.395, 0.062), (0.045, 0.042, 0.040))],
                          [Layer("bone", [Cone("LeftForeArm", arm + (-0.012, 0.062, 0.004), arm + (0.017, -0.062, 0.004), 0.0095)], k=0.004)]),
         "drape": ("dress", dict(rings=[(1.095, 0.124, 0.090, -0.005), (1.000, 0.172, 0.126, -0.012), (0.880, 0.196, 0.148, -0.014), (0.740, 0.214, 0.166, -0.014), (0.560, 0.236, 0.186, -0.014)],
-                                around=26, ragged=0.030, tears=((0.7, 0.17, 0.28), (3.6, 0.10, 0.22)), flutes=0.085)),
+                                around=26, thick=0.020, ragged=0.030, tears=((0.7, 0.17, 0.28), (3.6, 0.10, 0.22)), flutes=0.085)),
         "face": FACE | {"wide": 1.0, "long": -0.004, "brow": 0.0105, "cheek": 0.0175, "hollow": 1.0, "nose": 0.8, "nose_x": -0.003, "jaw": 0.96, "chin": 0.0135, "open": 11, "mouth": 0.025, "neck": 0.040, "ears": 0.85,
                         "wounds": (((-0.052, 1.640, 0.074), (0.026, 0.030, 0.026)),)},
         "locks": locks(0.010, [([(0.03, 1.76, -0.07), (0.02, 1.775, -0.125), (-0.005, 1.745, -0.135)], 0.046), ([(0.04, 1.80, 0.02), (0.080, 1.735, 0.045), (0.084, 1.630, 0.036), (0.078, 1.555, 0.048)], 0.017),
@@ -1630,19 +1666,19 @@ def walker_female_b(rng):
 
 def brute_male(rng):
     """All back, neck and arms on short thick legs; the vest has burst and hangs from one shoulder."""
-    trunk = [(0.830, 0.130, 0.115, -0.010), (0.920, 0.178, 0.142, -0.002), (1.030, 0.186, 0.158, 0.006), (1.140, 0.190, 0.158, 0.000), (1.250, 0.198, 0.160, -0.014),
+    trunk = [(0.830, 0.166, 0.134, -0.010), (0.920, 0.178, 0.142, -0.002), (1.030, 0.186, 0.158, 0.006), (1.140, 0.190, 0.158, 0.000), (1.250, 0.198, 0.160, -0.014),
              (1.340, 0.205, 0.164, -0.028), (1.420, 0.205, 0.146, -0.040), (1.500, 0.150, 0.108, -0.045), (1.560, 0.092, 0.080, -0.036)]
     hump = [Ball("Spine2", (0.05, 1.430, -0.125), (0.130, 0.105, 0.075)), Ball("Spine2", (-0.075, 1.415, -0.115), (0.110, 0.095, 0.070))]
     slope = both(lambda side, s: [Cone(side + "Shoulder", (s * 0.060, 1.545, -0.035), (s * 0.200, 1.475, -0.022), 0.060, 0.074)])
     pecs = both(lambda side, s: [Ball("Trunk", (s * 0.080, 1.350, 0.098), (0.084, 0.064, 0.046))])
-    arms = arm_flesh("Left", 1, (0.092, 0.080, 0.062, 0.078, 0.032), out=0.050) + arm_flesh("Right", -1, (0.100, 0.092, 0.070, 0.090, 0.034), out=0.058)
-    flesh = [Loft(trunk)] + hump + slope + pecs + arms + both(lambda side, s: leg_flesh(side, s, (0.098, 0.066, 0.070, 0.044)))
-    trousers = [grown(trunk, 0.010, 0.840, 1.010)] + both(lambda side, s: trouser_leg(side, s, (0.112, 0.090, 0.084), 0.20 if s == 1 else 0.13, 0.05))
-    vest = [grown(trunk, [(0.90, 0.024), (1.0, 0.018), (1.4, 0.011)], 0.900, 1.400, ragged=0.06)] + [Ball("Trunk", s.c, s.r + 0.010) for s in pecs] + [Strap([Loft(trunk)] + hump + slope + pecs, 0.034, 0.082, 0.142, 1.36, 0.013)]
+    arms = arm_flesh("Left", 1, (0.092, 0.080, 0.062, 0.078, 0.039), out=0.050) + arm_flesh("Right", -1, (0.100, 0.092, 0.070, 0.090, 0.043), out=0.058)
+    flesh = [Loft(trunk)] + hump + slope + pecs + arms + both(lambda side, s: leg_flesh(side, s, (0.108, 0.074, 0.078, 0.044)))
+    trousers = [grown(trunk, 0.010, 0.840, 1.010)] + both(lambda side, s: trouser_leg(side, s, (0.132, 0.106, 0.104), 0.17 if s == 1 else 0.11, 0.05))
+    vest = [grown(trunk, [(0.83, 0.052), (0.92, 0.040), (1.0, 0.020), (1.4, 0.011)], 0.865, 1.400, ragged=0.06)] + [Ball("Trunk", s.c, s.r + 0.010) for s in pecs] + [Strap([Loft(trunk)] + hump + slope + pecs, 0.034, 0.082, 0.142, 1.36, 0.013)]
     vest += [Ball("Trunk", s.c, s.r + 0.009) for s in hump]
     tears = [Ball("Trunk", (-0.150, 1.330, 0.130), (0.115, 0.100, 0.110)), Ball("Trunk", (-0.100, 1.440, -0.170), (0.130, 0.095, 0.100)), Ball("Trunk", (0.130, 1.050, 0.140), (0.060, 0.050, 0.070))]
     return {
-        "arms": ((0.086, 0.050), (0.096, 0.058)), "skin": (90, 76, 67), "hair": (30, 26, 24), "hand": (1.60, 0.012), "shoes": (1.22, 1.22), "shaft": 0.19,
+        "arms": ((0.086, 0.050), (0.096, 0.058)), "skin": (90, 76, 67), "hair": (30, 26, 24), "hand": (1.95, 0.012, 0.039, 0.043), "shoes": (1.22, 1.22), "shaft": 0.19,
         "looks": {"trousers": ((52, 50, 40), "work"), "vest": ((60, 62, 63), "plain"), "shoe": ((34, 29, 25), "leather")},
         "layers": [Layer("skin", flesh, k=0.034), Layer("trousers", trousers, wrinkle=0.011, k=0.014), Layer("vest", vest, tears, wrinkle=0.007),
                    Layer("skin", [Cone("Neck", (0, 1.50, -0.030), (0, 1.60, -0.012), 0.088, 0.076)])],
@@ -1661,15 +1697,15 @@ def brute_female(rng):
     hump = [Ball("Spine2", (0.0, 1.400, -0.130), (0.150, 0.135, 0.090))]
     slope = both(lambda side, s: [Cone(side + "Shoulder", (s * 0.050, 1.520, -0.035), (s * 0.190, 1.440, -0.020), 0.054, 0.062)])
     bust = chest(0.082, 1.285, 0.088, 0.098)
-    arms = arm_flesh("Left", 1, (0.092, 0.094, 0.076, 0.094, 0.028), out=0.060) + arm_flesh("Right", -1, (0.072, 0.064, 0.050, 0.062, 0.027), out=0.034)
-    flesh = [Loft(trunk)] + hump + slope + bust + arms + both(lambda side, s: leg_flesh(side, s, (0.108, 0.070, 0.072, 0.042)))
-    trousers = [grown(trunk, 0.008, 0.810, 1.000)] + both(lambda side, s: trouser_leg(side, s, (0.121, 0.092, 0.096), 0.36 if s == 1 else 0.42, 0.06))
-    top = [grown(trunk, [(0.92, 0.020), (1.1, 0.016), (1.5, 0.012)], 0.925, 1.500, ragged=0.07)] + [Ball("Trunk", s.c, s.r + 0.012) for s in hump + bust]
+    arms = arm_flesh("Left", 1, (0.092, 0.094, 0.076, 0.094, 0.038), out=0.060) + arm_flesh("Right", -1, (0.072, 0.064, 0.050, 0.062, 0.034), out=0.034)
+    flesh = [Loft(trunk)] + hump + slope + bust + arms + both(lambda side, s: leg_flesh(side, s, (0.118, 0.080, 0.086, 0.040)))
+    trousers = [grown(trunk, 0.008, 0.810, 1.000)] + both(lambda side, s: trouser_leg(side, s, (0.138, 0.110, 0.112), 0.33 if s == 1 else 0.39, 0.06))
+    top = [grown(trunk, [(0.85, 0.045), (0.92, 0.024), (1.1, 0.016), (1.5, 0.012)], 0.855, 1.500, ragged=0.07)] + [Ball("Trunk", s.c, s.r + 0.012) for s in hump + bust]
     top += both(lambda side, s: [Cone(side + "Shoulder", (s * 0.050, 1.505, -0.035), (s * 0.190, 1.440, -0.020), 0.068, 0.078)])
     top += sleeve("Left", 1, (0.102, 0.10, 0.09, 0.104), 0.34, out=0.060, ragged=0.05) + sleeve("Right", -1, (0.083, 0.078, 0.066, 0.066), 1.45, out=0.034, ragged=0.04)
     tears = [Ball("Trunk", (0.060, 1.420, -0.215), (0.080, 0.130, 0.070)), Ball("Trunk", (-0.170, 0.960, 0.110), (0.080, 0.070, 0.090)), Ball("Trunk", (0, 1.500, 0.060), (0.075, 0.075, 0.070))]
     return {
-        "arms": ((0.098, 0.060), (0.076, 0.034)), "skin": (94, 86, 75), "hair": (40, 30, 26), "hand": (1.38, 0.014), "shoes": (None, 1.10), "shaft": 0.13,
+        "arms": ((0.098, 0.060), (0.076, 0.034)), "skin": (94, 86, 75), "hair": (40, 30, 26), "hand": (1.75, 0.014, 0.038, 0.034), "shoes": (None, 1.10), "shaft": 0.13,
         "looks": {"trousers": ((40, 42, 50), "denim"), "top": ((66, 70, 62), "heavy"), "shoe": ((40, 34, 30), "leather")},
         "layers": [Layer("skin", flesh, k=0.034), Layer("trousers", trousers, wrinkle=0.009, k=0.014), Layer("top", top, tears, wrinkle=0.012),
                    Layer("skin", [Cone("Neck", (0, 1.48, -0.030), (0, 1.58, -0.014), 0.072, 0.062)])],
@@ -1800,6 +1836,9 @@ def paint_person(p, n, tag, body, seed, open_air):
         d = (np.linalg.norm((h - centre) / np.array(r), axis=1) - 1) * min(r)
         c = blend(c, (46, 11, 10), np.clip(1 - d / 0.013, 0, 1) * head)
         c = np.where(((d < 0.0015) & head)[:, None], meat * 0.9, c)
+    if body["locks"]:  # the scalp, should the hair not cover it
+        hair = Layer("hair", *body["locks"], k=0.012).sdf(p)
+        c = blend(c, np.array(body["hair"], float) * 0.7, np.clip((0.004 - hair) / 0.004, 0, 1) * head)
     if body["locks"] is None:  # shaved: a shadow of stubble
         c = blend(c, (44, 38, 34), 0.45 * np.clip((h[:, 1] - 1.725 - 0.6 * np.maximum(h[:, 2], 0) + 0.02 * mid) / 0.02, 0, 1) * head)
 
@@ -1813,7 +1852,7 @@ def paint_person(p, n, tag, body, seed, open_air):
     c[m] = np.array((84, 70, 58)) * (0.6 + 0.6 * mid[m])[:, None]
     # Light from above, kept in the paint: it holds the shapes together in flat light.
     c *= (0.90 + 0.14 * n[:, 1])[:, None]
-    c *= np.where(tag == SOCKET_TAG, 0.75, 0.34 + 0.66 * open_air)[:, None]
+    c *= np.where(tag == SOCKET_TAG, 0.88, 0.34 + 0.66 * open_air)[:, None]
     c[tag == EYE] = (214, 196, 140)
     return np.clip(c, 0, 255).astype(np.uint8)
 
@@ -1837,37 +1876,40 @@ def build_person(name):
     body = PEOPLE[name](rng)
     parts, fields = [], []
 
-    def field_part(sdf, shapes, triangles, voxel, tag, atlas_scale, reach=1.0, arm_slits=()):
+    def field_part(sdf, shapes, triangles, voxel, tag, atlas_scale, reach=1.0, gaps=()):
         lo, hi = box_of(shapes)
-        v, f = mesh_of(sdf, lo, hi, triangles, voxel)
-        parts.append((v, f, np.full(len(f), tag), *even_weights(v, f, shapes, reach, arm_slits), np.full(len(v), atlas_scale)))
+        v, f = mesh_of(sdf, lo, hi, triangles, voxel, tag == LAYER_TAG)
+        parts.append((v, f, np.full(len(f), tag), *even_weights(v, f, shapes, reach, gaps), np.full(len(v), atlas_scale)))
         fields.append((sdf, lo, hi))
 
     layers, wounds = body["layers"], body["wounds"]
-    wounds.gaps = slits(body["arms"])
+    wounds.gaps = slits(body["arms"], 0.35 if "brute" in name else 0.0)
     shapes = [s for l in layers for s in l.adds]
     adds, cuts, _ = face_shapes(body["face"])
     _, _, torn = face_shapes(body["face"])
     head = Layer("skin", adds, cuts + torn, k=0.011)
     field_part(head.sdf, adds, 1650, 0.0042, SKIN_TAG, 2.0)
-    thick, claw = body["hand"]
+    thick, claw, *wrists = body["hand"]
     for side, s in (("Left", 1), ("Right", -1)):
-        hand = Layer("skin", fingers(side, s, thick, claw), k=0.0045)
+        hand = Layer("skin", fingers(side, s, thick, claw, wrists[0 if s == 1 else -1]), k=0.0045)
         field_part(hand.sdf, hand.adds, 560, 0.0028, SKIN_TAG, 1.25)
         size = body["shoes"][0 if s == 1 else 1]
         if size:
-            upper, sole = shoe(side, s, size, body["shaft"])
+            upper, sole, high = shoe(side, s, size, body["shaft"])
             boot = [Layer("shoe", upper, k=0.012), Layer("shoe", sole, k=0.006)]
-            field_part(lambda p, boot=boot: np.minimum(boot[0].sdf(p), boot[1].sdf(p)), upper + sole, 420, 0.0045, SHOE_TAG, 1.0)
+            field_part(lambda p, boot=boot: np.minimum(boot[0].sdf(p), boot[1].sdf(p)), upper + sole, 330 if high else 420, 0.0045, SHOE_TAG, 1.0)
+            if high:
+                field_part(Layer("shoe", high).sdf, high, 90, 0.0045, SHOE_TAG, 1.0)
         else:
-            foot = Layer("skin", bare_foot(side, s, 1.25 if "brute" in name else 1.0), k=0.0035)
-            field_part(foot.sdf, foot.adds, 560, 0.0030, SKIN_TAG, 1.0)
-    # A ball of the same cloth or skin hidden in each shoulder, on the joint itself: it fills the
-    # pinch when the arm is lifted straight up.
-    for side in ("Left", "Right"):
-        ball = Ball(side + "Shoulder", AT[side + "Arm"] + (0, -0.018, -0.002), 0.046 if "brute" in name else 0.029)
-        v, f = mesh_of(ball.sdf, ball.lo, ball.hi, 70, 0.007)
-        parts.append((v, f, np.full(len(f), SOCKET_TAG), np.tile([NAMES.index(ball.bone), 0, 0, 0], (len(v), 1)), np.tile([1.0, 0, 0, 0], (len(v), 1)), np.full(len(v), 0.6)))
+            foot = Layer("skin", bare_foot(side, s, 1.40 if "brute" in name else 1.0), k=0.0025)
+            field_part(foot.sdf, foot.adds, 620, 0.0030, SKIN_TAG, 1.0)
+    # The shoulder's own inside, a little under the skin, that never turns with the arm: when the arm
+    # is lifted the skin round the joint folds in, and this keeps the shoulder round.
+    for side, s, (r, _), drop in zip(("Left", "Right"), (1, -1), body["arms"], body.get("drops", (0, 0))):
+        roll = Cone(side + "Shoulder", AT[side + "Arm"] + (-s * 1.1 * r, 0.12 * r + 0.3 * drop, -0.004), AT[side + "Arm"] + (s * 0.15 * r, -drop / 2, -0.004), 0.80 * r, 0.80 * r - drop / 2)
+        core = lambda p, roll=roll: np.maximum(body_sdf(p, layers, wounds) + 0.007, roll.sdf(p))
+        v, f = mesh_of(core, roll.lo, roll.hi, 130, 0.007)
+        parts.append((v, f, np.full(len(f), SOCKET_TAG), np.tile([NAMES.index(roll.bone), 0, 0, 0], (len(v), 1)), np.tile([1.0, 0, 0, 0], (len(v), 1)), np.full(len(v), 0.8)))
     if body["locks"]:
         hair = Layer("hair", *body["locks"], k=0.012)
         field_part(hair.sdf, hair.adds, 620, 0.0050, LOCKS_TAG, 1.0)
@@ -1881,7 +1923,7 @@ def build_person(name):
 
     # The body itself gets every triangle that is left.
     left = MOST_TRIANGLES - 30 - sum(len(part[1]) for part in parts)
-    field_part(lambda p: body_sdf(p, layers, wounds), shapes, left, VOXEL, LAYER_TAG, 1.0, 1.75 if "brute" in name else 1.0, wounds.gaps[:2])
+    field_part(lambda p: body_sdf(p, layers, wounds), shapes, left, VOXEL, LAYER_TAG, 1.0, 2.0 if "brute" in name else 1.0, wounds.gaps)
 
     start = np.cumsum([0] + [len(part[0]) for part in parts])
     pos, tris, tags, joints, weight, scale = (np.concatenate(a) for a in zip(*parts))
