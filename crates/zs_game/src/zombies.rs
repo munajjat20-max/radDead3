@@ -46,12 +46,12 @@ const BODY_FILES: [&str; 12] = [
     "models/zombies/zombie_walker_male_b.glb", // walker
     "models/zombies/zombie_walker_female_a.glb", // walker
     "models/zombies/zombie_walker_female_b.glb", // walker
-    "models/zombies/zombie_male_d.glb", // sprinter
-    "models/zombies/zombie_female_a.glb", // sprinter
-    "models/zombies/zombie_male_c.glb", // limper
-    "models/zombies/zombie_female_d.glb", // limper
-    "models/zombies/zombie_male_a.glb", // listener
-    "models/zombies/zombie_female_c.glb", // listener
+    "models/zombies/zombie_sprinter_male.glb", // sprinter
+    "models/zombies/zombie_sprinter_female.glb", // sprinter
+    "models/zombies/zombie_limper_male.glb", // limper
+    "models/zombies/zombie_limper_female.glb", // limper
+    "models/zombies/zombie_listener_male.glb", // listener
+    "models/zombies/zombie_listener_female.glb", // listener
     "models/zombies/zombie_brute_male.glb", // brute
     "models/zombies/zombie_brute_female.glb", // brute
 ];
