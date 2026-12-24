@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The island's services: one hospital, three clinics, two police stations, a fire station and
+"""The island's first services: one hospital, three clinics, two police stations, a fire station and
 fuel stations, built with the block generator of `add_blocks.py` and set on a flat road-side
-plot near each place of the concept map.
+plot near each place of the concept map. `add_civic.py` adds the other public buildings.
 
     python tools/add_services.py
 
@@ -13,7 +13,7 @@ import numpy as np
 
 import concept
 from add_blocks import HALF, WOOD, model, save_instances
-from fix_buildings import (INSTANCES, INTERIORS, KIT, ROUTES, SOLIDS, TERRAIN, read_csv, solid_row, to_local,
+from fix_buildings import (INSTANCES, INTERIORS, KIT, ROUTES, SOLIDS, TERRAIN, read_csv, solid_row,
                            to_world, write_csv)
 from glb_edit import Glb, compact
 from grow_island import CELL, GRID, SPAWN, corners, kit_bounds, overlap, sampler
@@ -52,6 +52,14 @@ def porch(m, half, v0, v1, y, colour, thick=0.35, post=0.22, edge=None):
 
 def post_solids(boxes):
     return [(b[0], b[3], b[2], b[5], -0.3, b[4]) for b in boxes]
+
+
+def graft(m, k, u=0.0, v=0.0):
+    """Adds the faces of the model `k` to `m`, moved to (u, v)."""
+    with m.at(u, 0, v):
+        for mat, (pos, _, uv, tones, _) in k.parts.items():
+            for p, t, c in zip(pos, uv, tones):
+                m.quad(mat, p, c[0, :3] / (0.6 + 0.4 * np.clip(p[0, 1] / 1.2, 0, 1)), t)
 
 
 class Room:
@@ -284,10 +292,7 @@ def fuel():
                                  window=(1.0, 1.2, 2.2), margin=1.3)
     back = -4.0    # the kiosk stands behind the pumps
     m = Model()
-    with m.at(0, 0, back):
-        for mat, (pos, _, uv, _, _) in k.parts.items():
-            for p, t, c in zip(pos, uv, k.parts[mat][3]):
-                m.quad(mat, p, c[0, :3] / (0.6 + 0.4 * np.clip(p[0, 1] / 1.2, 0, 1)), t)
+    graft(m, k, 0, back)
     solid = [(u0, u1, v0 + back, v1 + back, y0, y1) for u0, u1, v0, v1, y0, y1 in solid]
     route = [(u, v + back, y) for u, v, y in route[:2]] + [(-1.6, route[2][1] + back, route[2][2])]
     yard(m, 5.8, -1.4, 7.3)
@@ -353,12 +358,15 @@ def wanted():
                ("Svc_fuel", concept.world((385, 425)))])    # City A's outskirts
 
 
-def road_mask():
-    """1 m raster of everything in map_roads.glb (roads, runway, jetties, prison wall)."""
+def road_mask(only=("",)):
+    """1 m raster of map_roads.glb (roads, runway, jetties, prison wall), or of the pieces whose
+    names start with one of `only`."""
     glb = Glb(ROADS)
     mask = np.zeros((int(GRID * CELL) + 1,) * 2, np.uint8)
-    for mesh in glb.doc["meshes"]:
-        for prim in mesh["primitives"]:
+    for node in glb.doc["nodes"]:
+        if not node.get("name", "").startswith(tuple(only)):
+            continue
+        for prim in glb.doc["meshes"][node["mesh"]]["primitives"]:
             attrs, tris = glb.primitive_arrays(prim)
             p = attrs["POSITION"][:, (0, 2)] + SPAWN
             for tri in tris:
@@ -371,6 +379,94 @@ def inside(quad, x, z):
     edges = np.roll(quad, -1, 0) - quad
     side = np.array([e[0] * (z - q[1]) - e[1] * (x - q[0]) for q, e in zip(quad, edges)])
     return (side >= 0).all(0) | (side <= 0).all(0)
+
+
+ROUND = [(k * np.pi / 16, 0.0) for k in range(32)]
+
+
+def find_plots(wants, plots, doors, rows, taken, rough=0.9, house=0.0, ways=lambda place: ROUND, gaps=(2.0, 5.0)):
+    """A flat, dry plot by a road for each (kind, place, needed) of `wants`, as near its place as can
+    be: (kind, x, y, z, yaw, quad, houses that stand on it). `plots` and `doors` give each kind's
+    rectangle and the points inside and outside its door, `taken` the ground that may not be used,
+    `house` how many metres further off is better than losing one more house, `ways` the turns to try
+    and their cost in metres. A kind that is not needed is left out where nothing fits."""
+    heights = np.fromfile(TERRAIN / "terrain_heightfield.bin", "<f4").reshape(GRID, GRID)
+    ground = sampler(heights)
+    mask = road_mask()
+    bounds = kit_bounds()
+    bounds.update({n: (-HALF, HALF, -HALF, HALF) for n in ("Block3_A", "Block5_A")})
+    homes = [(r[1], float(r[2]), float(r[4]), float(r[5])) for r in rows[1:] if r[0] == "B" and r[1] in bounds]
+    home_at = np.array([(h[1], h[2]) for h in homes])
+    home_quads = [corners(x, z, yaw, bounds[n]) for n, x, z, yaw in homes]
+    taken, placed, razed = list(taken), [], set()
+
+    def road_at(x, z):
+        return mask[np.clip(np.round(z + SPAWN[1]).astype(int), 0, len(mask) - 1),
+                    np.clip(np.round(x + SPAWN[0]).astype(int), 0, len(mask) - 1)]
+
+    rows_, cols = np.nonzero(mask[::6, ::6])
+    all_dots = np.stack([cols * 6 - SPAWN[0], rows_ * 6 - SPAWN[1]], 1)
+    for kind, place, needed in wants:
+        u0, u1, v0, v1 = plots[kind]
+        gu, gv = (a.ravel() for a in np.meshgrid(np.arange(u0, u1 + 0.1, 0.8), np.arange(v0, v1 + 0.1, 0.8)))
+        fu, fv = np.meshgrid(np.linspace(u0, u1, 5), np.arange(v1, v1 + 11.0, 1.0))
+        # road points round the mark; the plot's front (+v) is turned to each of them
+        dots = all_dots[np.linalg.norm(all_dots - place, axis=1) < 260]
+        turns = np.array([(yaw, cost, gap) for yaw, cost in ways(place) for gap in gaps])
+        yaw, cost, gap = (np.tile(turns[:, k], len(dots)) for k in range(3))
+        x, z = to_world(np.repeat(dots[:, 0], len(turns)), np.repeat(dots[:, 1], len(turns)), yaw, 0.0, -(v1 + gap))
+        far = np.hypot(x - place[0], z - place[1]) + cost
+        # most of them stand on a road or away from one: out with those first
+        some = slice(None, None, max(1, len(gu) // 24))
+        keep = ~road_at(*to_world(x[:, None], z[:, None], yaw[:, None], gu[some], gv[some])).any(1)
+        far, x, z, yaw = (a[keep] for a in (far, x, z, yaw))
+        keep = road_at(*to_world(x[:, None, None], z[:, None, None], yaw[:, None, None], fu, fv)).any(1).all(1)
+        far, x, z, yaw = (a[keep] for a in (far, x, z, yaw))
+        best = (np.inf,)
+        for score, x, z, yaw in sorted(zip(far.tolist(), x.tolist(), z.tolist(), yaw.tolist())):
+            if score >= best[0]:
+                break
+            wx, wz = to_world(x, z, yaw, gu, gv)
+            if road_at(wx, wz).any():
+                continue
+            g = ground(wx, wz)
+            if g.min() < 0.8 or g.max() - g.min() > rough:
+                continue
+            y = float(g.max())
+            door = ground(*to_world(x, z, yaw, *np.array(doors[kind], float).T))
+            if y - float(door.min()) > 0.28:
+                continue
+            quad = corners(x, z, yaw, plots[kind])
+            if any(overlap(quad, q) for q in taken):
+                continue
+            lost = [k for k in np.nonzero(np.linalg.norm(home_at - (x, z), axis=1) < 32)[0]
+                    if k not in razed and overlap(quad, home_quads[k])]
+            if any(homes[k][0].startswith("Block") for k in lost):
+                continue
+            if score + house * len(lost) < best[0]:
+                best = (score + house * len(lost), kind, x, y, z, yaw, quad, lost)
+        if len(best) == 1:
+            if needed:
+                raise SystemExit(f"no plot for {kind} near {np.round(place)}")
+            print(f"no plot for {kind} near {np.round(place)}: left out")
+            continue
+        taken.append(best[6])
+        razed.update(best[7])
+        placed.append((*best[1:7], [home_quads[k] for k in best[7]]))
+        print(f"{kind} {np.hypot(best[2] - place[0], best[4] - place[1]):.0f} m from its mark, at {best[2]:.0f},{best[4]:.0f}, {len(best[7])} houses gone")
+    return placed
+
+
+def clear_plots(placed, rows, solids, rooms, routes):
+    """All four tables without what stood on the plots and in the houses that went."""
+    quads = [q for p in placed for q in [p[5], *p[6]]]
+
+    def left(table, columns):
+        xz = np.array([[float(r[c]) for c in columns] for r in table[1:]])
+        gone = np.logical_or.reduce([inside(q, xz[:, 0], xz[:, 1]) for q in quads])
+        return [table[0]] + [r for r, g in zip(table[1:], gone) if not g]
+
+    return left(rows, (2, 4)), left(solids, (0, 1)), left(rooms, (0, 1)), left(routes, (1, 2))
 
 
 def main():
@@ -390,74 +486,12 @@ def main():
 
     heights = np.fromfile(TERRAIN / "terrain_heightfield.bin", "<f4").reshape(GRID, GRID)
     ground = sampler(heights)
-    mask = road_mask()
-    bounds = kit_bounds()
-    bounds.update({n: (-HALF, HALF, -HALF, HALF) for n in ("Block3_A", "Block5_A")})
-    homes = [(r[1], float(r[2]), float(r[4]), float(r[5])) for r in rows[1:] if r[0] == "B" and r[1] in bounds]
-    home_at = np.array([(h[1], h[2]) for h in homes])
-    home_quads = [corners(x, z, yaw, bounds[n]) for n, x, z, yaw in homes]
-    taken, placed = list(reserved_quads()), []
-
-    def road_at(x, z):
-        return mask[np.clip(np.round(z + SPAWN[1]).astype(int), 0, len(mask) - 1),
-                    np.clip(np.round(x + SPAWN[0]).astype(int), 0, len(mask) - 1)]
-
-    for kind, place in wanted():
-        u0, u1, v0, v1 = made[kind][2]
-        gu, gv = (a.ravel() for a in np.meshgrid(np.arange(u0, u1 + 0.1, 0.8), np.arange(v0, v1 + 0.1, 0.8)))
-        # road points round the mark; the plot's front (+v) is turned to each of them
-        rows_, cols = np.nonzero(mask[::6, ::6])
-        dots = np.stack([cols * 6 - SPAWN[0], rows_ * 6 - SPAWN[1]], 1)
-        dots = dots[np.linalg.norm(dots - place, axis=1) < 260]
-        tries = []
-        for px, pz in dots:
-            for yaw in np.arange(32) * np.pi / 16:
-                for gap in (2.0, 5.0):
-                    x, z = to_world(px, pz, yaw, 0.0, -(v1 + gap))
-                    tries.append((np.hypot(x - place[0], z - place[1]), x, z, yaw))
-        for score, x, z, yaw in sorted(tries):
-            wx, wz = to_world(x, z, yaw, gu, gv)
-            if road_at(wx, wz).any():
-                continue
-            # the road runs along the whole front, so the plot faces it
-            fu, fv = np.meshgrid(np.linspace(u0, u1, 5), np.arange(v1, v1 + 11.0, 1.0))
-            if not road_at(*to_world(x, z, yaw, fu, fv)).any(0).all():
-                continue
-            g = ground(wx, wz)
-            if g.min() < 0.8 or g.max() - g.min() > 0.9:
-                continue
-            y = float(g.max())
-            door = ground(*to_world(x, z, yaw, np.array([0.0, 0.0]), np.array([made[kind][1][0][1], made[kind][1][0][1] - 1])))
-            if y - float(door.min()) > 0.28:
-                continue
-            quad = corners(x, z, yaw, (u0, u1, v0, v1))
-            if any(overlap(quad, q) for q in taken):
-                continue
-            lost = [k for k in np.nonzero(np.linalg.norm(home_at - (x, z), axis=1) < 30)[0]
-                    if overlap(quad, home_quads[k])]
-            if any(homes[k][0].startswith("Block") for k in lost):
-                continue
-            break
-        else:
-            raise SystemExit(f"no plot for {kind} near {np.round(place)}")
-        taken.append(quad)
-        placed.append((kind, x, y, z, yaw, quad, [home_quads[k] for k in lost]))
-
-    # clear the plots
-    solids, rooms, routes = read_csv(SOLIDS), read_csv(INTERIORS), read_csv(ROUTES)
-    numbers = np.array(solids[1:], float)
-    quads = [q for p in placed for q in [p[5], *p[6]]]
-
-    def gone(xz):
-        xz = np.asarray(xz, float)
-        return np.logical_or.reduce([inside(q, xz[:, 0], xz[:, 1]) for q in quads])
-
-    dead_rows = gone([(r[2], r[4]) for r in rows[1:]])
-    dead_solids = gone(numbers[:, :2])
-    rows = [rows[0]] + [r for r, d in zip(rows[1:], dead_rows) if not d]
-    rooms = [rooms[0]] + [r for r, d in zip(rooms[1:], gone([r[:2] for r in rooms[1:]])) if not d]
-    routes = [routes[0]] + [r for r, d in zip(routes[1:], gone([r[1:3] for r in routes[1:]])) if not d]
-    solids = [solids[0]] + [r for r, d in zip(solids[1:], dead_solids) if not d]
+    placed = find_plots([(kind, place, True) for kind, place in wanted()], {k: m[2] for k, m in made.items()},
+                        {k: [(0.0, m[1][0][1]), (0.0, m[1][0][1] - 1)] for k, m in made.items()}, rows, reserved_quads())
+    before = len(rows)
+    numbers = np.array(read_csv(SOLIDS)[1:], float)
+    rows, solids, rooms, routes = clear_plots(placed, rows, read_csv(SOLIDS), read_csv(INTERIORS), read_csv(ROUTES))
+    cleared = before - len(rows)
 
     car = next(r for r in rows[1:] if r[0] == "C" and r[1] == "Car_A")
     car_boxes = numbers[np.hypot(numbers[:, 0] - float(car[2]), numbers[:, 1] - float(car[4])) < 0.6]
@@ -489,10 +523,7 @@ def main():
     names = [r[1] for r in rows[1:]]
     count = {k: names.count(k) for k in made}
     assert count == {"Svc_hospital": 1, "Svc_clinic": 3, "Svc_police": 2, "Svc_fire": 1, "Svc_fuel": 7}, count
-    for kind, place in zip((w[0] for w in wanted()), (w[1] for w in wanted())):
-        off = min(np.hypot(p[1] - place[0], p[3] - place[1]) for p in placed if p[0] == kind)
-        print(f"{kind} {off:.0f} m from its mark")
-    print(f"cleared {int(dead_rows.sum())} instances, {sum(len(p[6]) for p in placed)} houses; {count}")
+    print(f"cleared {cleared} instances, {sum(len(p[6]) for p in placed)} houses; {count}")
 
 
 if __name__ == "__main__":

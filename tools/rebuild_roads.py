@@ -607,7 +607,8 @@ def check(parts):
 
 
 def write(glb, parts):
-    """Replaces every node of the road file with the new pieces, cut into 128 m chunks."""
+    """Replaces every node of the road file with the new pieces, cut into 128 m chunks. A piece's
+    material is an index, or (name in the chunk's mesh, index)."""
     doc = glb.doc
     doc["nodes"], doc["meshes"] = [], []
     doc["scenes"] = [{"nodes": []}]
@@ -616,9 +617,10 @@ def write(glb, parts):
     chunks = {}
     for pts, tris, m, uv in parts:
         mid = pts.mean(0)
-        key = (int(np.floor(mid[0] / CHUNK)), int(np.floor(mid[1] / CHUNK)), m)
+        kind, m = m if isinstance(m, tuple) else ("hw" if m == 0 else "st", m)
+        key = (int(np.floor(mid[0] / CHUNK)), int(np.floor(mid[1] / CHUNK)), kind, m)
         chunks.setdefault(key, []).append((pts, tris, uv))
-    for (cx, cz, m), pieces in sorted(chunks.items()):
+    for (cx, cz, kind, m), pieces in sorted(chunks.items()):
         pos, idx, uvs, base = [], [], [], 0
         for pts, tris, uv in pieces:
             y = surface(pts[:, 0], pts[:, 1])
@@ -643,7 +645,10 @@ def write(glb, parts):
                 idx[k] = t[[0, 2, 1]]
         prim = {"attributes": {}, "material": m}
         glb.set_primitive(prim, {"POSITION": pos, "NORMAL": nrm, "TEXCOORD_0": uv}, idx)
-        name = f"road_{'hw' if m == 0 else 'st'}_{cx}_{cz}"
+        name = f"road_{kind}_{cx}_{cz}"
+        if doc["meshes"] and doc["meshes"][-1]["name"] == name:
+            doc["meshes"][-1]["primitives"].append(prim)
+            continue
         doc["meshes"].append({"name": name, "primitives": [prim]})
         doc["nodes"].append({"name": name, "mesh": len(doc["meshes"]) - 1})
         doc["scenes"][0]["nodes"].append(len(doc["nodes"]) - 1)

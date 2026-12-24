@@ -130,7 +130,7 @@ Change the script for that step, then rebuild (about 2 minutes). New kit models 
 - The idle gun points at the middle of the screen. Iron sights line up with the view.
 - Pistols: one hand when running, both hands at idle and aim. All other guns: always two hands.
 - Weapon handling follows Roblox TTK. The UMP9 hold is the approved reference.
-- Island layout and names stay: 1 hospital, 3 clinics, 2 police stations, 1 prison.
+- Island layout and names stay: 1 hospital, 3 clinics, 1 prison. Other public buildings (police, fire, bus, school, town hall and so on) grow with each settlement (`tools/add_civic.py`, `tools/bus_stops.py`; Wans, 24 Dec 2026).
 - The app stays under 700 MB. It must run on a OnePlus Ace 6T and a OnePlus Pad 3.
 - Public repo: credit every asset in `CREDITS.md` and `credits.rs`, and only use licences that allow it.
 - Never create a folder called "Claude outputs" in the repo.

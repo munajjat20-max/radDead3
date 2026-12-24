@@ -13,11 +13,13 @@ use std::time::{Duration, Instant};
 
 use bevy::{
     gltf::{Gltf, GltfMesh, GltfNode},
+    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     pbr::{DistanceFog, FogFalloff, NotShadowCaster},
     prelude::*,
     render::{
         mesh::{Indices, MeshVertexAttribute, PrimitiveTopology, VertexAttributeValues, VertexFormat},
         render_asset::RenderAssetUsages,
+        render_resource::TextureFormat,
     },
     tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future},
 };
@@ -475,6 +477,44 @@ fn add_fog(mut commands: Commands, cameras: Query<Entity, Added<PlayerCamera>>) 
 ///
 /// The roads (`tools/rebuild_roads.py`) lie a few centimetres over the drawn terrain everywhere
 /// and every junction is one surface, so nothing needs pulling toward the camera to stay on top.
+/// Smaller copies of a road picture, read with a sampler that looks along the road: without them the
+/// painted lines crumble into flicker a few metres off. Pictures are as wide and high as powers of two.
+fn add_mipmaps(image: &mut Image) {
+    let size = image.texture_descriptor.size;
+    let levels = size.width.max(size.height).ilog2() + 1;
+    if image.texture_descriptor.mip_level_count == levels || image.texture_descriptor.format != TextureFormat::Rgba8UnormSrgb {
+        return;
+    }
+    let Some(data) = image.data.as_mut() else {
+        return;
+    };
+    let (mut w, mut h, mut start) = (size.width as usize, size.height as usize, 0);
+    while w > 1 || h > 1 {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..4 {
+                    let at = |dx: usize, dy: usize| {
+                        let (px, py) = ((2 * x + dx).min(w - 1), (2 * y + dy).min(h - 1));
+                        u32::from(data[start + (py * w + px) * 4 + c])
+                    };
+                    let mean = (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4;
+                    data.push(mean as u8);
+                }
+            }
+        }
+        start += w * h * 4;
+        (w, h) = (nw, nh);
+    }
+    image.texture_descriptor.mip_level_count = levels;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        anisotropy_clamp: 8,
+        ..ImageSamplerDescriptor::linear()
+    });
+}
+
 fn spawn_roads(
     mut commands: Commands,
     mut roads: ResMut<RoadsGltf>,
@@ -482,6 +522,7 @@ fn spawn_roads(
     nodes: Res<Assets<GltfNode>>,
     gltf_meshes: Res<Assets<GltfMesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let _span = crate::perf::span("map_spawn_roads");
     if roads.1 {
@@ -499,8 +540,31 @@ fn spawn_roads(
             let material = p.material.clone().unwrap_or_default();
             if let Some(m) = materials.get_mut(&material) {
                 m.perceptual_roughness = 0.95;
+                if let Some(image) = m.base_color_texture.as_ref().and_then(|t| images.get_mut(t)) {
+                    add_mipmaps(image);
+                }
             }
             commands.spawn((Mesh3d(p.mesh.clone()), MeshMaterial3d(material), NotShadowCaster));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::render::render_resource::{Extent3d, TextureDimension};
+
+    use super::*;
+
+    #[test]
+    fn a_road_picture_gets_every_smaller_copy() {
+        let texels = [[0u8; 4], [100; 4], [200; 4], [100; 4], [40; 4], [40; 4], [40; 4], [40; 4]].concat();
+        let size = Extent3d { width: 4, height: 2, depth_or_array_layers: 1 };
+        let mut image = Image::new(size, TextureDimension::D2, texels, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
+        add_mipmaps(&mut image);
+        add_mipmaps(&mut image);
+        assert_eq!(image.texture_descriptor.mip_level_count, 3);
+        let data = image.data.expect("kept");
+        assert_eq!(data.len(), (8 + 2 + 1) * 4);
+        assert_eq!((data[32], data[36], data[40]), (45, 95, 70));
     }
 }

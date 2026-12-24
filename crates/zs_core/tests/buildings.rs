@@ -132,3 +132,61 @@ fn every_building_floor_is_open_ground_for_the_zombies_too() {
         assert!(arena.is_walkable(at, 0.35), "{} at {:?}: the room inside the door is blocked", route.name, route.at);
     }
 }
+
+/// Every placed thing: its kit model and where it stands.
+fn instances() -> Vec<(String, Vec2)> {
+    let text = std::fs::read_to_string(asset("map_instances.csv")).expect("instances");
+    text.lines()
+        .skip(1)
+        .map(|line| {
+            let f: Vec<&str> = line.split(',').collect();
+            (f[1].to_string(), Vec2::new(f[2].parse().expect("x"), f[4].parse().expect("z")))
+        })
+        .collect()
+}
+
+#[test]
+fn the_island_has_its_public_buildings_and_every_one_can_be_entered() {
+    let (instances, routes) = (instances(), routes());
+    let count = |name: &str| instances.iter().filter(|(n, _)| n == name).count();
+    assert_eq!(count("Svc_hospital"), 1);
+    assert_eq!(count("Svc_clinic"), 3);
+    assert!(count("Svc_police") >= 3 && count("Svc_police_post") >= 1, "both kinds of police station");
+    assert!(count("Svc_fire") >= 2 && count("Svc_fire_post") >= 1, "both kinds of fire station");
+    for kind in ["bus_station", "school", "town_hall", "post_office", "library", "supermarket", "substation", "waterworks", "fuel"] {
+        assert!(count(&format!("Svc_{kind}")) >= 1, "no {kind}");
+    }
+    for (name, at) in instances.iter().filter(|(n, _)| n.starts_with("Svc_")) {
+        // The walk above takes each of these routes.
+        let route = routes.iter().find(|r| r.name == *name && r.at.distance(*at) < 0.1);
+        let route = route.unwrap_or_else(|| panic!("no way into {name} at {at:?}"));
+        if ["Svc_hospital", "Svc_school", "Svc_town_hall"].contains(&name.as_str()) {
+            assert!(route.points.iter().any(|p| p.2 > 2.5), "{name} at {at:?}: its stairs are not climbed");
+        }
+    }
+}
+
+#[test]
+fn every_settlement_has_a_bus_stop_with_room_to_stand_at_it() {
+    let arena = island();
+    let instances = instances();
+    let stops: Vec<Vec2> = instances.iter().filter(|(n, _)| n.starts_with("Pr_stop_")).map(|(_, at)| *at).collect();
+    assert!(stops.len() >= 40, "{} bus stops", stops.len());
+    // A settlement is wherever a dozen buildings one can enter stand close together.
+    let homes: Vec<Vec2> = routes().iter().map(|r| r.at).collect();
+    for home in &homes {
+        if homes.iter().filter(|h| h.distance(*home) < 100.0).count() > 12 {
+            let near = stops.iter().map(|s| s.distance(*home)).fold(f32::MAX, f32::min);
+            assert!(near < 300.0, "the nearest bus stop to the house at {home:?} is {near:.0} m away");
+        }
+    }
+    // A stop faces the road, so there is room to stand in front of it.
+    let mut shut = Vec::new();
+    for (name, at) in instances.iter().filter(|(n, _)| n.starts_with("Pr_stop_")) {
+        let open = (0..16).filter(|k| arena.is_walkable(*at + zs_core::math::forward(*k as f32 * std::f32::consts::TAU / 16.0) * 2.0, 0.35)).count();
+        if open < 6 {
+            shut.push(format!("{name} at {at:?}: {open} of 16 ways open"));
+        }
+    }
+    assert!(shut.is_empty(), "{}", shut.join("\n"));
+}

@@ -115,10 +115,10 @@ class Model:
         """A sign or decor cell stretched over four corners (counter-clockwise from the lower left)."""
         if name in SIGNS:
             k = list(SIGNS).index(name)
-            (x, y, w, h), mat = (256 * (k % 2), 32 * (k // 2), 256, 32), "RD_signs"
+            (x, y, w, h), mat, tall = (256 * (k % 2), 32 * (k // 2), 256, 32), "RD_signs", 1024
         else:
-            (x, y, w, h), mat = DECOR[name], "RD_decor"
-        a, b, c, d = (x + 0.7) / 512, (y + 0.7) / 512, (x + w - 0.7) / 512, (y + h - 0.7) / 512
+            (x, y, w, h), mat, tall = DECOR[name], "RD_decor", 512
+        a, b, c, d = (x + 0.7) / 512, (y + 0.7) / tall, (x + w - 0.7) / 512, (y + h - 0.7) / tall
         self.quad(mat, corners, colour, [(a, d), (c, d), (c, b), (a, b)])
 
     def picture(self, name, u, y, v, w, h, facing="+z", colour=(1, 1, 1)):

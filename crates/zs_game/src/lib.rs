@@ -208,7 +208,7 @@ pub fn main() {
             (
                 player::animate_hands,
                 throwables::pose_hands,
-                player::pose_soldier,
+                player::pose_soldier.run_if(vehicles::on_foot),
                 weapons::work_gun,
                 weapons::update_magazines,
                 weapons::drop_magazines,

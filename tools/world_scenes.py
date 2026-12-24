@@ -17,7 +17,7 @@ from add_services import Room
 from fix_buildings import KIT, ROUTES, SOLIDS, read_csv, solid_row, to_local, to_world, write_csv
 from glb_edit import Glb, compact
 from grow_island import FARMHOUSE, corners
-from rework_map import HELIPAD, PLACES, PRISON
+from rework_map import HELIPAD, PLACES, PRISON, box_distance
 from world_kit import DARK, METAL, Model, tint
 from world_landmarks import (BLUE, CONCRETE, GREEN, OLIVE, RED, RUST, SAND, TIMBER, WHITE, YELLOW, container, crates, quarry_plant,
                              sandbags, tent, tube, watchtower)
@@ -216,7 +216,7 @@ def bridge():
     s.put(sedan, 2.6, -10.0, 0.1, BLUE, doors=True)
     s.put(sedan, -2.5, -8.4, -0.1, SOOT, burnt=True)
     s.patch(-1.8, -8.4, 3.4, 5.2, ASH)
-    s.put(sedan, 1.9, -16.2, -0.1, SAND, doors=True)
+    s.put(sedan, 2.57, -16.2, -0.1, SAND)    # any nearer the middle and a long van cannot get through
     s.m.both("wire", -1.4, 0.35, -5.2, 3.6, 0.8)
     s.flat("blood", 0.4, -3.4, 1.8, 2.2)
     s.luggage(0.4, -13.0, 8, 3)
@@ -596,7 +596,8 @@ def main():
     # on the roads
     over_water = lambda x, z: float(island.ground(x, z)) < -0.6
     dry = lambda x, z: float(island.ground(x, z)) > 1.5
-    clear_of = lambda gap: (lambda x, z: dry(x, z) and np.hypot(*(island.built - (x, z)).T).min() > gap)
+    yards = [corners(float(r[2]), float(r[4]), float(r[5]), island.extent(r[1])) for r in island.rows[1:] if r[1].startswith("Svc_")]
+    clear_of = lambda gap: (lambda x, z: dry(x, z) and np.hypot(*(island.built - (x, z)).T).min() > gap and min(box_distance(q, x, z) for q in yards) > gap / 2)
     for name, make, place, ok, area in (
             ("Sc_checkpoint", checkpoint, pixel((250, 584)), clear_of(26), (-12.0, 12.0, -18.0, 21.5)),
             ("Sc_bridge", bridge, pixel((388, 632)), over_water, (-4.2, 4.2, -19.0, 8.0)),

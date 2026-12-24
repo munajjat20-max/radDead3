@@ -2,6 +2,9 @@
 
 Newest first. One or two lines each.
 
+- 2026-12-24: Seven new places on the same island (Riverside, North Moor, South Point, Highcliff, East Farms, West Cove, Eastmoor), the roads to them (`PLACES`, `ROADS` in `tools/rework_map.py`) and painted road lines (`tools/road_lines.py`).
+- 2026-12-25: More public buildings (police, fire, school, library, post office, town hall, bus station and more: `tools/add_civic.py`) and 65 bus stops (`tools/bus_stops.py`). A map rebuild no longer puts grass on roads or lifts beach props.
+- 2026-12-24: Vehicles reworked: springs, tyres, gears, crashes and shoving in `zs_core/src/vehicle.rs` (tests in `tests/vehicles.rs`); 20 shaped models in `zs_game/src/vehicle_mesh/`. Headlamps glow but light nothing. The soldier rides the motorcycles (`fp_rig::ride`, seats in `vehicle_mesh/bike.rs`); both feet stay on the rests when stopped.
 - 2026-12-24: Water works in the game: wading, swimming, diving (crouch) in murky water, air, splashes, sinking things; zombies keep out of deep water. Rules in `zs_core::water` and `movement`, effects in `water_fx.rs`.
 - 2026-12-24: The five river crossings are real bridges (`tools/bridges.py`, `Br_` models). `map_decks.csv` lists the decks; `zs_core/tests/bridges.rs` crosses them all. `make_sounds.py` now makes 254 sounds.
 - 2026-12-24: Four new zombies: crawler, screamer, bloater and riot. Rules in `zs_core/src/{crawl,special}.rs`, shown by `special_zombies.rs`, models by `tools/build_zombies.py`.

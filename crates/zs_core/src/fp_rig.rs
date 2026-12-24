@@ -611,6 +611,53 @@ pub fn solve(input: &RigInput) -> RigOutput {
     }
 }
 
+/// How the soldier sits on a motorcycle, in its frame: y 0 is the road and -z the way it points.
+#[derive(Debug, Clone, Copy)]
+pub struct Ride {
+    pub hips: Vec3,
+    /// How far the back leans forward, in radians. The head stays level.
+    pub lean: f32,
+    /// How far the chest turns left with the bars, in radians.
+    pub turn: f32,
+    /// Where the palms hold the bars, left then right.
+    pub palms: [Pose; 2],
+    /// Left then right.
+    pub feet: [FootGoal; 2],
+}
+
+/// How far the fingers close from loose to a gun's grip to go round a handlebar, which is thicker.
+const ON_BARS: f32 = 0.2;
+
+/// Poses the soldier sitting with both hands on the bars and both feet on their rests.
+pub fn ride(input: &Ride) -> RigOutput {
+    let mut locals = bind_locals();
+    let flat_feet = data::LEGS.map(|leg| Quat::from_array(data::BONES[leg[2]].bind_rotation));
+    // The hips tip half of the lean and the back bends the rest.
+    let hips = Pose::new((Quat::from_rotation_x(-input.lean * 0.5) * locals[data::HIPS]).normalize(), input.hips);
+    locals[data::HIPS] = hips.rotation;
+    let mut globals = forward(&locals, hips);
+    for bone in data::SPINE {
+        let turn = Quat::from_rotation_y(input.turn / 3.0) * Quat::from_rotation_x(-input.lean / 6.0);
+        turn_in_body(&mut locals, &globals, bone, turn);
+        forward_from(&locals, &mut globals, bone);
+    }
+    for bone in [data::NECK, data::HEAD] {
+        turn_in_body(&mut locals, &globals, bone, Quat::from_rotation_x(input.lean * 0.5));
+        forward_from(&locals, &mut globals, bone);
+    }
+    let (mut foot_miss, mut hand_miss) = ([0.0; 2], [0.0; 2]);
+    for side in 0..2 {
+        foot_miss[side] = solve_leg(&mut locals, &mut globals, side, input.feet[side], flat_feet[side]);
+        hand_miss[side] = solve_arm(&mut locals, &mut globals, side, input.palms[side] * hand_in_palm(Grip::Gripping, side));
+        let (open, held) = (Grip::Relaxed.calibration(side), Grip::Gripping.calibration(side));
+        for (k, &bone) in data::FINGERS[side].iter().enumerate() {
+            locals[bone] = Quat::from_array(open.fingers[k]).slerp(Quat::from_array(held.fingers[k]), ON_BARS);
+        }
+    }
+    globals = forward(&locals, hips);
+    RigOutput { locals, globals, hand_miss, foot_miss }
+}
+
 /// Slerps the local rotations of `chain` back toward `before` by `1 - weight`.
 fn blend_chain(locals: &mut [Quat; BONE_COUNT], before: &[Quat; BONE_COUNT], chain: &[usize], weight: f32) {
     if weight >= 1.0 {

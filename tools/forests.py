@@ -107,7 +107,7 @@ def main():
         z = cz + gz.ravel() + rng.uniform(-1.8, 1.8, gx.size)
         inward = radius * (0.7 + 0.3 * noise(x, z, 90.0, 1)) - np.hypot(x - cx, z - cz)
         glade = noise(x, z, 45.0, 2) <= 0.25
-        ok = (inward > 0) & (rng.random(x.size) < np.where(glade, 0.85, np.where(inward < 45, 0.8, 0.62)))
+        ok = (inward > 0) & (rng.random(x.size) < np.where(glade, 0.85, np.where(inward < 45, 0.8, 0.58)))
         ok &= ~np.array([burnt(*q) for q in zip(x, z)]) | (rng.random(x.size) < 0.12)
         h = ground(x, z)
         ok &= (h > 1.2) & (near_road(x, z) == 0) & (built.query(np.c_[x, z])[0] > 10)

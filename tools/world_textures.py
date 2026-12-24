@@ -81,7 +81,8 @@ def sheet_texture(size=256):
     return picture(image * (1 - amount) + np.array([0.33, 0.17, 0.09]) * amount)
 
 
-# Sign cells are 256 by 32 pixels, two columns by sixteen rows: (text, board, letters).
+# Sign cells are 256 by 32 pixels, two columns by thirty-two rows: (text, board, letters). Add new ones at
+# the end: the first sixteen rows are drawn on their own, so what is there stays as it is.
 SIGNS = {
     "hospital": ("CALDER GENERAL HOSPITAL", (196, 194, 184), (128, 22, 18)),
     "emergency": ("EMERGENCY  >", (138, 24, 18), (225, 220, 208)),
@@ -115,6 +116,25 @@ SIGNS = {
     "bank": ("ISLAND SAVINGS BANK", (54, 66, 60), (206, 186, 120)),
     "farm": ("ALIVE HERE  HONK TWICE", (108, 78, 48), (226, 220, 200)),
     "turn": ("TURN BACK", (104, 76, 46), (196, 34, 24)),
+    "police_post": ("VILLAGE POLICE", (26, 40, 74), (222, 220, 208)),
+    "fire_post": ("VOLUNTEER FIRE BRIGADE", (128, 24, 16), (232, 214, 160)),
+    "bus_station": ("CALDER BUS STATION", (30, 72, 84), (226, 222, 204)),
+    "bay_1": ("BAY 1  HARBOUR", (30, 32, 34), (214, 158, 52)),
+    "bay_2": ("BAY 2  CITY", (30, 32, 34), (214, 158, 52)),
+    "bay_3": ("BAY 3  CANCELLED", (30, 32, 34), (190, 60, 40)),
+    "no_bus": ("NO SERVICE", (34, 34, 32), (206, 150, 60)),
+    "tickets": ("TICKETS", (30, 72, 84), (226, 222, 204)),
+    "school": ("CALDER SCHOOL", (58, 40, 34), (226, 206, 156)),
+    "town_hall": ("TOWN HALL", (150, 146, 132), (38, 34, 30)),
+    "post_office": ("POST OFFICE", (124, 28, 22), (230, 208, 142)),
+    "library": ("PUBLIC LIBRARY", (44, 62, 54), (224, 208, 164)),
+    "supermarket": ("GOODMORROW FOODS", (206, 196, 168), (150, 48, 30)),
+    "substation": ("ISLAND ELECTRIC", (52, 62, 66), (222, 190, 80)),
+    "voltage": ("DANGER  HIGH VOLTAGE", (178, 134, 26), (24, 22, 20)),
+    "waterworks": ("CALDER WATER WORKS", (34, 62, 88), (222, 220, 206)),
+    "enquiries": ("ENQUIRIES", (188, 184, 168), (36, 40, 46)),
+    "shelter": ("SHELTER FULL  GO SOUTH", (178, 172, 152), (142, 24, 18)),
+    "boil": ("DO NOT DRINK", (150, 30, 22), (230, 224, 206)),
 }
 
 
@@ -130,20 +150,25 @@ def fitted(draw, text, width, height):
     return font, (x0, y0, x1, y1)
 
 
-def signs_texture():
+def signs_half(signs, seed):
     sheet = Image.new("RGB", (1024, 1024))
     draw = ImageDraw.Draw(sheet)
-    for k, (text, board, letters) in enumerate(SIGNS.values()):
+    for k, (text, board, letters) in enumerate(signs):
         x, y = 512 * (k % 2), 64 * (k // 2)
         draw.rectangle([x, y, x + 511, y + 63], fill=board, outline=tuple(int(c * 0.55) for c in board), width=4)
         font, (x0, y0, x1, y1) = fitted(draw, text, 450, 58)
         draw.text((x + 256 - (x0 + x1) / 2, y + 32 - (y0 + y1) / 2), text, font=font, fill=letters)
     out = np.asarray(sheet.resize((512, 512), Image.LANCZOS), float) / 255
-    rng = np.random.default_rng(14)
+    rng = np.random.default_rng(seed)
     out = out * (1 - 0.5 * clouds(512, rng, 8, 5)[..., None])
     chips = clouds(512, rng, 32, 3) > 0.88
     out[chips] = out[chips] * 0.4 + np.array([0.12, 0.08, 0.06])
-    return picture(out)
+    return out
+
+
+def signs_texture():
+    signs = list(SIGNS.values())
+    return picture(np.concatenate([signs_half(signs[:32], 14), signs_half(signs[32:], 16)]))
 
 
 # Cells of the decor sheet: (x, y, width, height) in pixels of 512.
@@ -157,6 +182,7 @@ DECOR = {
     "fence": (192, 224, 128, 128), "wire": (320, 224, 192, 48), "blood": (320, 272, 96, 96), "hand": (416, 272, 48, 64),
     "papers": (192, 352, 128, 96), "cross_red": (464, 272, 48, 48), "cross_green": (464, 320, 48, 48),
     "helipad": (320, 368, 96, 96), "star": (416, 368, 48, 48), "arrow": (464, 368, 48, 96), "white": (416, 416, 16, 16),
+    "timetable": (192, 448, 48, 64), "bus_stop": (240, 448, 48, 64), "panel": (320, 464, 96, 48), "bookcase": (416, 464, 96, 48),
 }
 
 
@@ -300,6 +326,37 @@ def decor_texture():
     draw.polygon([(x + w / 2, y + 8), (x + w - 14, y + 70), (x + w * 0.62, y + 70), (x + w * 0.62, y + h - 10),
                   (x + w * 0.38, y + h - 10), (x + w * 0.38, y + 70), (x + 14, y + 70)], fill=(196, 192, 176))
     rect("white", (190, 188, 178))
+    x, y, w, h = rect("timetable", (198, 194, 178))
+    draw.rectangle([x, y, x + w - 1, y + 25], fill=(30, 72, 84))
+    write("timetable", ["TIMES"], (226, 222, 204), 0.0, 0.2)
+    for row in range(8):
+        for col in range(4):
+            if (row * 5 + col * 3) % 7:
+                draw.rectangle([x + 8 + col * 21, y + 34 + row * 11, x + 23 + col * 21, y + 38 + row * 11], fill=(66, 64, 60))
+    draw.line([x + 8, y + 100, x + w - 10, y + 40], fill=(150, 28, 22), width=5)    # crossed out
+    x, y, w, h = rect("bus_stop", (30, 72, 84))
+    draw.rectangle([x + 3, y + 3, x + w - 4, y + h - 4], outline=(210, 206, 190), width=3)
+    draw.rounded_rectangle([x + 18, y + 14, x + w - 19, y + 72], 8, fill=(214, 210, 194))
+    draw.rectangle([x + 25, y + 26, x + w - 26, y + 48], fill=(30, 72, 84))
+    for a in (24, w - 34):
+        draw.rectangle([x + a, y + 72, x + a + 9, y + 80], fill=(214, 210, 194))
+        draw.ellipse([x + a, y + 56, x + a + 9, y + 65], fill=(30, 72, 84))
+    write("bus_stop", ["BUS"], (222, 218, 202), 0.66, 0.96)
+    x, y, w, h = rect("panel", (92, 98, 96))
+    for k in range(4):    # switchgear: dials over breakers
+        a = x + 8 + k * 46
+        draw.rectangle([a, y + 6, a + 38, y + h - 8], outline=(52, 56, 56), width=3)
+        draw.ellipse([a + 8, y + 12, a + 30, y + 34], fill=(196, 192, 176), outline=(30, 30, 30), width=2)
+        draw.line([a + 19, y + 24, a + 13 + 5 * k, y + 16], fill=(140, 26, 20), width=2)
+        draw.rectangle([a + 14, y + 48, a + 24, y + 72], fill=(150, 40, 30) if k == 2 else (34, 36, 36))
+    x, y, w, h = rect("bookcase", (26, 20, 16))
+    for shelf in range(3):
+        foot = y + (shelf + 1) * h // 3 - 5
+        for k in range(w // 7):
+            c = [(104, 44, 34), (58, 76, 64), (112, 92, 58), (52, 60, 84), (136, 126, 104), None][(k * 7 + shelf * 5 + k // 4) % 6]
+            if c:
+                draw.rectangle([x + k * 7 + 2, foot - 16 - (k * 5 + shelf) % 8, x + k * 7 + 7, foot - 1], fill=c)
+        draw.rectangle([x, foot, x + w - 1, foot + 4], fill=(84, 58, 38))
     # colour averaged by coverage, so what is cut away leaves no dark rim
     full = np.asarray(image, float).reshape(512, 2, 512, 2, 4) / 255
     alpha = full[..., 3:].mean((1, 3))
@@ -360,7 +417,7 @@ if __name__ == "__main__":
     for i, a in enumerate(boxes):
         assert a[2] <= 512 and a[3] <= 512, "a decor cell leaves the sheet"
         assert all(a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1] for b in boxes[:i]), "decor cells overlap"
-    assert len(SIGNS) <= 32, "the sign sheet is full"
+    assert len(SIGNS) <= 64, "the sign sheet is full"
     for name, make in TEXTURES.items():
         make().save(f"{sys.argv[1]}/{name}.png")
     print("ok")

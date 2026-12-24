@@ -27,7 +27,8 @@ def main():
     soil = cv2.resize(splat[..., :2].astype(np.float32).sum(2) / 255, (SIDE, SIDE))
     ok = (h > 1.2) & (slope < 0.7) & (soil > 0.5)
 
-    taken = cv2.resize(road_mask(), (SIDE, SIDE), interpolation=cv2.INTER_NEAREST)
+    # The road raster is a little larger than the map: cut it, since squeezing it moves the roads.
+    taken = road_mask()[:2 * SIDE, :2 * SIDE].reshape(SIDE, 2, SIDE, 2).max((1, 3))
     for row in np.array(read_csv(SOLIDS)[1:], float):
         cx, cz, hx, hz, yaw = row[:5]
         c, s = np.cos(yaw), np.sin(yaw)

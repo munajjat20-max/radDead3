@@ -4,24 +4,30 @@
 //! Get in with E (DRIVE on a phone). Drive with WASD or the move stick, Space or BRAKE is the
 //! handbrake, drag to look around, E or EXIT to get out once slow.
 //!
-//! shortcut: no engine or crash sounds (there are no audio files for them), and only the vehicle
-//! being driven moves; add both when vehicles get their own sounds and can be knocked about.
+//! Only the driven vehicle and those still rolling from a shove are worked out; the rest stand.
+//!
+//! shortcut: no engine or crash sounds (there are no audio files for them), add them when vehicles
+//! get their own sounds.
 
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::PI;
 
 use bevy::input::mouse::AccumulatedMouseMotion;
+use bevy::pbr::NotShadowCaster;
 use bevy::prelude::*;
-use zs_core::math::{forward, right};
+use bevy::render::view::RenderLayers;
+use zs_core::fp_rig::{self, FootGoal, Ride};
+use zs_core::math::{forward, right, wrap_angle};
 use zs_core::{
     Aim, Arena, Class, Controls, Hit, Noise, PlayerBody, SPECS, Spec, Vec2 as Ground, Vehicle, Zone,
 };
 
-use crate::player::{BodyModel, Player, PlayerCamera, Stance};
+use crate::player::{BodyModel, HeadMesh, Player, PlayerCamera, SHADOW_ONLY_LAYER, SoldierBones, Stance, body_stand, write_bones};
 use crate::player_health::PlayerHealthRes;
 use crate::shared::{ArenaRes, MAX_STEP_SECONDS, NoiseBus, ZombieConfigRes};
 use crate::touch::TouchWalk;
-use crate::vehicle_mesh::{self, SKINS, Skin};
+use crate::vehicle_mesh::{self, SLOTS, Slot};
 use crate::zombies::ZombieBrain;
 
 /// How close to a vehicle's side you must be to get in, in metres.
@@ -32,6 +38,8 @@ const EXIT_SPEED: f32 = 4.0;
 const DRAW_RANGE: f32 = 220.0;
 /// Weight of an average zombie in kg (`Zombie::mass` is relative to it).
 const ZOMBIE_KG: f32 = 70.0;
+/// A moving vehicle can only meet the ones this near, in metres.
+const SHOVE_RANGE: f32 = 25.0;
 /// One blow per zombie in this many seconds.
 const HIT_AGAIN: f32 = 0.6;
 
@@ -41,12 +49,21 @@ pub struct Drivable {
     pub state: Vehicle,
 }
 
+/// A wheel, or the fork of a motorcycle, which steers with its wheel but does not roll.
 #[derive(Component)]
 struct Wheel {
-    front: bool,
+    /// Its place in `Spec::wheel`.
+    index: usize,
     radius: f32,
     spin: f32,
+    rolls: bool,
+    /// Turned round, so that its outer side is outside.
+    turned: bool,
 }
+
+/// The mesh of a vehicle's head or tail lamps.
+#[derive(Component)]
+struct Lamp(Slot);
 
 /// What the player is doing with vehicles.
 #[derive(Resource, Default)]
@@ -70,14 +87,23 @@ pub fn on_foot(driving: Res<Driving>) -> bool {
 /// The shared meshes and materials of every model.
 #[derive(Resource)]
 pub struct VehicleKit {
-    /// Per spec: its body pieces.
-    bodies: Vec<Vec<(Handle<Mesh>, Skin)>>,
-    wheels: Vec<Handle<Mesh>>,
-    hub: Handle<Mesh>,
+    models: Vec<ModelMeshes>,
     paint: Vec<Handle<StandardMaterial>>,
-    shared: [Handle<StandardMaterial>; 6],
+    glass: Handle<StandardMaterial>,
+    detail: Handle<StandardMaterial>,
+    head: [Handle<StandardMaterial>; 2],
+    /// Off, on, and braking.
+    tail: [Handle<StandardMaterial>; 3],
     rust: Handle<StandardMaterial>,
+    /// The plain parts of a wreck.
+    grime: Handle<StandardMaterial>,
     burnt: Handle<StandardMaterial>,
+}
+
+struct ModelMeshes {
+    body: Vec<(Handle<Mesh>, Slot)>,
+    fork: Vec<(Handle<Mesh>, Slot)>,
+    wheel: Handle<Mesh>,
 }
 
 #[derive(Component)]
@@ -92,7 +118,7 @@ impl Plugin for VehiclesPlugin {
             .add_systems(Startup, (park, spawn_line))
             .add_systems(
                 Update,
-                (enter_exit, drive, bump, draw, show_line)
+                (enter_exit, drive, follow, seat_rider, bump, draw, show_line)
                     .chain()
                     .run_if(crate::settings::playing)
                     .after(crate::player::drive_player)
@@ -118,65 +144,100 @@ fn build_kit(
     let none = LinearRgba::BLACK;
     let paint = SPECS
         .iter()
-        .map(|s| material(Color::srgb(s.paint[0], s.paint[1], s.paint[2]), 0.35, 0.5, none))
+        .map(|s| {
+            // Faded: years in the rain.
+            let [r, g, b] = s.paint.map(|c| (c * 0.8 + s.paint.iter().sum::<f32>() / 3.0 * 0.2) * 0.8);
+            material(Color::srgb(r, g, b), 0.5, 0.2, none)
+        })
         .collect();
-    let shared = SKINS.map(|skin| match skin {
-        Skin::Paint => material(Color::WHITE, 0.4, 0.4, none),
-        Skin::Glass => material(Color::srgb(0.05, 0.07, 0.09), 0.08, 0.6, none),
-        Skin::Trim => material(Color::srgb(0.08, 0.08, 0.085), 0.6, 0.3, none),
-        Skin::Tyre => material(Color::srgb(0.025, 0.025, 0.025), 0.95, 0.0, none),
-        Skin::Head => material(Color::srgb(0.9, 0.9, 0.8), 0.2, 0.0, LinearRgba::rgb(0.6, 0.55, 0.4)),
-        Skin::Tail => material(Color::srgb(0.5, 0.02, 0.02), 0.3, 0.0, LinearRgba::rgb(0.25, 0.0, 0.0)),
-    });
-    let rust = material(Color::srgb(0.30, 0.15, 0.08), 0.95, 0.1, none);
-    let burnt = material(Color::srgb(0.055, 0.045, 0.04), 1.0, 0.1, none);
-    let mut bodies = Vec::new();
-    let mut wheels = Vec::new();
-    for spec in SPECS {
-        let parts = vehicle_mesh::body(spec)
-            .into_iter()
-            .zip(SKINS)
-            .filter(|(soup, _)| !soup.is_empty())
-            .map(|(soup, skin)| (meshes.add(soup.mesh()), skin))
-            .collect();
-        bodies.push(parts);
-        let wheel = &vehicle_mesh::wheels(spec)[0];
-        wheels.push(meshes.add(Cylinder::new(wheel.radius, wheel.width)));
+    let glass = material(Color::srgb(0.05, 0.06, 0.07), 0.08, 0.5, none);
+    let detail = material(Color::WHITE, 0.6, 0.35, none);
+    let head = [none, LinearRgba::rgb(3.0, 2.7, 2.0)].map(|glow| material(Color::srgb(0.62, 0.62, 0.58), 0.12, 0.3, glow));
+    let tail = [0.0, 0.35, 4.0].map(|red| material(Color::srgb(0.34, 0.02, 0.02), 0.2, 0.0, LinearRgba::rgb(red, red * 0.03, 0.0)));
+    // With the glass out, the inside of the far side is seen through the windows.
+    let mut shell = |colour| {
+        materials.add(StandardMaterial {
+            base_color: colour,
+            perceptual_roughness: 0.96,
+            metallic: 0.1,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        })
+    };
+    let rust = shell(Color::srgb(0.30, 0.16, 0.09));
+    let grime = shell(Color::srgb(0.62, 0.52, 0.45));
+    let burnt = shell(Color::srgb(0.075, 0.062, 0.055));
+    let models = SPECS
+        .iter()
+        .map(|spec| {
+            let model = vehicle_mesh::model(spec);
+            let mut add = |soups: [vehicle_mesh::Soup; 5]| {
+                soups.into_iter().zip(SLOTS).filter(|(soup, _)| !soup.is_empty()).map(|(soup, slot)| (meshes.add(soup.mesh()), slot)).collect()
+            };
+            let (body, fork) = (add(model.body), add(model.fork));
+            ModelMeshes { body, fork, wheel: meshes.add(model.wheel.mesh()) }
+        })
+        .collect();
+    commands.insert_resource(VehicleKit { models, paint, glass, detail, head, tail, rust, grime, burnt });
+}
+
+/// Meshes in their materials under `parent`. A wreck is one colour and its glass is out.
+fn dress(parent: &mut ChildSpawnerCommands, kit: &VehicleKit, index: usize, parts: &[(Handle<Mesh>, Slot)], wreck: Option<(bool, u32)>) {
+    for (mesh, slot) in parts {
+        let material = match (wreck, slot) {
+            (Some(_), Slot::Glass) => continue,
+            (Some((burnt, _)), Slot::Paint | Slot::Head | Slot::Tail) => {
+                if burnt { &kit.burnt } else { &kit.rust }
+            }
+            (Some(_), Slot::Detail) => &kit.grime,
+            (_, Slot::Paint) => &kit.paint[index],
+            (_, Slot::Glass) => &kit.glass,
+            (_, Slot::Detail) => &kit.detail,
+            (_, Slot::Head) => &kit.head[0],
+            (_, Slot::Tail) => &kit.tail[0],
+        };
+        let mut part = parent.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+        if matches!(slot, Slot::Glass | Slot::Head | Slot::Tail) {
+            part.insert(NotShadowCaster);
+        }
+        if matches!(slot, Slot::Head | Slot::Tail) {
+            part.insert(Lamp(*slot));
+        }
     }
-    let hub = meshes.add(Cuboid::new(0.07, 0.262, 0.26));
-    commands.insert_resource(VehicleKit { bodies, wheels, hub, paint, shared, rust, burnt });
 }
 
 /// The body and wheels of model `index` under `parent`. `wreck` paints it one colour, breaks
 /// the glass out and takes a wheel off.
 fn assemble(parent: &mut ChildSpawnerCommands, kit: &VehicleKit, index: usize, wreck: Option<(bool, u32)>) {
     let spec = &SPECS[index];
-    for (mesh, skin) in &kit.bodies[index] {
-        let material = match (wreck, skin) {
-            (Some(_), Skin::Glass) => continue,
-            (Some((burnt, _)), Skin::Paint | Skin::Head | Skin::Tail) => {
-                if burnt { &kit.burnt } else { &kit.rust }
-            }
-            (None, Skin::Paint) => &kit.paint[index],
-            _ => &kit.shared[*skin as usize],
-        };
-        parent.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
-    }
-    for (n, wheel) in vehicle_mesh::wheels(spec).iter().enumerate() {
+    let model = &kit.models[index];
+    let radius = vehicle_mesh::wheel_radius(spec);
+    dress(parent, kit, index, &model.body, wreck);
+    // A motorcycle's pairs of wheels are one each.
+    let places: &[usize] = if spec.class == Class::Bike { &[0, 2] } else { &[0, 1, 2, 3] };
+    for (n, &place) in places.iter().enumerate() {
+        let at = spec.wheel(place);
+        let wheel = Wheel { index: place, radius, spin: 0.0, rolls: true, turned: at.x < 0.0 };
+        let stand = Transform::from_xyz(at.x, radius, -at.y).with_rotation(wheel.facing(0.0));
+        if place == 0 && !model.fork.is_empty() {
+            parent
+                .spawn((Wheel { rolls: false, ..wheel }, stand, Visibility::default()))
+                .with_children(|fork| dress(fork, kit, index, &model.fork, wreck));
+        }
         if wreck.is_some_and(|(_, seed)| seed as usize % 7 == n) {
             continue;
         }
-        parent
-            .spawn((
-                Wheel { front: wheel.front, radius: wheel.radius, spin: 0.0 },
-                Transform::from_xyz(wheel.across, wheel.radius, -wheel.ahead),
-                Visibility::default(),
-            ))
-            .with_children(|hub| {
-                let flat = Transform::from_rotation(Quat::from_rotation_z(FRAC_PI_2));
-                hub.spawn((Mesh3d(kit.wheels[index].clone()), MeshMaterial3d(kit.shared[Skin::Tyre as usize].clone()), flat));
-                hub.spawn((Mesh3d(kit.hub.clone()), MeshMaterial3d(kit.shared[Skin::Trim as usize].clone()), flat));
-            });
+        parent.spawn((wheel, stand, Mesh3d(model.wheel.clone()), MeshMaterial3d(if wreck.is_some() { kit.grime.clone() } else { kit.detail.clone() })));
+    }
+}
+
+impl Wheel {
+    /// Which way it is turned with the front wheels `steer` radians to the left.
+    fn facing(&self, steer: f32) -> Quat {
+        let steer = if self.index < 2 { steer } else { 0.0 };
+        let out = Quat::from_rotation_y(if self.turned { PI } else { 0.0 });
+        Quat::from_rotation_y(steer) * Quat::from_rotation_x(self.spin) * out
     }
 }
 
@@ -249,12 +310,13 @@ fn park(mut commands: Commands, arena: Res<ArenaRes>, kit: Res<VehicleKit>) {
             spots.push((index, v));
         }
     }
-    for (index, state) in spots {
+    for (index, mut state) in spots {
         let spec = &SPECS[index];
+        state.settle(spec, &arena.0);
         commands
             .spawn((
                 Drivable { spec, state },
-                Transform::from_xyz(state.position.x, arena.0.floor_at(state.position), state.position.y),
+                stance(spec, &state),
                 Visibility::Hidden,
             ))
             .with_children(|parent| assemble(parent, &kit, index, None));
@@ -277,13 +339,19 @@ fn enter_exit(
     mut driving: ResMut<Driving>,
     mut player: Single<&mut Player>,
     cars: Query<(Entity, &Drivable)>,
-    mut body: Query<&mut Visibility, With<BodyModel>>,
+    mut body: Query<(&mut Visibility, &mut Transform), With<BodyModel>>,
+    mut heads: Query<&mut RenderLayers, With<HeadMesh>>,
     mut camera: Single<&mut Projection, With<PlayerCamera>>,
 ) {
     let use_key = keys.just_pressed(KeyCode::KeyE);
-    let mut show_body = |shown: bool| {
-        for mut visibility in &mut body {
+    // A motorcycle shows its rider, head and all; the others hide the driver.
+    let mut show_body = |shown: bool, head: bool| {
+        for (mut visibility, mut place) in &mut body {
             *visibility = if shown { Visibility::Inherited } else { Visibility::Hidden };
+            *place = body_stand();
+        }
+        for mut layers in &mut heads {
+            *layers = RenderLayers::layer(if head { 0 } else { SHADOW_ONLY_LAYER });
         }
     };
     if let Some((entity, spec)) = driving.car {
@@ -302,7 +370,7 @@ fn enter_exit(
         player.body = PlayerBody::new(out, car.state.yaw);
         player.pitch = 0.0;
         driving.car = None;
-        show_body(true);
+        show_body(true, false);
         return;
     }
     let you = player.body.position;
@@ -321,87 +389,208 @@ fn enter_exit(
         if let Projection::Perspective(view) = &mut **camera {
             view.fov = crate::player::FIELD_OF_VIEW_DEGREES.to_radians();
         }
-        show_body(false);
+        let bike = car.spec.class == Class::Bike;
+        show_body(bike, bike);
     }
 }
 
-/// How the camera is swung round the vehicle.
-#[derive(Default)]
-struct Orbit {
-    yaw: f32,
-    idle: f32,
-}
-
+/// Moves the driven vehicle, and those that still roll or slide.
 fn drive(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     walk: Res<TouchWalk>,
-    motion: Res<AccumulatedMouseMotion>,
     arena: Res<ArenaRes>,
     driving: Res<Driving>,
     mut noise: ResMut<NoiseBus>,
     mut noise_clock: Local<f32>,
-    mut orbit: Local<Orbit>,
     mut cars: Query<(Entity, &mut Drivable)>,
-    player: Single<(&mut Player, &mut Transform), Without<PlayerCamera>>,
-    mut camera: Single<&mut Transform, With<PlayerCamera>>,
+    mut ids: Local<Vec<Entity>>,
+    mut near: Local<Vec<(&'static Spec, Cell<Vehicle>)>>,
+    mut awake: Local<Vec<Ground>>,
 ) {
-    let Some((entity, spec)) = driving.car else {
-        *orbit = Orbit::default();
-        return;
-    };
     let dt = time.delta_secs().min(MAX_STEP_SECONDS);
-    // Every other vehicle is a wall to this one.
-    let others: Vec<(&'static Spec, Vehicle)> = cars
-        .iter()
-        .filter(|(e, _)| *e != entity)
-        .map(|(_, c)| (c.spec, c.state))
-        .collect();
-    let Ok((_, mut car)) = cars.get_mut(entity) else {
+    let driven = driving.car.map(|(entity, _)| entity);
+    awake.clear();
+    awake.extend(cars.iter().filter(|(e, c)| driven == Some(*e) || c.state.is_moving()).map(|(_, c)| c.state.position));
+    if awake.is_empty() {
         return;
-    };
+    }
+    ids.clear();
+    near.clear();
+    for (entity, car) in &cars {
+        if awake.iter().any(|at| at.distance(car.state.position) < SHOVE_RANGE) {
+            ids.push(entity);
+            near.push((car.spec, Cell::new(car.state)));
+        }
+    }
     let pressed = |key| f32::from(u8::from(keys.pressed(key)));
-    let controls = Controls {
+    let hands = Controls {
         throttle: (pressed(KeyCode::KeyW) - pressed(KeyCode::KeyS) + walk.0.y).clamp(-1.0, 1.0),
         steer: (pressed(KeyCode::KeyA) - pressed(KeyCode::KeyD) - walk.0.x).clamp(-1.0, 1.0),
         handbrake: keys.pressed(KeyCode::Space),
     };
-    car.state.drive(controls, spec, &arena.0, &others, dt);
-
-    // Engines carry: zombies hear a moving vehicle.
-    *noise_clock += dt;
-    if *noise_clock > 0.5 && car.state.velocity.length() > 1.0 {
-        *noise_clock = 0.0;
-        noise.0.push(Noise { position: car.state.position, radius: 25.0 + car.state.velocity.length() });
+    let nobody = Controls { handbrake: true, ..Controls::default() };
+    for &entity in ids.iter() {
+        // The one in hand comes off the front and goes back on the end: the rest are the others.
+        let (spec, state) = near.remove(0);
+        let mut state = state.get();
+        let mine = driven == Some(entity);
+        if mine || state.is_moving() {
+            state.drive(if mine { hands } else { nobody }, spec, &arena.0, &near, dt);
+        }
+        near.push((spec, Cell::new(state)));
     }
+    for (&entity, (_, state)) in ids.iter().zip(near.iter()) {
+        if let Ok((_, mut car)) = cars.get_mut(entity) {
+            car.state = state.get();
+            // Engines carry: zombies hear a moving vehicle.
+            if driven == Some(entity) {
+                *noise_clock += dt;
+                let speed = car.state.velocity.length();
+                if *noise_clock > 0.5 && speed > 1.0 {
+                    *noise_clock = 0.0;
+                    noise.0.push(Noise { position: car.state.position, radius: 25.0 + speed });
+                }
+            }
+        }
+    }
+}
 
+/// The camera behind the vehicle: it lags a little, so slides, braking and bumps show.
+#[derive(Default)]
+struct Chase {
+    /// How far the player has swung it round, and for how long they have let it be.
+    look: f32,
+    idle: f32,
+    yaw: f32,
+    height: f32,
+    distance: f32,
+    riding: bool,
+}
+
+/// The player rides along (so the world streams in and zombies look for the car), and the camera
+/// follows behind and above.
+fn follow(
+    time: Res<Time>,
+    motion: Res<AccumulatedMouseMotion>,
+    arena: Res<ArenaRes>,
+    driving: Res<Driving>,
+    cars: Query<&Drivable>,
+    mut chase: Local<Chase>,
+    player: Single<(&mut Player, &mut Transform), Without<PlayerCamera>>,
+    mut camera: Single<&mut Transform, With<PlayerCamera>>,
+) {
+    let Some((spec, state)) = driving.car.and_then(|(entity, spec)| Some((spec, cars.get(entity).ok()?.state))) else {
+        chase.riding = false;
+        return;
+    };
+    let dt = time.delta_secs().min(MAX_STEP_SECONDS);
+    let (at, ground, speed) = (state.position, state.height(spec), state.velocity.length());
+    let want = spec.length * 0.8 + 2.6 + speed * 0.045;
+    if !chase.riding {
+        *chase = Chase { yaw: state.yaw, height: ground, distance: want, riding: true, ..default() };
+    }
+    let ease = |rate: f32| 1.0 - (-rate * dt).exp();
     let turned = motion.delta.x * 0.004;
-    orbit.idle = if turned == 0.0 { orbit.idle + dt } else { 0.0 };
-    orbit.yaw -= turned;
-    if orbit.idle > 1.5 && car.state.speed().abs() > 2.0 {
-        orbit.yaw *= (-2.0 * dt).exp();
+    chase.idle = if turned == 0.0 { chase.idle + dt } else { 0.0 };
+    chase.look -= turned;
+    if chase.idle > 1.5 && speed > 2.0 {
+        chase.look -= chase.look * ease(2.0);
     }
+    chase.yaw += wrap_angle(state.yaw - chase.yaw) * ease(6.0);
+    chase.height += (ground - chase.height) * ease(9.0);
+    let yaw = chase.yaw + chase.look;
 
-    // The player rides along (so the world streams in and zombies look for the car), and the
-    // camera follows behind and above.
     let (mut player, mut transform) = player.into_inner();
-    let at = car.state.position;
-    let floor = arena.0.floor_at(at);
     player.body.position = at;
-    player.body.velocity = car.state.velocity;
-    player.body.yaw = car.state.yaw;
-    transform.translation = Vec3::new(at.x, floor, at.y);
-    transform.rotation = Quat::from_rotation_y(car.state.yaw + orbit.yaw);
-    let height = spec.height + 1.3;
-    let want = spec.length * 0.8 + 3.6 + car.state.velocity.length() * 0.04;
-    // Come in close rather than look through a wall.
-    let back = at - forward(car.state.yaw + orbit.yaw) * want;
-    let distance = arena
-        .0
-        .first_obstacle(at, back, floor + 1.4, floor + height)
-        .map_or(want, |(t, _)| (want * t - 0.3).max(1.0));
-    camera.translation = Vec3::new(0.0, height, distance);
-    camera.rotation = Quat::from_rotation_x(-((height - 1.0) / want).atan());
+    player.body.velocity = state.velocity;
+    player.body.yaw = state.yaw;
+    transform.translation = Vec3::new(at.x, chase.height, at.y);
+    transform.rotation = Quat::from_rotation_y(yaw);
+    let height = spec.height + 1.25;
+    // Come in close rather than look through a wall: at once, and out again slowly. The middle
+    // and both edges of the view are tried.
+    let clear = [-0.45, 0.0, 0.45]
+        .into_iter()
+        .filter_map(|side| {
+            let back = at - forward(yaw) * (want + 0.4) + right(yaw) * side;
+            arena.0.first_obstacle(at, back, ground + 1.3, chase.height + height)
+        })
+        .map(|(t, _)| (want + 0.4) * t - 0.4)
+        .fold(want, f32::min)
+        .max(0.8);
+    chase.distance = (chase.distance + (want - chase.distance) * ease(3.0)).min(clear);
+    // Over the hill behind, never in it.
+    let behind = arena.0.footing(at - forward(yaw) * chase.distance);
+    let up = height.max(behind + 0.7 - chase.height);
+    camera.translation = Vec3::new(0.0, up, chase.distance);
+    camera.rotation = Quat::from_rotation_x(-((up - 1.0) / want).atan());
+}
+
+/// How far the hips are above the seat, and the ankles above the soles.
+const HIPS_UP: f32 = 0.12;
+const ANKLE_UP: f32 = 0.103;
+/// How far the ankle is behind the middle of the foot rest, which is under the ball of the foot.
+const ANKLE_BACK: f32 = 0.13;
+/// How far the toes point outward, in radians: it keeps the knees off the tank.
+const TOES_OUT: f32 = 0.26;
+/// How far the hands tip down over the bars, in radians.
+const HANDS_DOWN: f32 = 0.35;
+/// The middle of a held bar from the middle of the right palm: out of it, and toward the fingers.
+const BAR_IN_PALM: Vec3 = Vec3::new(-0.028, 0.0, -0.028);
+
+/// The rider of a motorcycle, with the bars turned `steer` radians to the left.
+fn riding(spec: &Spec, steer: f32) -> Ride {
+    let m3 = |v: Vec3| zs_core::math3::Vec3::new(v.x, v.y, v.z);
+    let place = vehicle_mesh::seating(spec);
+    let axle = Vec3::new(0.0, vehicle_mesh::wheel_radius(spec), -spec.wheelbase / 2.0);
+    let turn = Quat::from_axis_angle(vehicle_mesh::rake(), steer);
+    let palms = [0, 1].map(|side| {
+        let (grip, along) = place.grips[side];
+        let thumb = turn * -along;
+        // In hand space the thumb is +y and the fingers point to -z.
+        let back = (turn * Vec3::new(0.0, HANDS_DOWN.sin(), HANDS_DOWN.cos())).reject_from(thumb).normalize();
+        let hand = Quat::from_mat3(&Mat3::from_cols(thumb.cross(back), thumb, back));
+        let bar = if side == 0 { BAR_IN_PALM * Vec3::new(-1.0, 1.0, 1.0) } else { BAR_IN_PALM };
+        let palm = axle + turn * (grip - axle) - hand * bar;
+        zs_core::math3::Pose::new(zs_core::math3::Quat::from_array(hand.to_array()), m3(palm))
+    });
+    let feet = [-1.0, 1.0].map(|s| FootGoal {
+        ankle: m3(Vec3::new(s * place.apart, place.rest.1 + ANKLE_UP, ANKLE_BACK - place.rest.0)),
+        yaw: -s * TOES_OUT,
+        weight: 1.0,
+    });
+    Ride { hips: m3(Vec3::new(0.0, place.seat.1 + HIPS_UP, -place.seat.0)), lean: place.lean + steer.abs() * 0.2, turn: steer * 0.8, palms, feet }
+}
+
+/// Sits the soldier on the motorcycle being ridden, hands on the bars as they turn.
+fn seat_rider(
+    driving: Res<Driving>,
+    cars: Query<&Drivable>,
+    player: Single<&Transform, (With<Player>, Without<BodyModel>)>,
+    body: Single<(&SoldierBones, &mut Transform), With<BodyModel>>,
+    mut bones: Query<&mut Transform, (Without<Player>, Without<BodyModel>)>,
+) {
+    let Some((entity, spec)) = driving.car.filter(|(_, spec)| spec.class == Class::Bike) else {
+        return;
+    };
+    let Ok(car) = cars.get(entity) else {
+        return;
+    };
+    let (skeleton, mut place) = body.into_inner();
+    // The player's own frame turns with the camera; the rider's with the machine.
+    let machine = stance(spec, &car.state);
+    let turn = player.rotation.inverse();
+    *place = Transform::from_translation(turn * (machine.translation - player.translation)).with_rotation(turn * machine.rotation) * body_stand();
+    let pose = fp_rig::ride(&riding(spec, car.state.steer * spec.lock));
+    write_bones(skeleton, &pose, |bone, turn, at| {
+        if let Ok(mut transform) = bones.get_mut(bone) {
+            transform.rotation = turn;
+            if let Some(at) = at {
+                transform.translation = at;
+            }
+        }
+    });
 }
 
 /// Zombies and vehicles: the driven one runs them over, parked ones are simply in the way, and
@@ -465,42 +654,65 @@ fn bump(
     }
 }
 
-/// Puts each vehicle where it is, tilted to the land, and turns its wheels.
+/// Where the body stands: on its springs, tilted as they carry it.
+fn stance(spec: &Spec, v: &Vehicle) -> Transform {
+    let turn = Quat::from_rotation_y(v.yaw) * Quat::from_rotation_x(v.pitch.atan()) * Quat::from_rotation_z(v.roll.atan());
+    Transform::from_xyz(v.position.x, v.height(spec), v.position.y).with_rotation(turn)
+}
+
+/// Puts each vehicle where it is, its wheels on the ground, and lights its lamps.
 fn draw(
     time: Res<Time>,
-    arena: Res<ArenaRes>,
+    kit: Res<VehicleKit>,
+    driving: Res<Driving>,
     player: Single<&Player>,
-    mut cars: Query<(&Drivable, &mut Transform, &mut Visibility, &Children)>,
+    mut cars: Query<(Entity, &Drivable, &mut Transform, &mut Visibility, &Children)>,
     mut wheels: Query<(&mut Wheel, &mut Transform), Without<Drivable>>,
+    mut lamps: Query<(&Lamp, &mut MeshMaterial3d<StandardMaterial>)>,
+    tree: Query<&Children>,
+    mut lit: Local<Option<Entity>>,
 ) {
     let you = player.body.position;
     let dt = time.delta_secs().min(MAX_STEP_SECONDS);
-    for (car, mut transform, mut visibility, children) in &mut cars {
-        let v = car.state;
+    let driven = driving.car.map(|(entity, _)| entity);
+    for (entity, car, mut transform, mut visibility, children) in &mut cars {
+        let v = &car.state;
         let shown = v.position.distance(you) < DRAW_RANGE;
         visibility.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });
-        if !shown {
+        let mine = driven == Some(entity);
+        if !shown || !(transform.set_if_neq(stance(car.spec, v)) || mine || *lit == Some(entity)) {
             continue;
         }
-        let nose = forward(v.yaw) * (car.spec.length / 2.0);
-        let side = right(v.yaw) * (car.spec.width / 2.0);
-        let ground = |p| arena.0.footing(p);
-        let pitch = ((ground(v.position + nose) - ground(v.position - nose)) / car.spec.length).atan();
-        let mut roll = ((ground(v.position + side) - ground(v.position - side)) / car.spec.width).atan();
-        if car.spec.class == Class::Bike {
-            // Lean into the turn.
-            roll = v.steer * (v.speed().abs() / 20.0).min(1.0) * 0.6;
-        }
-        transform.translation = Vec3::new(v.position.x, arena.0.floor_at(v.position), v.position.y);
-        transform.rotation = Quat::from_rotation_y(v.yaw) * Quat::from_rotation_x(pitch) * Quat::from_rotation_z(roll);
         for &child in children {
-            if let Ok((mut wheel, mut turn)) = wheels.get_mut(child) {
-                wheel.spin = (wheel.spin - v.speed() * dt / wheel.radius) % std::f32::consts::TAU;
-                let steer = if wheel.front { v.steer * car.spec.lock } else { 0.0 };
-                turn.rotation = Quat::from_rotation_y(steer) * Quat::from_rotation_x(wheel.spin);
+            if let Ok((mut wheel, mut place)) = wheels.get_mut(child) {
+                if wheel.rolls {
+                    wheel.spin = (wheel.spin - v.rolling[wheel.index / 2] * dt / wheel.radius) % std::f32::consts::TAU;
+                }
+                let steer = v.steer * car.spec.lock;
+                place.translation.y = wheel.radius + v.squat[wheel.index].clamp(-0.14, 0.16);
+                place.rotation = if car.spec.class == Class::Bike && wheel.index == 0 {
+                    // It turns about the fork, which leans back.
+                    Quat::from_axis_angle(vehicle_mesh::rake(), steer) * wheel.facing(0.0)
+                } else {
+                    wheel.facing(steer)
+                };
+            }
+        }
+        if mine || *lit == Some(entity) {
+            for child in tree.iter_descendants(entity) {
+                if let Ok((lamp, mut material)) = lamps.get_mut(child) {
+                    let want = match lamp.0 {
+                        Slot::Head => &kit.head[usize::from(mine)],
+                        _ => &kit.tail[if mine { 1 + usize::from(v.braking) } else { 0 }],
+                    };
+                    if material.0 != *want {
+                        material.0 = want.clone();
+                    }
+                }
             }
         }
     }
+    *lit = driven;
 }
 
 fn spawn_line(mut commands: Commands) {
@@ -533,5 +745,25 @@ fn show_line(
     };
     if line.0 != text {
         line.0 = text;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rider_reaches_the_bars_and_foot_rests_of_every_motorcycle() {
+        for spec in SPECS.iter().filter(|s| s.class == Class::Bike) {
+            for steer in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                let ride = riding(spec, steer * spec.lock);
+                let pose = fp_rig::ride(&ride);
+                for side in 0..2 {
+                    assert!(pose.hand_miss[side] < 0.01, "{} steered {steer}: hand {side} is {} m off", spec.name, pose.hand_miss[side]);
+                    assert!(pose.foot_miss[side] < 0.001, "{} steered {steer}: foot {side} is {} m off", spec.name, pose.foot_miss[side]);
+                }
+                assert!(pose.eye().y > spec.height, "{}: the rider looks over the bars", spec.name);
+            }
+        }
     }
 }

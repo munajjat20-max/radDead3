@@ -131,6 +131,10 @@ const SOLDIER_MODEL: &str = "models/soldier/soldier_player.glb";
 #[derive(Component)]
 pub struct SoldierBones(pub [Entity; soldier::BONE_COUNT]);
 
+/// The soldier's head: his own eyes do not see it, only its shadow, until he is seen from behind.
+#[derive(Component)]
+pub struct HeadMesh;
+
 /// What the rig needs from frame to frame: the stepping feet, each hand's eased grip, and the
 /// last posed skeleton (for the magazine carried to and from the pouch).
 #[derive(Component, Default)]
@@ -251,6 +255,11 @@ fn pose_of(transform: &Transform) -> m3::Pose {
     m3::Pose::new(quat_to_m3(transform.rotation), to_m3(transform.translation))
 }
 
+/// How the soldier's model stands in the player's frame.
+pub fn body_stand() -> Transform {
+    Transform::from_rotation(Quat::from_rotation_y(PI)).with_scale(Vec3::splat(soldier::SCALE))
+}
+
 /// Spawns the player at the south end of the room, facing north.
 pub fn spawn_player(mut commands: Commands, assets: Res<AssetServer>, arena: Res<ArenaRes>) {
     let start = if crate::map::is_on() {
@@ -285,16 +294,7 @@ pub fn spawn_player(mut commands: Commands, assets: Res<AssetServer>, arena: Res
         .with_children(|parent| {
             // The soldier file faces +z and the game's forward is -z; `soldier_data` measures
             // everything in this turned and scaled frame, which is the player's own.
-            parent.spawn((
-                BodyModel,
-                SoldierRig::default(),
-                body_scene,
-                Transform {
-                    translation: Vec3::ZERO,
-                    rotation: Quat::from_rotation_y(PI),
-                    scale: Vec3::splat(soldier::SCALE),
-                },
-            ));
+            parent.spawn((BodyModel, SoldierRig::default(), body_scene, body_stand()));
             parent
                 .spawn((
                     PlayerCamera,
@@ -370,7 +370,7 @@ pub fn bind_soldier(
                 if meshes.contains(entity) {
                     commands
                         .entity(entity)
-                        .insert(RenderLayers::layer(SHADOW_ONLY_LAYER));
+                        .insert((HeadMesh, RenderLayers::layer(SHADOW_ONLY_LAYER)));
                 }
             }
         }
@@ -720,20 +720,29 @@ pub fn pose_soldier(
     rig.gun_off_hand =
         (player.reload_shown.bolt_hand > 0.0).then(|| right_hand.inverse() * camera_pose * pose_of(&pivot));
 
-    for (i, &entity) in bone_entities.0.iter().enumerate() {
+    write_bones(bone_entities, &out, |entity, turn, place| {
         let Ok(mut transform) = bones.get_mut(entity) else {
-            continue;
+            return;
         };
+        transform.rotation = turn;
+        if let Some(place) = place {
+            transform.translation = place;
+        }
+    });
+    rig.posed = Some(out.globals);
+}
+
+/// Hands each bone's rotation, and the hips' place, to `write`.
+pub fn write_bones(bones: &SoldierBones, out: &fp_rig::RigOutput, mut write: impl FnMut(Entity, Quat, Option<Vec3>)) {
+    for (i, &entity) in bones.0.iter().enumerate() {
         if i == soldier::HIPS {
             // Player space into the frame of the node above the hips.
             let turn = m3::Quat::from_array(soldier::ROOT_TURN).inverse();
             let hips = out.globals[soldier::HIPS];
             let local = turn * (hips.position - m3::Vec3::from_array(soldier::ROOT_SHIFT));
-            transform.translation = from_m3(local) / soldier::ROOT_SCALE;
-            transform.rotation = quat_from_m3((turn * hips.rotation).normalize());
+            write(entity, quat_from_m3((turn * hips.rotation).normalize()), Some(from_m3(local) / soldier::ROOT_SCALE));
         } else {
-            transform.rotation = quat_from_m3(out.locals[i]);
+            write(entity, quat_from_m3(out.locals[i]), None);
         }
     }
-    rig.posed = Some(out.globals);
 }

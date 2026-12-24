@@ -86,7 +86,15 @@ class Island:
         self.ground = sampler(self.heights)
         self.roads = road_mask()
         self.taken = list(reserved_quads())
+        # the public buildings' whole plots: wider than the middles in `built` tell
+        self.taken += [corners(float(r[2]), float(r[4]), float(r[5]), self.extent(r[1])) for r in self.rows[1:] if r[1].startswith("Svc_")]
         self.built = np.array([(float(r[2]), float(r[4])) for r in self.rows[1:] if r[0] in "BC"])
+
+    def extent(self, name):
+        """(u0, u1, v0, v1) of a kit model."""
+        node = self.kit.doc["nodes"][self.kit.node(name)]
+        pos = np.concatenate([self.kit.primitive_arrays(p)[0]["POSITION"] for p in self.kit.doc["meshes"][node["mesh"]]["primitives"]])
+        return pos[:, 0].min(), pos[:, 0].max(), pos[:, 2].min(), pos[:, 2].max()
 
     def road(self, x, z):
         lim = len(self.roads) - 1
@@ -186,7 +194,8 @@ def main():
     if any(r[1].startswith("Lm_") for r in island.rows[1:]):
         raise SystemExit("landmarks already placed; run rework_map.py and the steps after it first")
     rng = np.random.default_rng(1217)
-    standing_before = {id(r) for r in island.rows}
+    # The rows are kept, not only their ids: a cleared row would free its id for a new one.
+    standing_before = {id(r): r for r in island.rows}
     at = lambda pixel: np.asarray(concept.world(pixel), float)
 
     yards = {}

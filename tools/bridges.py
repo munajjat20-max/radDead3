@@ -259,6 +259,12 @@ def main():
                 here = (near > 0) & (near < len(line.at) - 1)
                 if not here.any():
                     continue    # it stands on the road beyond the bridge
+                worst = off[here][np.abs(off[here]).argmax()]
+                if 0 < abs(worst) - (ROAD - 0.02) < 0.1:    # a touch too wide where the bridge bends: move it off the railing
+                    push = -np.sign(worst) * (abs(worst) - (ROAD - 0.02) + 0.01)
+                    move = line.across[np.hypot(*(line.at - (float(r[2]), float(r[4]))).T).argmin()] * push
+                    r[2], r[4] = f"{float(r[2]) + move[0]:.3f}", f"{float(r[4]) + move[1]:.3f}"
+                    off = off + push
                 far = here & (np.abs(off) > ROAD - 0.02)
                 print(f"  {r[1]} reaches {off[here].min():.2f} to {off[here].max():.2f} m from the middle; {far.sum()} corners past the railing",
                       sorted({(round(float(a)), round(float(b))) for a, b in p[far][:, (0, 2)]}))

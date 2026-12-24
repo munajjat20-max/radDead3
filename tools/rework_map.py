@@ -26,6 +26,7 @@ from scipy.spatial import cKDTree
 import concept
 import landmarks
 import rebuild_roads as rr
+import road_lines
 from glb_edit import Glb, compact
 from grow_island import (APARTMENTS, FARMHOUSE, LIFT, ROOT, SPAWN, STREET, TERRAIN, CELL, GRID, cell_xz,
                          corners, kit_bounds, overlap, read_csv, sampler, segment_hits_quad, to_world, write_csv)
@@ -47,11 +48,17 @@ PLACES = {"City A": ((450, 522), -8, 96), "City B": ((978, 705), 28, 72), "Port"
           "Clinic East": ((1105, 570), -60, 12), "Fuel North West": ((322, 350), 45, 6), "Fuel Central": ((668, 540), 70, 6),
           "Junction South": ((310, 700), -55, 8), "West Farms": ((150, 785), 15, 7), "Southwest Village": ((268, 862), -35, 14),
           "Fuel South": ((425, 1035), 20, 7), "South Mid": ((585, 965), -10, 7), "Clinic South": ((915, 895), -30, 10),
-          "Fuel South East": ((1085, 862), 40, 5), "Airstrip Village": ((735, 615), 80, 6)}
+          "Fuel South East": ((1085, 862), 40, 5), "Airstrip Village": ((735, 615), 80, 6),
+          # in the empty land between the concept map's own
+          "Riverside": ((485, 680), -10, 40), "North Moor": ((567, 405), 15, 14), "South Point": ((414, 1138), -65, 14),
+          "Highcliff": ((930, 165), -15, 12), "East Farms": ((1100, 737), 80, 8), "West Cove": ((153, 904), 60, 8),
+          "Eastmoor": ((790, 484), 70, 6)}
+NEW = 7    # how many of them, the last ones, are new: checked to stand dry and level
 # Every settlement is this many times the size the first concept rework gave it; the extra
 # buildings are copies of the island's own (`copies`).
 GROWTH = 2.6
 COPIES = 2
+MORE_HOUSES = 1    # more copies of the houses only: the tall blocks all go to the two cities, which are full
 # Highways: from one place to another (None: whichever road is already there), along the traced points.
 ROADS = [
     ("North Ridge", "Clinic North", [(175, 235), (300, 232)]),
@@ -84,6 +91,24 @@ ROADS = [
     ("Fuel North West", None, [(318, 348)]),
     ("Junction South", None, [(357, 690)]),
     ("Airstrip Village", None, [(748, 645)]),
+    # to the new places, each on a way through; only Highcliff is the end of a road
+    ("Riverside", None, [(430, 690), (392, 695)]),
+    ("Riverside", "Fuel Central", [(560, 655), (620, 590)]),
+    ("Riverside", "Airstrip Village", [(560, 655), (650, 640), (700, 622)]),
+    ("Riverside", None, [(470, 750), (425, 790)]),
+    ("North Moor", None, [(500, 425), (425, 400)]),
+    ("North Moor", None, [(640, 405), (695, 400)]),
+    ("Eastmoor", "Tunnel West", [(805, 420)]),
+    ("Eastmoor", None, [(790, 560), (765, 650)]),
+    ("Eastmoor", None, [(740, 480), (705, 470)]),
+    ("Clinic East", "East Farms", [(1075, 640), (1090, 690)]),
+    ("East Farms", "Fuel South East", [(1095, 800)]),
+    ("Fuel North East", "Highcliff", [(850, 152)]),
+    ("Fuel North East", "Tunnel West", [(765, 230), (785, 300)]),
+    ("Fuel South", "South Point", [(415, 1090)]),
+    ("South Point", "South Mid", [(470, 1110), (540, 1060), (575, 1010)]),
+    ("West Farms", "West Cove", [(140, 845)]),
+    ("West Cove", "Southwest Village", [(210, 895)]),
 ]
 # Places with no houses that roads lead to.
 POINTS = {"Prison": (462, 905), "Quarry": (765, 895), "Airstrip": (742, 722)}
@@ -93,6 +118,9 @@ AIRPORT_DEPTH = 235.0    # metres south of the runway's middle kept flat and cle
 PRISON = ((410, 862), 105.0, 90.0)         # centre, half width and half depth in metres
 QUARRY = ((765, 885), 170.0)
 TUNNEL_HEIGHT = 6.0
+# Where resorts.py finds its three quiet shores (metres): no house of the countryside comes near, or
+# the resort would move to another coast.
+RESORTS = ((3040, 563), (2307, -1942), (-71, -1658))
 
 
 def inputs():
@@ -156,7 +184,7 @@ def lay_out(town, names, bounds, land):
     sizes = sorted(((r * ROW + 30) * l, r, l) for r in range(1, 10) for l in range(100, 621, 40))
     order = sorted(names, key=lambda n: n[0] not in APARTMENTS)
     for _, rows, length in sizes:
-        if length < rows * ROW * 0.6:
+        if length < rows * ROW * 0.6 or (rows == 1 and length > 300):    # a town, not one endless street
             continue
         town.g = town.grid(rows, length)
         streets = town.streets()
@@ -235,7 +263,7 @@ def copies(rows, solids, rooms, routes, bounds):
         furniture = [q for q in rows if q[1].startswith("Int_") and abs(float(q[2]) - x) < 0.05 and abs(float(q[4]) - z) < 0.05]
         room = [k for k in np.nonzero(own(room_xy[:, 0], room_xy[:, 1]))[0]] if len(room_xy) else []
         route = [q for q in routes[1:] if abs(float(q[1]) - x) < 0.05 and abs(float(q[2]) - z) < 0.05]
-        for n in range(1, COPIES + 1):
+        for n in range(1, COPIES + 1 + MORE_HOUSES * (r[1] not in APARTMENTS)):
             dx = 20000.0 * n
             for q in [r] + furniture:
                 new_rows.append([q[0], q[1], f"{float(q[2]) + dx:.3f}"] + q[3:])
@@ -247,7 +275,7 @@ def copies(rows, solids, rooms, routes, bounds):
                 new_rooms.append([f"{room_xy[k, 0] + dx:.2f}", f"{room_xy[k, 1]:.2f}"] + rooms[k + 1][2:])
             for q in route:
                 new_routes.append([q[0], f"{float(q[1]) + dx:.3f}"] + q[2:])
-    print(f"copies: {len(town)} buildings x {COPIES}, {len(new_solids)} walls, {len(new_rooms)} rooms, {len(new_routes)} routes")
+    print(f"copies: {len(town)} buildings x {COPIES} and the houses x {MORE_HOUSES}, {len(new_solids)} walls, {len(new_rooms)} rooms, {len(new_routes)} routes")
     return (rows + new_rows, np.vstack([solids, np.array(new_solids)]), rooms + new_rooms, routes + new_routes)
 
 
@@ -509,7 +537,8 @@ def main():
         for _ in range(60000):
             p = np.array([rng.uniform(-1500, 3300), rng.uniform(-2000, 2700)])
             if (natural(p[0], p[1]) < 3.0 or min(t.outside(p[0], p[1]) for t in towns) < 70
-                    or min(box_distance(q, p[0], p[1]) for q in reserved) < 30 or abs(p[1] - z_axis) < 60):
+                    or min(box_distance(q, p[0], p[1]) for q in reserved) < 30 or abs(p[1] - z_axis) < 60
+                    or min(np.hypot(*(p - q)) for q in RESORTS) < 330):
                 continue
             if np.min(np.linalg.norm(np.array(centres) - p, axis=1)) < 55 or road_tree.query(p)[0] < 22:
                 continue
@@ -636,6 +665,7 @@ def main():
     # Each junction with a short stub along every road as it leaves, after smoothing.
     net = rr.Network()
     ids = {}
+    arms = defaultdict(list)         # junction -> (next node of the road, way it leaves), lanes left out
 
     def junction(k):
         if k not in ids:
@@ -645,13 +675,26 @@ def main():
 
     for chain, pts, w, m in lines:
         p, t = resample(pts, 1.0)
-        for k, line, along in ((chain[0], p, t), (chain[-1], p[::-1], t[-1] - t[::-1])):
+        for k, nxt, line, along in ((chain[0], chain[1], p, t), (chain[-1], chain[-2], p[::-1], t[-1] - t[::-1])):
             if len(near[k]) > 2:
                 out = min(24.0, along[-1])
                 stub = len(net.nodes)    # before junction(k), which may add the junction's own node
                 net.nodes.append(np.array([np.interp(out, along, line[:, 0]), np.interp(out, along, line[:, 1])]))
                 net.edge(junction(k), stub, w, m)
+                if w != LANE:
+                    way = net.nodes[stub] - nodes[k]
+                    arms[k].append((nxt, way / np.linalg.norm(way)))
     radius = {k: rr.junction_radius(net, n) for k, n in ids.items()}
+    # Where three roads meet the side road stops, where four meet all do; larger towns have crossings.
+    marks = {}
+    for k, ways in arms.items():
+        if len(ways) >= 3:
+            town = min(towns, key=lambda t: t.outside(*nodes[k]))
+            sign = "zebra" if town.outside(*nodes[k]) < 1 and len(town.buildings) >= 36 else "stop"
+            stops = ways if len(ways) > 3 else [ways[road_lines.side_arm([d for _, d in ways])]]
+            marks.update({(k, nxt): sign for nxt, _ in stops})
+    glb = Glb(rr.ROADS)
+    painted = road_lines.material(glb)
     parts, decks, samples = [], [], []
     for chain, pts, w, m in lines:
         p, t = resample(pts, 1.9)
@@ -659,6 +702,7 @@ def main():
         if t[-1] - rb - ra < 0.5:
             continue
         cuts = np.r_[ra, t[(t > ra + 0.3) & (t < t[-1] - rb - 0.3)], t[-1] - rb]
+        cuts, signs = road_lines.with_mouths(cuts, (marks.get((chain[0], chain[1])), marks.get((chain[-1], chain[-2]))))
         inner = np.c_[np.interp(cuts, t, p[:, 0]), np.interp(cuts, t, p[:, 1])]
         d = np.gradient(inner, axis=0)
         d /= np.linalg.norm(d, axis=1, keepdims=True)
@@ -670,11 +714,15 @@ def main():
             for k in range(across):
                 a = i * (across + 1) + k
                 tris += [(a, a + across + 1, a + 1), (a + 1, a + across + 1, a + across + 2)]
-        along = cuts / rr.TILE_ALONG
-        uv = np.array([(k / across, v) for v in along for k in range(across + 1)])
-        parts.append((grid.reshape(-1, 2), np.array(tris), m, uv))
+        if w == LANE:    # plain asphalt, 4 m a tile
+            uv = np.array([(k / across * w / 4, v / 4) for v in cuts for k in range(across + 1)])
+            parts.append((grid.reshape(-1, 2), np.array(tris), ("st", 0), uv))
+        else:
+            for i0, i1, uv in road_lines.sections(cuts, inner, signs, m == 0, across):
+                parts.append((grid[i0:i1 + 1].reshape(-1, 2), np.array(tris[:(i1 - i0) * across * 2]), ("st" if m else "hw", painted), uv))
         samples += [(q, dd, w, m, land(q[0], q[1]) < 1.9) for q, dd in zip(inner, d)]
-    parts += [rr.junction_patch(net, n, radius[k], 0) for k, n in ids.items() if radius[k] > 0]
+    parts += [rr.junction_patch(net, n, radius[k], ("hw", 0)) for k, n in ids.items() if radius[k] > 0]
+    clear = road_lines.check(parts, rr.surface, rr.terrain)
     def feet(x, z):
         """The ground bodies stand on: bilinear (`water.rs`), which dips below the drawn triangles."""
         col, row = (x + SPAWN[0]) / CELL, (z + SPAWN[1]) / CELL
@@ -966,6 +1014,17 @@ def main():
     assert not clashes, f"{clashes} buildings overlap"
     assert not under, f"{under} buildings in the water"
     assert len(out) == len(rows) and np.isfinite(new_solids).all()
+    middles = {t.name: key(t.c) for t in towns}
+    reached, todo = {middles["City A"]}, [middles["City A"]]
+    while todo:
+        fresh = {k for k, _ in near[todo.pop()]} - reached
+        reached |= fresh
+        todo += fresh
+    assert set(near) == reached and set(middles.values()) <= reached, "a road or a town is cut off from the others"
+    for t in towns[-NEW:]:
+        under_it = natural(gx, gz)[t.outside(gx, gz) <= 0]
+        assert under_it.min() > 1.8 and np.ptp(under_it) < 12, f"{t.name} stands on {under_it.min():.1f} to {under_it.max():.1f} m"
+    assert clear > 0, f"the land stands {-clear:.2f} m out of a painted road"
 
     (TERRAIN / "terrain_heightfield.bin").chmod(0o644)
     (TERRAIN / "terrain_splat_rgba.bin").chmod(0o644)
@@ -977,7 +1036,6 @@ def main():
     # The decks over the river, piece after piece along each road: what `bridges.py` builds under
     # and beside, and what the game takes for the ground there.
     write_csv(TERRAIN / "map_decks.csv", [sol_header] + [solid_text(s) for s in decks])
-    glb = Glb(rr.ROADS)
     rr.write(glb, parts)
     decks += landmarks.tunnel(glb, row, z_axis, cols, floor, covered, natural_strip, shoulders)
     decks += landmarks.sites(glb, sampler(H), [concept.world(p) for p in AIRSTRIP], concept.world(HELIPAD),

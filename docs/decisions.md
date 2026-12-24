@@ -5,7 +5,7 @@ By Wans. Keep these:
 - The idle gun points at the middle of the screen. Iron sights line up with the view.
 - Pistols: one hand when running, both hands at idle and aim. All other guns: always two hands.
 - Weapon handling follows Roblox TTK. The UMP9 hold is the approved reference.
-- Island layout and names stay: 1 hospital, 3 clinics, 2 police stations, 1 prison.
+- Island layout and names stay: 1 hospital, 3 clinics, 1 prison. Other public buildings (police, fire, bus, school, town hall and so on) grow with each settlement (`tools/add_civic.py`, `tools/bus_stops.py`; Wans, 24 Dec 2026).
 - The app stays under 700 MB and must run on a OnePlus Ace 6T and a OnePlus Pad 3.
 - The repo is public: only use assets whose licence allows it.
 

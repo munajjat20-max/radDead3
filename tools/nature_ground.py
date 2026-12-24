@@ -123,7 +123,7 @@ def land_cover():
     # 1 where the trees stand about as thick as in the planted forests (one per 50 m2)
     trees = np.clip(cv2.GaussianBlur(trees, (0, 0), 1.8) * 50 / (SIDE / COVER) ** 2, 0, 1)
 
-    roads = cv2.dilate((road_mask() > 0).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(np.float32)
+    roads = cv2.dilate((road_mask()[:int(SIDE), :int(SIDE)] > 0).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(np.float32)
     roads = cv2.resize(cv2.GaussianBlur(roads, (0, 0), 2.5), (COVER, COVER), interpolation=cv2.INTER_AREA)
 
     east, south = np.meshgrid(*[(np.arange(COVER) + 0.5) * SIDE / COVER - s for s in SPAWN])

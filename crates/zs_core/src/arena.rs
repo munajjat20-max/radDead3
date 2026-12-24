@@ -337,6 +337,18 @@ impl Arena {
             .map(|i| &self.solids[i])
     }
 
+    /// Everything that stands within about `reach` of `point`, the test room's boxes too.
+    pub fn solids_round(&self, point: Vec2, reach: f32) -> Vec<Solid> {
+        let boxes = self.obstacles.iter().map(|o| Solid {
+            centre: o.bounds.center(),
+            half: o.bounds.size() * 0.5,
+            yaw: 0.0,
+            base: 0.0,
+            height: o.height,
+        });
+        boxes.chain(self.solids_near(point, reach).copied()).collect()
+    }
+
     fn solids_along(&self, a: Vec2, b: Vec2) -> impl Iterator<Item = &Solid> {
         self.grid.along(a, b).map(|i| &self.solids[i])
     }
