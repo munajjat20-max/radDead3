@@ -2016,12 +2016,12 @@ def berserker_arm(side, s, out):
     on = lambda a, b, t, x, z: a + (b - a) * t + (s * x, 0, z)
     shapes = [Cone(side + "Arm", top + (0, -0.02, 0), low, 0.044, 0.034), Cone(side + "ForeArm", low, hand, 0.034, 0.024)]
     # Shoulder cap in three heads.
-    for x, z, r in ((0.006, 0.038, 0.047), (0.036, -0.002, 0.053), (0.004, -0.042, 0.047)):
+    for x, z, r in ((0.006, 0.042, 0.054), (0.040, -0.002, 0.061), (0.004, -0.046, 0.054)):
         shapes += spindle(side + "Arm", top + (s * x * 0.4, 0.012, z * 0.8), on(top, low, 0.52, x * 0.9, z * 0.35), r, (0.85, 0.35), 0.30)
-    shapes += spindle(side + "Arm", on(top, low, 0.22, -0.004, 0.022), on(top, low, 0.98, 0.0, 0.020), 0.045, (0.5, 0.4), 0.52)  # biceps
-    shapes += spindle(side + "Arm", on(top, low, 0.18, 0.012, -0.024), on(top, low, 0.98, 0.006, -0.020), 0.047, (0.5, 0.5), 0.48)  # triceps
+    shapes += spindle(side + "Arm", on(top, low, 0.22, -0.004, 0.022), on(top, low, 0.98, 0.0, 0.020), 0.053, (0.5, 0.4), 0.52)  # biceps
+    shapes += spindle(side + "Arm", on(top, low, 0.18, 0.012, -0.024), on(top, low, 0.98, 0.006, -0.020), 0.056, (0.5, 0.5), 0.48)  # triceps
     # The forearm's bellies, fat below the elbow and strings at the wrist.
-    for x, z, r, t in ((0.022, 0.018, 0.040, 0.28), (-0.016, 0.022, 0.035, 0.34), (0.012, -0.026, 0.038, 0.30), (-0.020, -0.012, 0.031, 0.40)):
+    for x, z, r, t in ((0.025, 0.020, 0.046, 0.28), (-0.017, 0.024, 0.040, 0.34), (0.014, -0.029, 0.043, 0.30), (-0.021, -0.013, 0.035, 0.40)):
         shapes += spindle(side + "ForeArm", on(low, hand, -0.02, x * 0.6, z * 0.6), on(low, hand, 0.96, x * 0.45, z * 0.5), r, (0.75, 0.36), t)
     return shapes
 
@@ -2031,11 +2031,11 @@ def berserker_leg(side, s):
     on = lambda a, b, t, x, z: a + (b - a) * t + (s * x, 0, z)
     shapes = [Cone(side + "UpLeg", hip + (0, -0.03, -0.004), knee, 0.060, 0.040), Ball(side + "Leg", knee + (0, 0, 0.020), (0.036, 0.042, 0.036)),
               Cone(side + "Leg", knee, foot + (0, 0.01, 0), 0.038, 0.0300)]
-    shapes += spindle(side + "UpLeg", on(hip, knee, 0.05, 0.014, 0.026), on(hip, knee, 0.97, 0.020, 0.016), 0.044, (0.7, 0.45), 0.6)
-    shapes += spindle(side + "UpLeg", on(hip, knee, 0.10, -0.018, 0.028), on(hip, knee, 1.00, -0.016, 0.018), 0.043, (0.7, 0.6), 0.62)
+    shapes += spindle(side + "UpLeg", on(hip, knee, 0.05, 0.014, 0.026), on(hip, knee, 0.97, 0.020, 0.016), 0.049, (0.7, 0.45), 0.6)
+    shapes += spindle(side + "UpLeg", on(hip, knee, 0.10, -0.018, 0.028), on(hip, knee, 1.00, -0.016, 0.018), 0.047, (0.7, 0.6), 0.62)
     shapes += spindle(side + "UpLeg", on(hip, knee, 0.08, 0.004, -0.028), on(hip, knee, 0.99, 0.004, -0.016), 0.043, (0.8, 0.5), 0.42)
-    shapes += spindle(side + "Leg", on(knee, foot, 0.04, 0.018, -0.022), on(knee, foot, 0.80, 0.004, -0.018), 0.036, (0.55, 0.40), 0.34)
-    shapes += spindle(side + "Leg", on(knee, foot, 0.02, -0.018, -0.020), on(knee, foot, 0.84, -0.004, -0.018), 0.038, (0.55, 0.38), 0.40)
+    shapes += spindle(side + "Leg", on(knee, foot, 0.04, 0.018, -0.022), on(knee, foot, 0.80, 0.004, -0.018), 0.043, (0.55, 0.40), 0.34)
+    shapes += spindle(side + "Leg", on(knee, foot, 0.02, -0.018, -0.020), on(knee, foot, 0.84, -0.004, -0.018), 0.045, (0.55, 0.38), 0.40)
     shapes += spindle(side + "Leg", on(knee, foot, 0.06, 0.014, 0.012), on(knee, foot, 0.90, -0.004, 0.006), 0.026, (0.7, 0.6), 0.35)
     return shapes
 
@@ -2061,19 +2061,19 @@ def toe_claws(side, s):
 
 def berserker(rng):
     """Skinned alive by its own rage: bare muscle under torn grey skin, hooked claws, burst wrist straps."""
-    trunk = [(0.880, 0.112, 0.084, -0.012), (0.955, 0.134, 0.092, -0.010), (1.050, 0.126, 0.082, -0.008), (1.130, 0.126, 0.082, -0.008), (1.220, 0.150, 0.100, -0.012),
-             (1.310, 0.176, 0.118, -0.020), (1.390, 0.172, 0.112, -0.028), (1.460, 0.134, 0.086, -0.034), (1.540, 0.070, 0.064, -0.030)]
+    trunk = [(0.880, 0.112, 0.084, -0.012), (0.955, 0.134, 0.092, -0.010), (1.050, 0.126, 0.082, -0.008), (1.130, 0.126, 0.082, -0.008), (1.220, 0.158, 0.106, -0.012),
+             (1.310, 0.190, 0.126, -0.020), (1.390, 0.188, 0.120, -0.028), (1.460, 0.146, 0.092, -0.034), (1.540, 0.070, 0.064, -0.030)]
     meat = both(lambda side, s: [
-        Cone("Neck", (s * 0.020, 1.605, -0.034), (s * 0.100, 1.530, -0.027), 0.026, 0.050), Cone(side + "Shoulder", (s * 0.100, 1.530, -0.027), (s * 0.186, 1.474, -0.022), 0.050, 0.049),  # neck to shoulder
+        Cone("Neck", (s * 0.020, 1.605, -0.034), (s * 0.100, 1.530, -0.027), 0.030, 0.058), Cone(side + "Shoulder", (s * 0.100, 1.530, -0.027), (s * 0.196, 1.480, -0.022), 0.058, 0.056),  # neck to shoulder
         *spindle("Neck", (s * 0.046, 1.622, -0.012), (s * 0.014, 1.446, 0.036), 0.0185, (0.8, 0.8), 0.5),  # the cords of the neck
-        *spindle("Trunk", (s * 0.018, 1.392, 0.070), (s * 0.156, 1.424, 0.036), 0.050, (0.7, 0.6), 0.5),  # chest, upper and lower
-        *spindle("Trunk", (s * 0.018, 1.335, 0.082), (s * 0.156, 1.385, 0.036), 0.053, (0.75, 0.6), 0.45),
-        *spindle("Trunk", (s * 0.040, 1.080, -0.062), (s * 0.152, 1.360, -0.054), 0.062, (0.5, 0.8), 0.72),  # the back's wide wings
+        *spindle("Trunk", (s * 0.018, 1.392, 0.070), (s * 0.170, 1.424, 0.038), 0.056, (0.7, 0.6), 0.5),  # chest, upper and lower
+        *spindle("Trunk", (s * 0.018, 1.335, 0.082), (s * 0.170, 1.385, 0.038), 0.060, (0.75, 0.6), 0.45),
+        *spindle("Trunk", (s * 0.040, 1.080, -0.062), (s * 0.164, 1.360, -0.056), 0.068, (0.5, 0.8), 0.72),  # the back's wide wings
         *spindle("Trunk", (s * 0.030, 1.030, -0.070), (s * 0.034, 1.420, -0.112), 0.030, (0.8, 0.8), 0.5),  # beside the spine
         *[Ball("Trunk", (s * 0.030, y, z), (0.029, 0.030, 0.022)) for y, z in ((1.242, 0.082), (1.180, 0.070), (1.118, 0.066), (1.056, 0.068))],  # belly
         *[c for i in range(4) for c in spindle("Trunk", (s * 0.072, 1.262 - 0.044 * i, 0.078 - 0.006 * i), (s * (0.142 - 0.010 * i), 1.300 - 0.040 * i, 0.010), 0.019, (0.5, 0.5))],  # over the ribs
     ])
-    meat += both(lambda side, s: berserker_arm(side, s, 0.040) + berserker_leg(side, s))
+    meat += both(lambda side, s: berserker_arm(side, s, 0.052) + berserker_leg(side, s))
     meat = [Loft(trunk)] + meat
     arm, elbow, hand = (AT["Right" + n] for n in ("Arm", "ForeArm", "Hand"))
     gone = [Torn(shape) for shape in (
@@ -2082,10 +2082,10 @@ def berserker(rng):
         Cone("LeftForeArm", AT["LeftForeArm"] + (0.05, -0.03, 0.02), AT["LeftHand"] + (0.0, 0.06, 0.02), 0.050), Ball("LeftArm", (0.265, 1.390, 0.045), (0.060, 0.075, 0.055)),
         Ball("LeftUpLeg", (0.110, 0.660, 0.080), (0.055, 0.110, 0.050)), Ball("RightLeg", (-0.140, 0.390, 0.000), (0.055, 0.125, 0.070)))]
     body = Flayed("skin", meat, gone, 0.005, 0.008)
-    trousers = [grown(trunk, 0.010, 0.880, 1.035, ragged=0.01)] + trouser_leg("Left", 1, (0.081, 0.08, 0.078), 0.700, 0.08) + trouser_leg("Right", -1, (0.081, 0.072, 0.066), 0.440, 0.07)
+    trousers = [grown(trunk, 0.010, 0.880, 1.035, ragged=0.01)] + trouser_leg("Left", 1, (0.086, 0.085, 0.080), 0.700, 0.08) + trouser_leg("Right", -1, (0.086, 0.076, 0.068), 0.440, 0.07)
     along = lambda side, t, out: AT[side + "ForeArm"] + (AT[side + "Hand"] - AT[side + "ForeArm"]) * t + (out, 0, 0)
     straps = both(lambda side, s: [Sleeve(side + "ForeArm", along(side, 0.66, 0), along(side, 0.92, 0), 0.044, 0.041), Ball(side + "ForeArm", along(side, 0.78, s * 0.040), (0.010, 0.017, 0.015))])
-    ridge = lambda y: -0.098 - 0.036 * np.sin((1.54 - y) * 6.0)
+    ridge = lambda y: -0.108 - 0.036 * np.sin((1.54 - y) * 6.0)
     spine = [Cone("Trunk", (0, y + 0.014, ridge(y) + 0.006), (0, y - 0.022, ridge(y) - 0.034), 0.0195, 0.0070) for y in np.linspace(1.500, 1.070, 7)]
     spine += [Cone("Trunk", (0, a, ridge(a) + 0.004), (0, b, ridge(b) + 0.004), 0.013) for a, b in zip(np.linspace(1.500, 1.070, 7), np.linspace(1.500, 1.070, 7)[1:])]
     lip = swing_jaw((0, 1.6085, 0.093), 21)
@@ -2106,7 +2106,7 @@ def berserker(rng):
         low = 1.648 + 0.30 * np.abs(h[:, 0]) + 0.030 * (noise(p, 45, seed + 58) - 0.5) + 0.125 * np.clip((-h[:, 0] - 0.016 + 0.045 * (noise(p, 38, seed + 61) - 0.5)) / 0.018, 0, 1) - 0.20 * np.clip((0.030 - h[:, 2]) / 0.05, 0, 1)
         bare = np.clip((low - h[:, 1]) / 0.004, 0, 1) * np.clip((h[:, 1] - 1.530) / 0.02, 0, 1) * (tag == SKIN_TAG) * (np.abs(p[:, 0]) < 0.12)
         strings = noise(np.stack([np.arctan2(h[:, 0], h[:, 2] + 0.03) * 0.10 + 0.12 * h[:, 1], h[:, 1] * 0.10, 0 * h[:, 0]], 1), 260, seed + 59)
-        raw = blend(np.array((58, 21, 19)) * (0.35 + 1.0 * strings)[:, None], (104, 88, 70), np.clip((noise(p, 30, seed + 60) - 0.55) * 5, 0, 0.8) * (0.4 + 0.6 * strings))
+        raw = blend(np.array((52, 17, 15)) * (0.35 + 1.0 * strings)[:, None], (80, 65, 52), np.clip((noise(p, 30, seed + 60) - 0.55) * 5, 0, 0.8) * (0.4 + 0.6 * strings))
         c = blend(c, raw, bare)
         c = blend(c, (22, 8, 8), np.clip(1 - np.abs(low - h[:, 1]) / 0.006, 0, 0.8) * (tag == SKIN_TAG) * (np.abs(p[:, 0]) < 0.12))
         m = np.flatnonzero((tag == LAYER_TAG) & (look == "skin") & (edge <= 0.001))
@@ -2124,19 +2124,19 @@ def berserker(rng):
             else:
                 fibre[near] = noise(q[near] * (1, 0.2, 1), 230, seed + 51)
                 end[near] = 0
-        flesh = np.array((66, 22, 20)) * (0.55 + 0.85 * fibre)[:, None]
-        flesh = blend(flesh, (112, 92, 74), np.clip((end - 0.62) * 2.4, 0, 0.75) * (0.5 + 0.6 * fibre))
+        flesh = np.array((58, 17, 16)) * (0.55 + 0.85 * fibre)[:, None]
+        flesh = blend(flesh, (84, 66, 53), np.clip((end - 0.62) * 2.4, 0, 0.75) * (0.5 + 0.6 * fibre))
         flesh = blend(flesh, (28, 9, 10), (noise(q, 12, seed + 52) - 0.50) * 2.4)  # dried black
-        c[m] = blend(flesh, (92, 66, 56), (noise(q, 21, seed + 53) - 0.66) * 3)  # rags of skin still on it
+        c[m] = blend(flesh, (64, 46, 40), (noise(q, 21, seed + 53) - 0.66) * 3)  # rags of skin still on it
         claw = (tag == SKIN_TAG) & (((np.abs(p[:, 0]) > 0.27) & (p[:, 1] < 0.748)) | ((np.abs(p[:, 0]) > 0.27) & (p[:, 2] > 0.055) & (p[:, 1] < 0.80)) | ((p[:, 1] < 0.05) & (p[:, 2] > 0.182)))
         horn = np.array((44, 36, 27)) * (0.6 + 0.8 * noise(p * (1, 0.15, 1), 120, seed + 54))[:, None]
         c = np.where(claw[:, None], blend(horn, (52, 10, 9), (mid - 0.45) * 2.5), c)
         return c
 
     return {
-        "arms": ((0.074, 0.040), (0.074, 0.040)), "skin": (80, 73, 64), "eyes": (214, 84, 22), "hair": (24, 20, 19), "hand": (1.45, 0.006, 0.0265), "shoes": (None, None), "shaft": 0.115, "bare": 1.12, "reach": 1.3,
+        "arms": ((0.084, 0.052), (0.084, 0.052)), "skin": (57, 53, 48), "eyes": (214, 84, 22), "hair": (24, 20, 19), "hand": (1.45, 0.006, 0.0265), "shoes": (None, None), "shaft": 0.115, "bare": 1.12, "reach": 1.3,
         "talons": talons, "toe_claws": toe_claws, "paint": paint, "drips": True,
-        "looks": {"trousers": ((40, 40, 42), "work"), "strap": ((44, 33, 25), "leather")},
+        "looks": {"trousers": ((27, 27, 29), "work"), "strap": ((34, 25, 19), "leather")},
         "layers": [body, Layer("bone", spine, k=0.004), Layer("trousers", trousers, wrinkle=0.008, k=0.012), Layer("strap", straps, k=0.006),
                    Layer("skin", [Cone("Neck", (0, 1.49, -0.028), (0, 1.58, -0.012), 0.062, 0.054)])],
         "wounds": Wounds([Ball("Trunk", (0.098, 1.238, 0.082), (0.050, 0.056, 0.050))], [Layer("bone", ribs(1, (1.262, 1.234, 1.206), 0.128, 0.076, 0.0078), k=0.004)]),

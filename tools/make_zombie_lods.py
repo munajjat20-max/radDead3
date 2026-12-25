@@ -34,7 +34,7 @@ ERROR = 0.03
 PEOPLE = ("zombie_walker", "zombie_brute", "zombie_sprinter", "zombie_limper", "zombie_listener", "zombie_berserker")
 # How much a joint is worth against flatness, tried in turn. The berserker's claws, spine and hard muscle would
 # otherwise leave nothing for its elbows and knees.
-JOINTS = {"zombie_berserker": (0.3, 0.8, 1.6, 3.0)}
+JOINTS = {"zombie_berserker": (0.5, 1.2, 2.2)}
 # The bends in which no face may turn either, in degrees about the zombie's left-right line.
 BENDS = (("ForeArm", -90), ("Arm", -90), ("Arm", -150), ("UpLeg", -60), ("UpLeg", -90), ("Leg", 90))
 TYPES = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
