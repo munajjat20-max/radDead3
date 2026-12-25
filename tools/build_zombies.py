@@ -1906,17 +1906,17 @@ def limper_female(rng):
     coat += both(lambda side, s: sleeve(side, s, (0.060, 0.060, 0.062, 0.066), 1.72 if s == 1 else 1.66, drop=drop(s), ragged=0.015))
     collar = [Cone("Spine2", (s * 0.062, 1.488, 0.016), (0, 1.500, -0.070), 0.020) for s in (1, -1)] + [Cone("Spine2", (s * 0.062, 1.488, 0.016), (s * 0.030, 1.430, 0.088), 0.020, 0.013) for s in (1, -1)]
     foot = AT["RightFoot"]
-    boot = [Between(Cone("RightLeg", foot + (-0.002, 0.245, 0.004), foot, 0.064, 0.044), high=0.325), Between(Cone("RightLeg", foot + (-0.002, 0.245, 0.004), foot + (0, 0.15, 0), 0.069, 0.069), 0.300, 0.328)]
+    boot = [Between(Cone("RightLeg", foot + (-0.002, 0.245, 0.004), foot + (0, 0.040, 0), 0.064, 0.050), high=0.325), Cone("RightLeg", foot + (0, 0.040, 0), foot + (0, 0.004, 0), 0.050, 0.030), Between(Cone("RightLeg", foot + (-0.002, 0.245, 0.004), foot + (0, 0.15, 0), 0.069, 0.069), 0.300, 0.328)]
     face = FACE | {"wide": 1.04, "long": -0.004, "brow": 0.0115, "cheek": 0.0215, "hollow": 0.35, "nose": 1.0, "nose_x": 0.004, "jaw": 1.04, "chin": 0.0150, "open": 6, "mouth": 0.026, "neck": 0.042, "ears": 0.8,
                    "wounds": (((-0.045, 1.722, 0.066), (0.020, 0.024, 0.024)),)}
     return {
         "arms": ((0.062, 0), (0.058, 0)), "drops": (0.032, 0), "skin": (110, 100, 88), "hair": (62, 58, 52), "hand": (0.92, 0.008, 0.0155), "shoes": (None, 1.0), "shaft": 0.115, "bare": 1.20, "reach": 1.4, "splay": {"Left": 32}, "swollen": 0.92,
         "looks": {"pants": ((44, 40, 44), "plain"), "coat": ((78, 65, 34), "heavy"), "shoe": ((38, 46, 38), "leather")},
-        "layers": [Layer("skin", flesh, k=0.024), Layer("pants", pants, k=0.012), Layer("coat", coat, [Ball("Trunk", (0.150, 0.800, 0.110), (0.055, 0.060, 0.100))], wrinkle=0.010), Layer("coat", collar, k=0.014), Layer("shoe", boot, k=0.004),
+        "layers": [Layer("skin", flesh, k=0.024), Layer("pants", pants, k=0.012), Layer("coat", coat, [Ball("Trunk", (0.150, 0.800, 0.110), (0.055, 0.060, 0.100)), Ball("Trunk", (-0.012, 0.790, 0.190), (0.026, 0.100, 0.070))], wrinkle=0.010), Layer("coat", collar, k=0.014), Layer("shoe", boot, k=0.004),
                    Layer("skin", [Cone("Neck", (0, 1.42, -0.018), (0, 1.52, -0.016), 0.041)])],
         "wounds": Wounds([Ball("LeftLeg", (0.150, 0.395, 0.080), (0.036, 0.056, 0.040)), Ball("LeftUpLeg", (0.176, 0.690, 0.050), (0.032, 0.046, 0.034)), Ball("RightArm", (-0.262, 1.265, 0.050), (0.030, 0.050, 0.032))], []),
         "face": face,
-        "locks": locks(0.012, [([(0.03, 1.80, 0.02), (0.084, 1.735, 0.030), (0.094, 1.650, 0.024), (0.080, 1.585, 0.034)], 0.027), ([(-0.03, 1.80, 0.02), (-0.084, 1.735, 0.026), (-0.094, 1.655, 0.020), (-0.084, 1.570, 0.026)], 0.027),
+        "locks": locks(0.012, [([(0.03, 1.80, 0.02), (0.084, 1.735, 0.030), (0.098, 1.650, 0.024), (0.088, 1.560, 0.034)], 0.031), ([(-0.03, 1.80, 0.02), (-0.084, 1.735, 0.026), (-0.098, 1.655, 0.020), (-0.092, 1.545, 0.026)], 0.031),
                                ([(0.04, 1.76, -0.06), (0.076, 1.67, -0.060), (0.066, 1.580, -0.052)], 0.034), ([(-0.04, 1.76, -0.06), (-0.076, 1.67, -0.060), (-0.066, 1.575, -0.052)], 0.034), ([(0.0, 1.78, -0.08), (0.0, 1.67, -0.098), (0.0, 1.570, -0.084)], 0.040),
                                ([(0.03, 1.80, 0.035), (0.0, 1.785, 0.068), (-0.032, 1.755, 0.076)], 0.014)], face, 0.026),
     }
@@ -1926,16 +1926,16 @@ def limper_female(rng):
 LISTENING = {"eyes": (), "at": (0, 0.045, 0.004), "size": 0.93, "big_ears": (1.45, 55)}
 
 
-def listener_male(rng):
-    """A hospital patient: gown to the knees, open behind, skull split from brow to crown, a bandage where his eyes were."""
-    neck = long_neck(0.031)
-    trunk = [(y, wide - 0.022, deep - 0.016, z) for y, wide, deep, z in MAN]
-    drop = lambda s: 0.050 if s == 1 else 0.036
 def long_neck(r):
     """The foot of a listener's neck: it spreads into the shoulders."""
     return [Cone("Neck", (0, 1.400, -0.020), (0, 1.480, -0.018), r * 1.5, r), Cone("Neck", (0, 1.480, -0.018), (0, 1.52, -0.016), r)]
 
 
+def listener_male(rng):
+    """A hospital patient: gown to the knees, open behind, skull split from brow to crown, a bandage where his eyes were."""
+    neck = long_neck(0.031)
+    trunk = [(y, wide - 0.022, deep - 0.016, z) for y, wide, deep, z in MAN]
+    drop = lambda s: 0.050 if s == 1 else 0.036
     sunk = lambda r: both(lambda side, s: [Cone(side + "Shoulder", (s * 0.034, 1.462, -0.022), (s * 0.160, 1.440 - drop(s), -0.014), r, r)])
     flesh = [Loft(trunk)] + sunk(0.033) + both(lambda side, s: arm_flesh(side, s, (0.040, 0.0315, 0.028, 0.030, 0.0160), drop=drop(s)) + leg_flesh(side, s, (0.064, 0.043, 0.040, 0.025)))
     gown = [grown(trunk, [(1.0, 0.020), (1.1, 0.016), (1.3, 0.014), (1.5, 0.008)], 1.000, 1.440)] + sunk(0.041)
@@ -1959,11 +1959,11 @@ def long_neck(r):
 
 def listener_female(rng):
     """Striped pyjamas far too wide, black holes for eyes, hair hacked off round her ears."""
+    neck = long_neck(0.028)
     trunk = [(y, wide - 0.018, deep - 0.012, z) for y, wide, deep, z in WOMAN]
     drop = lambda s: 0.034 if s == 1 else 0.050
     sunk = lambda r: both(lambda side, s: [Cone(side + "Shoulder", (s * 0.030, 1.458, -0.022), (s * 0.158, 1.438 - drop(s), -0.014), r, r)])
     flesh = [Loft(trunk)] + sunk(0.029) + chest(0.036, 1.305) + both(lambda side, s: arm_flesh(side, s, (0.037, 0.029, 0.026, 0.028, 0.0145), drop=drop(s)) + leg_flesh(side, s, (0.066, 0.041, 0.037, 0.024)))
-    neck = long_neck(0.028)
     trousers = [grown(trunk, 0.010, 0.880, 1.03)] + both(lambda side, s: trouser_leg(side, s, (0.086, 0.074, 0.090), 0.13 if s == 1 else 0.30, 0.03))
     top = [grown(trunk, [(0.88, 0.052), (1.0, 0.048), (1.15, 0.042), (1.3, 0.024), (1.5, 0.010)], 0.900, 1.436, ragged=0.02)] + sunk(0.041) + chest(0.046, 1.305)
     top += both(lambda side, s: sleeve(side, s, (0.064, 0.060, 0.062, 0.078), 0.86 if s == 1 else 1.66, drop=drop(s) - 0.020, ragged=0.03))
