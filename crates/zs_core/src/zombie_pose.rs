@@ -90,9 +90,9 @@ const CLIP_SINK: f32 = 0.028;
 /// Joints of the dead are looser than a person's, by this factor.
 const LOOSENESS: f32 = 1.4;
 /// Fastest a joint turns, in radians per second: an arm, the head, any joint of a body that is
-/// getting up, a leg in the air, each bone of the trunk (four that bend together), and the ankle of a foot put down. A swing or
+/// getting up, a leg in the air, and each bone of the trunk (four that bend together). A swing or
 /// a hard hit comes near these; nothing a body does is quicker.
-const MOST_SPEED: [f32; 6] = [16.0, 9.0, 7.0, 18.0, 6.0, 21.0];
+const MOST_SPEED: [f32; 5] = [16.0, 9.0, 7.0, 18.0, 6.0];
 /// How fast the shamble plays, and its length in seconds.
 const SHAMBLE_RATE: f32 = 0.6;
 const SHAMBLE_SECONDS: f32 = 5.83;
@@ -459,11 +459,8 @@ impl Figure {
                 let foot = usize::from(rest.id.side == Side::Right);
                 let kind = match rest.id.joint {
                     Joint::Thigh | Joint::Calf | Joint::Foot => match self.goals {
-                        // This leg is where its foot needs it. Only the ankle may lag: that turns the foot, but does not move it.
-                        Some(goals) if goals[foot].planted && !self.rising => match rest.id.joint {
-                            Joint::Foot => 5,
-                            _ => continue,
-                        },
+                        // This leg is where its foot needs it.
+                        Some(goals) if goals[foot].planted && !self.rising => continue,
                         _ if self.rising => 2,
                         _ => 3,
                     },
@@ -599,7 +596,7 @@ impl Figure {
             self.drop = 0.0;
             return;
         }
-        let mut goals = self.steps.update(&self.walking(doing, variant), floor, dt);
+        let mut goals = self.steps.update(&Walking { lean: shape.hips.z * variant.scale, ..self.walking(doing, variant) }, floor, dt);
         let to_model = Quat::from_rotation_y(-doing.yaw - PI);
         let body = Vec3::new(doing.at.x, height, doing.at.y);
         let rest = &WALKER.bones;
@@ -657,6 +654,7 @@ impl Figure {
             drag,
             // Stepping in, the stride already puts a foot ahead: both would be the splits.
             brace: if doing.attacking.is_some() { ATTACK_BRACE * (1.0 - 2.0 * doing.velocity.length()).max(0.0) } else { 0.0 },
+            lean: 0.0,
         }
     }
 }

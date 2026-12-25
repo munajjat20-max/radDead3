@@ -27,6 +27,8 @@ const OUT_OF_PLACE: f32 = 0.07;
 const OUT_OF_TURN: f32 = 0.35;
 /// A planted foot this far from under its hip steps at once, whatever the stride says.
 const LEFT_BEHIND: f32 = 0.35;
+/// So does one the body has turned this far from, in radians: any further and the knee would flip over.
+const TWISTED: f32 = 1.2;
 /// Further than this the zombie was moved, not walked, and the feet start afresh.
 const TELEPORT: f32 = 1.2;
 /// Seconds a step takes when nothing drives it: putting a foot right, and catching up.
@@ -36,6 +38,10 @@ const CATCH_UP_STEP: f32 = 0.24;
 const LEAD_SPEED: f32 = 0.8;
 /// How much faster the end of a step under way may shift, when the zombie stops or turns in it.
 const AIM_SPEED: f32 = 1.7;
+/// Furthest from under the hips a foot is put down, in metres at scale 1.
+const REACH: f32 = 0.42;
+/// How fast the way a foot will point when it comes down may turn, in radians per second.
+const AIM_TURN: f32 = 6.0;
 /// How far through a step the spot it comes down on is settled.
 const COMMITTED: f32 = 0.6;
 /// A foot is not put down this far from where the body has come to want it, in metres at scale 1.
@@ -66,6 +72,8 @@ pub struct Walking {
     pub drag: (usize, f32),
     /// How far it puts its left foot forward, in metres at scale 1: braced to strike.
     pub brace: f32,
+    /// How far ahead of `at` the hips are, in metres: a strike throws them forward.
+    pub lean: f32,
 }
 
 /// Where a foot should be this frame, in the world.
@@ -104,6 +112,7 @@ struct Foot {
     step: Option<(f32, f32)>,
     /// Where that step will come down.
     aim: Vec2,
+    aim_yaw: f32,
     /// It has already taken the step this part of the stride asks for.
     stepped: bool,
 }
@@ -157,9 +166,10 @@ impl Steps {
         let body_floor = floor(body.at);
         let fresh = |side: usize| {
             let (sole, pitch) = ground(floor, body, body_floor, home(body, side, body.yaw, Vec2::ZERO), body.yaw);
-            Foot { sole, yaw: body.yaw, pitch, step: None, aim: Vec2::ZERO, stepped: false }
+            Foot { sole, yaw: body.yaw, pitch, step: None, aim: Vec2::new(sole.x, sole.z), aim_yaw: body.yaw, stepped: false }
         };
-        let moved = |foot: &Foot| Vec2::new(foot.sole.x, foot.sole.z).distance(body.at) > TELEPORT;
+        // A foot in the air has left its old spot, however far behind that is by now.
+        let moved = |foot: &Foot| foot.aim.distance(body.at) > TELEPORT;
         if self.feet.is_none_or(|feet| feet.iter().any(moved)) {
             self.feet = Some([fresh(0), fresh(1)]);
             self.cycle = body.cycle;
@@ -193,8 +203,9 @@ impl Steps {
             (at.distance(place(side, Vec2::ZERO, body.yaw)) / body.scale, wrap_angle(body.yaw - feet[side].yaw).abs())
         });
         for side in 0..2 {
-            // Only a runner has both feet off the ground at once.
-            let other_up = feet[1 - side].step.is_some() && body.run < 0.3;
+            // Only a runner has both feet off the ground at once. Of two, the one left further behind goes first.
+            let other_first = off[1 - side].0 > LEFT_BEHIND.max(off[side].0);
+            let wait = (feet[1 - side].step.is_some() || other_first) && body.run < 0.3;
             let from_middle = (body.cycle - 0.5 * side as f32 + 0.5).rem_euclid(1.0) - 0.5;
             let due = from_middle.abs() < half[side];
             // The foot in the air hurries down when the other is needed.
@@ -210,13 +221,13 @@ impl Steps {
             }
             let wrong = off[side].0 > OUT_OF_PLACE || off[side].1 > OUT_OF_TURN;
             let worse = off[side].0 + off[side].1 * 0.3 >= off[1 - side].0 + off[1 - side].1 * 0.3;
-            if off[side].0 > LEFT_BEHIND && !other_up {
+            if (off[side].0 > LEFT_BEHIND || off[side].1 > TWISTED) && !wait {
                 foot.step = Some((0.0, 1.0 / CATCH_UP_STEP));
                 foot.stepped = due;
-            } else if !still && due && !foot.stepped && !other_up {
+            } else if !still && due && !foot.stepped && !wait {
                 foot.step = Some((0.0, 0.0));
                 foot.stepped = true;
-            } else if still && wrong && worse && !other_up {
+            } else if still && wrong && worse && !wait {
                 foot.step = Some((0.0, 1.0 / SETTLE_STEP));
             }
         }
@@ -244,6 +255,13 @@ impl Steps {
             // Unless it would do the splits just as it braces to strike.
             let splits = body.brace > 0.0 && foot.aim.distance(aim) > SPLITS * body.scale;
             foot.aim = if before == 0.0 { aim } else if t > COMMITTED && !splits { foot.aim } else { foot.aim + (aim - foot.aim).clamp_length_max(most + AIM_SPEED * dt) };
+            // No further than a leg reaches from where the hips will be, or they would have to drop to it.
+            let hips = body.at + forward(body.yaw) * body.lean + body.velocity * lasts.min(1.0);
+            foot.aim = hips + (foot.aim - hips).clamp_length_max(REACH * body.scale);
+            // Counted on from the way it pointed, and never wrapped: past half a turn it would flip to the other side.
+            let (from, most_turn) = if before == 0.0 { (foot.yaw, PI) } else { (foot.aim_yaw, AIM_TURN * dt) };
+            let yaw = from + wrap_angle(yaw - from).clamp(-most_turn, most_turn);
+            foot.aim_yaw = yaw;
             let (target, pitch) = ground(floor, body, body_floor, foot.aim, yaw);
             if t >= 1.0 {
                 *foot = Foot { sole: target, yaw, pitch, step: None, ..*foot };
@@ -265,7 +283,7 @@ impl Steps {
                 + (lift * up + BALL_AHEAD * roll.max(0.0).sin()) * body.scale;
             Goal {
                 sole,
-                yaw: foot.yaw + wrap_angle(yaw - foot.yaw) * on,
+                yaw: foot.yaw + (yaw - foot.yaw) * on,
                 pitch: foot.pitch + (pitch - foot.pitch) * on + roll,
                 planted: false,
                 dragged: dragged > DRAGS,
@@ -319,7 +337,7 @@ mod tests {
     }
 
     fn body(scale: f32) -> Walking {
-        Walking { at: Vec2::ZERO, yaw: 0.0, velocity: Vec2::ZERO, turning: 0.0, cycle: 0.0, scale, run: 0.0, drag: (0, 0.0), brace: 0.0 }
+        Walking { at: Vec2::ZERO, yaw: 0.0, velocity: Vec2::ZERO, turning: 0.0, cycle: 0.0, scale, run: 0.0, drag: (0, 0.0), brace: 0.0, lean: 0.0 }
     }
 
     /// Walks at `speed`, and stops half way; gives the worst slide of a planted foot, the largest
