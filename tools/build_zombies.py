@@ -1987,6 +1987,7 @@ def bloater(rng):
     flesh += arm_flesh("Left", 1, (0.070, 0.070, 0.053, 0.060, 0.036), out=out) + arm_flesh("Right", -1, (0.070, 0.073, 0.056, 0.066, 0.038), out=out)
     flesh += both(lambda side, s: leg_flesh(side, s, (0.120, 0.074, 0.068, 0.042)))
     flesh += [Cone("Neck", (-0.045, 1.530, -0.066), (0.045, 1.530, -0.066), 0.036), Ball("Spine2", (0, 1.478, 0.034), (0.112, 0.060, 0.066))]
+    nape = Cone("Neck", (0, 1.48, -0.024), (0, 1.56, -0.008), 0.084, 0.072)
     boils = []
     for way, r in (((0.42, 0.42, 1), 0.021), ((0.52, 0.36, 1), 0.012), ((0.44, 0.56, 1), 0.010), ((-0.52, -0.02, 1), 0.024), ((-0.66, 0.05, 1), 0.014), ((-0.50, -0.16, 1), 0.011),
                    ((-0.16, 0.74, 1), 0.015), ((0.60, 0.02, 1), 0.016), ((0.70, -0.10, 1), 0.010)):
@@ -2005,7 +2006,8 @@ def bloater(rng):
                 Sleeve(side + "Arm", mid, mid + (elbow + push * 0.5 - mid) * end, 0.089, 0.096, 0.025)]
 
     shirt += short_sleeve("Left", 1, 0.42) + short_sleeve("Right", -1, 0.62)
-    shirt.append(Shell("Trunk", [Loft(trunk), flesh[-2]] + slope(0), k, 0.014, (-0.150, 1.400, -0.300), (0.150, 1.532, -0.012)))  # up the back of the neck
+    shirt.append(Shell("Trunk", [Loft(trunk), nape, flesh[-2]] + slope(0), k, 0.016, (-0.150, 1.400, -0.300), (0.150, 1.556, -0.020)))  # up the back of the neck
+    holes = [Ball("Trunk", (x, y, -0.16), (w, h, 0.06)) for x, y, w, h in ((-0.095, 1.372, 0.034, 0.030), (-0.112, 1.336, 0.022, 0.046), (-0.070, 1.346, 0.040, 0.016), (-0.086, 1.300, 0.012, 0.036), (-0.128, 1.385, 0.026, 0.010))]
     split = on_skin(flesh, k, (0, 1.020, 0.100), (0.20, -0.20, 1))
     tear = Turned(Ball("Spine", split, (0.088, 0.027, 0.040)), split, 24, 2)
     tear.c, tear.r = split, np.array((0.045, 0.027, 0.040))  # the painter asks where a wound is
@@ -2013,11 +2015,11 @@ def bloater(rng):
                    "more": both(lambda side, s: [Ball("Jaw", (s * 0.046, 1.613, 0.040), (0.036, 0.048, 0.050))]) + [Ball("Neck", (0, 1.557, 0.042), (0.074, 0.034, 0.056)), Ball("Neck", (0, 1.512, 0.038), (0.074, 0.034, 0.048))],
                    "wounds": (((0.058, 1.660, 0.064), (0.017, 0.022, 0.022)),)}
     return {
-        "arms": ((0.080, out), (0.080, out)), "turn": 0.35, "reach": 2.0, "bare": 1.35, "skin": (91, 87, 70), "hair": (40, 35, 27), "hand": (1.75, 0.008, 0.036, 0.038), "shoes": (None, None), "shaft": 0.13,
+        "arms": ((0.080, out), (0.080, out)), "turn": 0.35, "reach": 2.0, "bands": ((0.70, 0.87),), "bare": 1.35, "skin": (91, 87, 70), "hair": (40, 35, 27), "hand": (1.75, 0.008, 0.036, 0.038), "shoes": (None, None), "shaft": 0.13,
         "looks": {"trousers": ((50, 44, 38), "work"), "shirt": ((50, 54, 58), "heavy"), "shoe": ((0, 0, 0), "leather")},
         "layers": [Layer("skin", flesh + boils, [Ball("Spine", on_skin(flesh, k, (0, 1.020, 0.100), (0, 0.10, 1)), (0.013, 0.010, 0.016))], k=k), Layer("trousers", trousers, wrinkle=0.010, k=0.014),
-                   Layer("shirt", shirt, [Opening(0.92, 0.215, 1.42, 0.050, -0.02), Ball("Trunk", (0, 1.500, 0.070), (0.080, 0.080, 0.080)), Ball("Trunk", (-0.10, 1.36, -0.16), (0.055, 0.075, 0.06))], wrinkle=0.010, k=0.022),
-                   Layer("skin", [Cone("Neck", (0, 1.48, -0.024), (0, 1.56, -0.008), 0.084, 0.072)])],
+                   Layer("shirt", shirt, [Opening(0.92, 0.215, 1.42, 0.050, -0.02), Ball("Trunk", (0, 1.500, 0.070), (0.080, 0.080, 0.080)), *holes], wrinkle=0.010, k=0.022),
+                   Layer("skin", [nape])],
         "wounds": Wounds([tear], [Layer("gut", [Turned(c, split, 24, 2) for c in entrails(split + (0, 0.045, -0.026), (0.060, 0.007, 0.008), 9, rng, 0.0165)], k=0.004)]),
         "face": face, "belly": boils,
         "locks": locks(0.006, [([(0.03, 1.80, 0.01), (0.062, 1.775, 0.040), (0.072, 1.735, 0.052)], 0.013), ([(-0.02, 1.80, 0.02), (0.012, 1.795, 0.055), (0.030, 1.765, 0.074)], 0.013),
@@ -2059,6 +2061,26 @@ class Pane:
         return np.maximum(np.maximum(np.abs(self.ball.sdf(p)) - self.thick, np.where(inside, -away, away)), self.back - p[:, 2])
 
 
+def split_long(v, f, most, bands, longest=0.046):
+    """Halves the longest edges in the height `bands` until none is over `longest` or there are `most` triangles.
+    Smooth trousers come out in triangles as long as a hand, and the turn of a hip then falls in one of them."""
+    v, f = v.copy(), f.copy()
+    while len(f) + 2 <= most:
+        edges = np.sort(f[:, [[0, 1], [1, 2], [2, 0]]], 2)
+        size = np.linalg.norm(v[edges[:, :, 0]] - v[edges[:, :, 1]], axis=2)
+        mid = v[edges].mean(2)[:, :, 1]
+        size[~np.any([(mid > low) & (mid < high) for low, high in bands], 0)] = 0
+        if size.max() <= longest:
+            break
+        a, b = edges[np.unravel_index(size.argmax(), size.shape)]
+        pair = np.flatnonzero((f == a).any(1) & (f == b).any(1))
+        old, new = f[pair], len(v)
+        v = np.vstack([v, (v[a] + v[b]) / 2])
+        f[pair] = np.where(old == a, new, old)
+        f = np.vstack([f, np.where(old == b, new, old)])
+    return v, f
+
+
 # Where the riot zombie's visor was struck, seen from the front.
 STRUCK = (0.018, 1.672)
 
@@ -2070,7 +2092,7 @@ def riot(rng):
     arms = dict(out=out)
     flesh = body + shoulders(0.0, 0.042, 1, 0.0) + both(lambda side, s: arm_flesh(side, s, (0.054, 0.049, 0.039, 0.045, 0.0205), **arms) + leg_flesh(side, s, (0.076, 0.050, 0.050, 0.030)))
     trousers = [grown(trunk, 0.010, 0.880, 1.06), Ball("Trunk", (0, 0.862, -0.006), (0.075, 0.055, 0.085))] + trouser_leg("Left", 1, (0.096, 0.078, 0.074), 0.150, 0.0) + trouser_leg("Right", -1, (0.096, 0.080, 0.090), 0.44, 0.06)
-    shirt = [grown(trunk, 0.012, 1.000, 1.480)] + shoulders(0.0, 0.052, 1, 0.0) + sleeve("Left", 1, (0.066, 0.063, 0.060, 0.080), 0.86, ragged=0.04, **arms) + sleeve("Right", -1, (0.066, 0.063, 0.060, 0.070), 0.52, ragged=0.05, **arms)
+    shirt = [grown(trunk, 0.012, 1.000, 1.480)] + shoulders(0.0, 0.052, 1, 0.0) + sleeve("Left", 1, (0.076, 0.070, 0.062, 0.080), 0.86, ragged=0.04, **arms) + sleeve("Right", -1, (0.074, 0.070, 0.062, 0.070), 0.52, ragged=0.05, **arms)
     vest = [grown(trunk, [(0.94, 0.036), (1.05, 0.038), (1.25, 0.036), (1.5, 0.026)], 0.945, 1.470)] + [Strap(body + shoulders(0.0, 0.052, 1, 0.0), 0.022, *sorted((s * 0.055, s * 0.142)), 1.36, 0.026) for s in (1, -1)]
     collar = Layer("vest", [Loft([(1.450, 0.108, 0.098, -0.016), (1.490, 0.100, 0.102, -0.016), (1.546, 0.105, 0.111, -0.018)], bone="Spine2")],
                    [Loft([(1.492, 0.066, 0.070, -0.016), (1.560, 0.088, 0.096, -0.018)], bone="Spine2")], k=0.012)
@@ -2085,7 +2107,7 @@ def riot(rng):
     pane = Pane(Ball("Head", (0, 1.690, -0.005), (0.140, 0.300, 0.166)), 0.0060,
                 [(-0.16, 1.776), (0.16, 1.776), (0.16, 1.728), (0.084, 1.722), (0.050, 1.730), (0.008, 1.698), (0.018, 1.664), (-0.010, 1.644), (0.000, 1.616), (-0.026, 1.602), (-0.022, 1.574), (-0.16, 1.574)], 0.030)
     return {
-        "arms": ((0.066, out), (0.066, out)), "skin": (100, 94, 82), "hair": (34, 30, 27), "hand": (1.10, 0.006, 0.0205), "shoes": (1.08, 1.08), "shaft": 0.20, "reach": 1.4, "skull": 950,
+        "arms": ((0.066, out), (0.066, out)), "skin": (100, 94, 82), "hair": (34, 30, 27), "hand": (1.10, 0.006, 0.0205), "shoes": (1.08, 1.08), "shaft": 0.20, "turn": 0.35, "reach": 1.4, "bands": ((0.60, 0.92), (1.20, 1.36)), "skull": 950,
         "looks": {"trousers": ((36, 40, 48), "work"), "shirt": ((40, 45, 54), "heavy"), "vest": ((27, 29, 33), "vest"), "plate": ((54, 57, 55), "vest"), "strap": ((22, 22, 22), "plain"), "belt": ((26, 24, 23), "leather"),
                   "shoe": ((27, 26, 25), "leather"), "helmet": ((40, 43, 46), "helmet"), "glass": ((34, 42, 47), "glass")},
         "layers": [Layer("skin", flesh, k=0.022), Layer("trousers", trousers, wrinkle=0.010, k=0.012), Layer("shirt", shirt, wrinkle=0.008),
@@ -2324,9 +2346,11 @@ def build_person(name):
     body = PEOPLE[name](rng)
     parts, fields = [], []
 
-    def field_part(sdf, shapes, triangles, voxel, tag, atlas_scale, reach=1.0, gaps=()):
+    def field_part(sdf, shapes, triangles, voxel, tag, atlas_scale, reach=1.0, gaps=(), bands=()):
         lo, hi = box_of(shapes)
-        v, f = mesh_of(sdf, lo, hi, triangles, voxel, tag == LAYER_TAG)
+        v, f = mesh_of(sdf, lo, hi, triangles - (640 if bands else 0), voxel, tag == LAYER_TAG)
+        if bands:
+            v, f = split_long(v, f, triangles, bands)
         parts.append((v, f, np.full(len(f), tag), *even_weights(v, f, shapes, reach, gaps), np.full(len(v), atlas_scale)))
         fields.append((sdf, lo, hi))
 
@@ -2385,7 +2409,7 @@ def build_person(name):
 
     # The body itself gets every triangle that is left.
     left = MOST_TRIANGLES - 30 - sum(len(part[1]) for part in parts)
-    field_part(lambda p: body_sdf(p, layers, wounds), shapes, left, VOXEL, LAYER_TAG, 1.0, body.get("reach", 2.0 if "brute" in name else 1.0), wounds.gaps)
+    field_part(lambda p: body_sdf(p, layers, wounds), shapes, left, VOXEL, LAYER_TAG, 1.0, body.get("reach", 2.0 if "brute" in name else 1.0), wounds.gaps, body.get("bands", ()))
 
     start = np.cumsum([0] + [len(part[0]) for part in parts])
     pos, tris, tags, joints, weight, scale = (np.concatenate(a) for a in zip(*parts))

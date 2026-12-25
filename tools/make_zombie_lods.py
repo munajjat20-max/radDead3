@@ -30,6 +30,7 @@ PEOPLE_TRIANGLES = 2130  # of the new bodies' light copies, without the eyes
 MOST_TRIANGLES = 2200  # of a light body; the oldest ones are a hair over
 # Furthest a surface may move, as a share of the body's size. Generous: it is seen from 14 m on.
 ERROR = 0.03
+ROUND, HELMETS = 3.0, ("zombie_riot",)  # a smooth helmet shows every corner that a head hides
 # The bodies made light with no face turned inside out and the eyes brought out; the others stay as they were made.
 PEOPLE = ("zombie_walker", "zombie_brute", "zombie_sprinter", "zombie_limper", "zombie_listener", "zombie_bloater", "zombie_riot")
 # The bends in which no face may turn either, in degrees about the zombie's left-right line.
@@ -227,6 +228,11 @@ class Whole:
                 total += int((nearest[1] > cover + 0.004).sum()) * (1 if n else 20)
         return total
 
+    def keep_round(self, head):
+        """Lets the shape of the points in `head` count for more, so that they keep more triangles."""
+        self.looks = self.looks.copy()
+        self.looks[head, :3] *= ROUND
+
     def light(self, most):
         """At most `most` triangles. What a turned one that cannot be mended stood for is kept as it
         was, and the rest made light again. No answer has a triangle turned at rest. It is made in
@@ -269,7 +275,7 @@ def bring_out(eyes, normals, skin, faces):
         eyes[side, 2] += max(0.004, cover + 0.001)
 
 
-def lighten(gltf, blob, primitive, person, skin):
+def lighten(gltf, blob, primitive, person, skin, helmet=False):
     kept = {name: read(gltf, blob, index) for name, index in primitive["attributes"].items()}
     indices = read(gltf, blob, primitive["indices"]).astype(np.uint32).reshape(-1, 3)
     eyes = primitive["material"] == 1
@@ -284,7 +290,10 @@ def lighten(gltf, blob, primitive, person, skin):
         if person:
             poses, shares = bent(gltf, blob, kept)
             looks = np.ascontiguousarray(np.hstack([looks, shares]), np.float32)
-            light = Whole(indices, positions, looks, poses).light(PEOPLE_TRIANGLES)
+            whole = Whole(indices, positions, looks, poses)
+            if helmet:
+                whole.keep_round(positions[:, 1] > 1.70)
+            light = whole.light(PEOPLE_TRIANGLES)
             skin[:] = positions, light
         else:
             light = thin(indices, positions, looks, int(indices.size * SHARE) // 3, ERROR)
@@ -317,7 +326,7 @@ for path in [MODELS / f"{name}.glb" for name in names]:
         assert gltf["nodes"].pop()["mesh"] == 1
     [full] = gltf["meshes"]
     skin = []
-    far = {"name": full["name"] + "_far", "primitives": [lighten(gltf, blob, p, path.stem.startswith(PEOPLE), skin) for p in full["primitives"]]}
+    far = {"name": full["name"] + "_far", "primitives": [lighten(gltf, blob, p, path.stem.startswith(PEOPLE), skin, path.stem in HELMETS) for p in full["primitives"]]}
     gltf["meshes"].append(far)
     assert path.stem.startswith(("zombie_male", "zombie_female")) or triangles(gltf, far) <= MOST_TRIANGLES, f"{path.stem}: {triangles(gltf, far)} triangles"
     gltf["nodes"].append({"name": far["name"], "mesh": 1, "skin": 0})
