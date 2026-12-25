@@ -19,7 +19,7 @@
 //! The turn is applied in the order pitch, yaw, roll (Euler `XYZ`). Yaw sits in
 //! the middle, so its range must stay under 90 degrees.
 
-use crate::variation::Variant;
+use crate::variation::{Archetype, Variant};
 
 /// The widest a yaw range may ever be, in radians (85 degrees).
 pub const MAX_YAW: f32 = 1.4835;
@@ -315,8 +315,9 @@ pub fn limit(bone: BoneId) -> JointLimit {
 }
 
 /// Which side a limping zombie favours: the sign of its head tilt picks it.
+/// Both limper bodies have a swollen left leg, so a limper always drags that one.
 pub fn limp_side(variant: &Variant) -> Side {
-    if variant.head_tilt >= 0.0 {
+    if variant.archetype == Archetype::Limper || variant.head_tilt >= 0.0 {
         Side::Left
     } else {
         Side::Right
@@ -357,7 +358,6 @@ pub fn personality_offset(variant: &Variant, bone: BoneId) -> [f32; 3] {
 mod tests {
     use super::*;
     use crate::rng::Rng;
-    use crate::variation::{Archetype, Variant};
 
     fn id(joint: Joint, side: Side) -> BoneId {
         BoneId { joint, side }
@@ -608,6 +608,7 @@ mod tests {
         variant.head_tilt = 0.3;
         let hips = personality_offset(&variant, id(Joint::Hips, Side::Centre));
         assert!(hips[2] > 0.0);
+        variant.archetype = Archetype::Walker;
         variant.head_tilt = -0.3;
         let hips = personality_offset(&variant, id(Joint::Hips, Side::Centre));
         assert!(hips[2] < 0.0);
@@ -616,6 +617,22 @@ mod tests {
             personality_offset(&variant, id(Joint::Hips, Side::Centre)),
             [0.0; 3]
         );
+    }
+
+    #[test]
+    fn limpers_always_drag_the_left_leg_and_other_kinds_either_one() {
+        let mut rng = Rng::new(21);
+        for archetype in Archetype::ALL {
+            let sides: Vec<Side> = (0..200)
+                .map(|_| limp_side(&Variant::roll(archetype, &mut rng)))
+                .collect();
+            assert!(sides.contains(&Side::Left), "{archetype:?}");
+            assert_eq!(
+                sides.contains(&Side::Right),
+                archetype != Archetype::Limper,
+                "{archetype:?}"
+            );
+        }
     }
 
     #[test]
