@@ -1815,15 +1815,15 @@ def sprinter_male(rng):
 
 
 def sprinter_female(rng):
-    """A jogger: torn cropped top, bare hollow belly, leggings gone at one knee, a long ponytail."""
+    """A jogger: torn cropped top, bare hollow belly, leggings gone at one knee, a short low ponytail."""
     starved = lambda y: 0.014 * np.exp(-((y - 1.13) / 0.07) ** 2)
     trunk = [(y, wide - 0.026 - 0.4 * starved(y), deep - 0.018 - starved(y), z) for y, wide, deep, z in WOMAN]
     slope = shoulders(-0.004, 0.027, 1, 0.024)
     drop = lambda s: 0.024 if s == 1 else -HUNCH
     bones = both(lambda side, s: [Cone("Spine2", (s * 0.016, 1.416, 0.041), (s * 0.068, 1.428, 0.035), 0.0080, 0.0070), Cone("Spine2", (s * 0.068, 1.428, 0.035), (s * 0.135, 1.440, 0.002), 0.0070, 0.0080)])
     flesh = [Loft(trunk)] + slope + bones + chest(0.034, z=0.058) + both(lambda side, s: [Cone("Spine2", (s * 0.045, 1.410, -0.004), (s * 0.128, 1.420, -0.012), 0.031, 0.028)])
-    flesh += both(lambda side, s: arm_flesh(side, s, (0.034, 0.0265, 0.0245, 0.0255, 0.0140), drop=drop(s)) + leg_flesh(side, s, (0.066, 0.040, 0.0375, 0.0225)))
-    tights = [grown(trunk, 0.006, 0.870, 1.045)] + both(lambda side, s: trouser_leg(side, s, (0.072, 0.0465, 0.0420 if s == 1 else 0.0480), 0.165 if s == 1 else 0.385, 0.03))
+    flesh += both(lambda side, s: arm_flesh(side, s, (0.034, 0.0265, 0.0245, 0.0255, 0.0140), drop=drop(s)) + leg_flesh(side, s, (0.066, 0.040, 0.0375, 0.0240)))
+    tights = [grown(trunk, 0.006, 0.870, 1.045)] + both(lambda side, s: trouser_leg(side, s, (0.070, 0.0465, 0.0420 if s == 1 else 0.0480), 0.165 if s == 1 else 0.385, 0.03))
     waist = [grown(trunk, 0.0095, 1.012, 1.050)]
     top = [grown(trunk, [(1.18, 0.009), (1.42, 0.006)], 1.205, 1.375, ragged=0.03)] + chest(0.041, z=0.058)
     top += [Strap([Loft(trunk)] + slope, 0.020, a, b, 1.33, 0.0065) for a, b in ((0.050, 0.082), (-0.082, -0.050))]
@@ -1837,7 +1837,7 @@ def sprinter_female(rng):
         "wounds": Wounds([Ball("Trunk", (-0.086, 1.135, 0.050), (0.034, 0.044, 0.036)), Ball("RightLeg", (-0.128, 0.300, 0.012), (0.026, 0.055, 0.034)), Ball("LeftLeg", (0.112, 0.522, 0.080), (0.022, 0.026, 0.018)), Ball("LeftArm", (0.262, 1.330, 0.012), (0.022, 0.044, 0.026))],
                          [Layer("bone", ribs(-1, (1.160, 1.135), 0.076, 0.049, 0.0062), k=0.004)]),
         "face": face,
-        "locks": locks(0.007, [([(0.0, 1.765, -0.075), (0.0, 1.785, -0.125), (0.0, 1.740, -0.165)], 0.028), ([(0.0, 1.750, -0.155), (0.004, 1.640, -0.180), (0.012, 1.500, -0.165), (0.010, 1.390, -0.150)], 0.034),
+        "locks": locks(0.007, [([(0.0, 1.715, -0.090), (0.0, 1.712, -0.122), (0.002, 1.680, -0.128)], 0.026), ([(0.002, 1.690, -0.122), (0.006, 1.620, -0.112), (0.012, 1.530, -0.078)], 0.032),
                                ([(0.035, 1.79, 0.030), (0.070, 1.740, 0.055), (0.076, 1.660, 0.050)], 0.012), ([(-0.035, 1.79, 0.030), (-0.060, 1.765, 0.050), (-0.074, 1.715, 0.040)], 0.012)], face),
     }
 
