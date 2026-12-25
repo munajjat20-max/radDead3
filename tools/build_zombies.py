@@ -1982,7 +1982,7 @@ def bloater(rng):
                (1.140, 0.238, 0.226, 0.114), (1.240, 0.194, 0.176, 0.064), (1.330, 0.146, 0.122, 0.014)]
     out, k = 0.060, 0.034
     slope = lambda more: both(lambda side, s: [Cone(side + "Shoulder", (s * 0.055, 1.525, -0.030), (s * 0.172, 1.440, -0.020), 0.054 + more, 0.056 + more)])
-    breasts = both(lambda side, s: [Ball("Spine2", (s * 0.088, 1.315, 0.100), (0.082, 0.066, 0.058))])
+    breasts = both(lambda side, s: [Ball("Spine2", (s * 0.092, 1.315, 0.078), (0.092, 0.084, 0.056))])
     flesh = [Loft(trunk), Loft(hanging, bone="Spine")] + slope(0) + breasts
     flesh += arm_flesh("Left", 1, (0.070, 0.070, 0.053, 0.060, 0.036), out=out) + arm_flesh("Right", -1, (0.070, 0.073, 0.056, 0.066, 0.038), out=out)
     flesh += both(lambda side, s: leg_flesh(side, s, (0.120, 0.074, 0.068, 0.042)))
@@ -2005,7 +2005,7 @@ def bloater(rng):
                 Sleeve(side + "Arm", mid, mid + (elbow + push * 0.5 - mid) * end, 0.089, 0.096, 0.025)]
 
     shirt += short_sleeve("Left", 1, 0.42) + short_sleeve("Right", -1, 0.62)
-    collar = [Cone("Spine2", (s * 0.088, 1.492, 0.022), (0, 1.518, -0.116), 0.026) for s in (1, -1)] + [Cone("Spine2", (s * 0.088, 1.492, 0.022), (s * 0.074, 1.440, 0.112), 0.024, 0.018) for s in (1, -1)]
+    shirt.append(Shell("Trunk", [Loft(trunk), flesh[-2]] + slope(0), k, 0.014, (-0.150, 1.400, -0.300), (0.150, 1.532, -0.012)))  # up the back of the neck
     split = on_skin(flesh, k, (0, 1.020, 0.100), (0.20, -0.20, 1))
     tear = Turned(Ball("Spine", split, (0.088, 0.027, 0.040)), split, 24, 2)
     tear.c, tear.r = split, np.array((0.045, 0.027, 0.040))  # the painter asks where a wound is
@@ -2016,7 +2016,7 @@ def bloater(rng):
         "arms": ((0.080, out), (0.080, out)), "turn": 0.35, "reach": 2.0, "bare": 1.35, "skin": (91, 87, 70), "hair": (40, 35, 27), "hand": (1.75, 0.008, 0.036, 0.038), "shoes": (None, None), "shaft": 0.13,
         "looks": {"trousers": ((50, 44, 38), "work"), "shirt": ((50, 54, 58), "heavy"), "shoe": ((0, 0, 0), "leather")},
         "layers": [Layer("skin", flesh + boils, [Ball("Spine", on_skin(flesh, k, (0, 1.020, 0.100), (0, 0.10, 1)), (0.013, 0.010, 0.016))], k=k), Layer("trousers", trousers, wrinkle=0.010, k=0.014),
-                   Layer("shirt", shirt, [Opening(0.92, 0.215, 1.42, 0.050, -0.02), Ball("Trunk", (0, 1.500, 0.070), (0.080, 0.080, 0.080)), Ball("Trunk", (-0.10, 1.36, -0.16), (0.055, 0.075, 0.06))], wrinkle=0.010, k=0.022), Layer("shirt", collar, k=0.016),
+                   Layer("shirt", shirt, [Opening(0.92, 0.215, 1.42, 0.050, -0.02), Ball("Trunk", (0, 1.500, 0.070), (0.080, 0.080, 0.080)), Ball("Trunk", (-0.10, 1.36, -0.16), (0.055, 0.075, 0.06))], wrinkle=0.010, k=0.022),
                    Layer("skin", [Cone("Neck", (0, 1.48, -0.024), (0, 1.56, -0.008), 0.084, 0.072)])],
         "wounds": Wounds([tear], [Layer("gut", [Turned(c, split, 24, 2) for c in entrails(split + (0, 0.045, -0.026), (0.060, 0.007, 0.008), 9, rng, 0.0165)], k=0.004)]),
         "face": face, "belly": boils,
@@ -2072,14 +2072,14 @@ def riot(rng):
     trousers = [grown(trunk, 0.010, 0.880, 1.06), Ball("Trunk", (0, 0.862, -0.006), (0.075, 0.055, 0.085))] + trouser_leg("Left", 1, (0.096, 0.078, 0.074), 0.150, 0.0) + trouser_leg("Right", -1, (0.096, 0.080, 0.090), 0.44, 0.06)
     shirt = [grown(trunk, 0.012, 1.000, 1.480)] + shoulders(0.0, 0.052, 1, 0.0) + sleeve("Left", 1, (0.066, 0.063, 0.060, 0.080), 0.86, ragged=0.04, **arms) + sleeve("Right", -1, (0.066, 0.063, 0.060, 0.070), 0.52, ragged=0.05, **arms)
     vest = [grown(trunk, [(0.94, 0.036), (1.05, 0.038), (1.25, 0.036), (1.5, 0.026)], 0.945, 1.470)] + [Strap(body + shoulders(0.0, 0.052, 1, 0.0), 0.022, *sorted((s * 0.055, s * 0.142)), 1.36, 0.026) for s in (1, -1)]
-    collar = Layer("vest", [Loft([(1.450, 0.108, 0.098, -0.016), (1.490, 0.100, 0.102, -0.016), (1.534, 0.104, 0.110, -0.018)], bone="Spine2")],
+    collar = Layer("vest", [Loft([(1.450, 0.108, 0.098, -0.016), (1.490, 0.100, 0.102, -0.016), (1.546, 0.105, 0.111, -0.018)], bone="Spine2")],
                    [Loft([(1.492, 0.066, 0.070, -0.016), (1.560, 0.088, 0.096, -0.018)], bone="Spine2")], k=0.012)
     slab = lambda thick, lo, hi, tilt=0.0: Shell("Trunk", body, 0.02, thick, lo, hi, tilt)
     plates = [slab(0.068, (-0.128, 1.215, 0.02), (0.128, 1.425, 0.3)), slab(0.066, (-0.132, 1.150, -0.3), (0.132, 1.430, -0.02))]
-    pouches = [slab(0.086, (x, 1.075, 0.02), (x + 0.078, 1.180, 0.3)) for x in (-0.132, 0.054)] + [slab(0.064, (-0.040, 1.075, 0.02), (0.040, 1.130, 0.3), 0.25), slab(0.100, (0.066, 1.310, 0.02), (0.110, 1.408, 0.3))]
-    straps = [grown(trunk, 0.047, y, y + 0.032) for y in (1.115, 1.215)] + [slab(0.072, (x, 1.360, -0.3), (x + 0.040, 1.470, 0.3)) for x in (-0.112, 0.072)]
+    pouches = [slab(0.086, (x, 1.078, 0.02), (x + width, 1.176, 0.3)) for x, width in ((-0.130, 0.088), (0.012, 0.118))] + [slab(0.100, (0.066, 1.310, 0.02), (0.110, 1.408, 0.3))]
+    straps = [grown(trunk, 0.047, 1.196, 1.230)] + [slab(0.076, (x, 1.360, -0.3), (x + 0.040, 1.470, 0.3)) for x in (-0.112, 0.072)]
     belt = [grown(trunk, 0.050, 0.968, 1.016), slab(0.082, (0.095, 0.925, -0.075), (0.3, 1.022, 0.045)), slab(0.074, (-0.3, 0.935, -0.02), (-0.095, 1.022, 0.055)), slab(0.064, (-0.032, 0.962, 0.02), (0.032, 1.022, 0.3))]
-    guard = [Between(Cone("Head", (0, 1.720, -0.024), (0, 1.560, -0.030), 0.121, 0.126), low=1.580)]  # down over the neck
+    guard = [Between(Cone("Head", (0, 1.720, -0.024), (0, 1.560, -0.030), 0.121, 0.126), low=1.562)]  # down over the neck
     helmet = Layer("helmet", [Ball("Head", (0, 1.738, -0.012), (0.126, 0.138, 0.148))] + guard + both(lambda side, s: [Ball("Head", (s * 0.126, 1.728, 0.036), (0.017, 0.030, 0.030))]),
                    [Ball("Head", (0, 1.706, -0.008), (0.078, 0.108, 0.098)), Cone("Head", (0, 1.660, -0.018), (0, 1.560, -0.018), 0.090, 0.096), Block("Head", (0, 1.655, 0.130), (0.090, 0.098, 0.130))], k=0.014)
     pane = Pane(Ball("Head", (0, 1.690, -0.005), (0.140, 0.300, 0.166)), 0.0060,
