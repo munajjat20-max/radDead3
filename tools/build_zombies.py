@@ -2019,7 +2019,7 @@ def crawler(rng):
     return {
         "arms": ((0.064, 0.026), (0.061, 0.024)), "drops": (0, 0.020), "reach": 1.4, "skin": (100, 88, 74), "hair": (32, 27, 23), "hand": (1.32, 0.029, 0.0265, 0.0255), "shoes": (None, None), "shaft": 0.115,
         "looks": {"shirt": ((58, 62, 66), "heavy"), "shoe": ((0, 0, 0), "leather")},
-        "layers": [Layer("skin", flesh, k=0.026), Layer("shirt", shirt, tears, wrinkle=0.009), Layer("skin", [Cone("Neck", (0, 1.44, -0.020), (0, 1.53, -0.016), 0.058, 0.052)])],
+        "layers": [Layer("skin", flesh, k=0.026), Layer("shirt", shirt, tears, wrinkle=0.009), Layer("skin", [Cone("Neck", (0, 1.44, -0.020), (0, 1.53, -0.016), 0.057, 0.052)])],
         "wounds": Wounds(hollow, [Layer("bone", spine + side_ribs, k=0.004),
                                   Layer("gut", entrails((0.020, 1.005, 0.026), (0.070, 0.028, 0.034), 11, rng, 0.019) + [Ball("Trunk", (-0.050, 1.000, 0.020), (0.042, 0.050, 0.036))], k=0.006)]),
         # A thick lumpy one, and a tangle of thin ones.
@@ -2037,12 +2037,12 @@ def screamer(rng):
     sunk = lambda r: both(lambda side, s: [Cone(side + "Shoulder", (s * 0.032, 1.460, -0.022), (s * 0.160, 1.440 - drop(s), -0.014), r, r)])
     bones = both(lambda side, s: [Cone("Spine2", (s * 0.014, 1.412, 0.040), (s * 0.072, 1.420, 0.030), 0.0080, 0.0070)])
     cords = both(lambda side, s: [Cone("Neck", (s * 0.010, 1.425, 0.026), (s * 0.026, 1.560, 0.004), 0.0070, 0.0080)])
-    flesh = [Loft(trunk)] + sunk(0.027) + bones + chest(0.032, 1.300, z=0.054) + both(lambda side, s: arm_flesh(side, s, (0.034, 0.0265, 0.0245, 0.0250, 0.0140), drop=drop(s)) + leg_flesh(side, s, (0.060, 0.038, 0.034, 0.0250)))
+    flesh = [Loft(trunk)] + sunk(0.027) + bones + chest(0.032, 1.300, z=0.054) + both(lambda side, s: arm_flesh(side, s, (0.034, 0.0265, 0.0245, 0.0250, 0.0140), drop=drop(s)) + leg_flesh(side, s, (0.050, 0.036, 0.032, 0.0250)))
     gown = [grown(trunk, [(1.0, 0.020), (1.1, 0.022), (1.25, 0.016), (1.5, 0.008)], 1.000, 1.434)] + sunk(0.036) + chest(0.042, 1.300, z=0.054)
     gown += both(lambda side, s: sleeve(side, s, (0.057, 0.050, 0.045, 0.050), 1.05, drop=drop(s)))
     # Wide from the elbow down, clear of the ribs: it hangs out and back.
     gown += [Sleeve(side + "ForeArm", AT[side + "ForeArm"], AT[side + "ForeArm"] + (AT[side + "Hand"] - AT[side + "ForeArm"]) * end + (s * 0.034, 0, -0.022), 0.044, wide, 0.06) for side, s, end, wide in (("Left", 1, 0.80, 0.082), ("Right", -1, 0.42, 0.066))]
-    slip = [grown(trunk, 0.004, 0.880, 1.010)] + both(lambda side, s: trouser_leg(side, s, (0.064, 0.06, 0.058), 0.74))
+    slip = [grown(trunk, 0.004, 0.880, 1.010)] + both(lambda side, s: trouser_leg(side, s, (0.052, 0.046, 0.044), 0.74))
     ring = lambda a: np.array((np.sin(a) * 0.074, 1.448 - 0.034 * np.cos(a), -0.012 + np.cos(a) * 0.064))
     frill = [Cone("Spine2", ring(a), ring(a + np.pi / 7), 0.0115) for a in np.arange(14) * np.pi / 7]
     face = FACE | {"wide": 0.95, "long": 0.010, "brow": 0.0095, "cheek": 0.0200, "hollow": 1.4, "nose": 0.75, "jaw": 1.16, "chin": 0.0145, "open": 27, "mouth": 0.031, "neck": 0.031, "ears": 0.7, "size": 0.96, "at": (0, 0.030, 0.004),

@@ -104,7 +104,7 @@ class Whole:
         self.place = np.unique(positions, axis=0, return_inverse=True)[1].reshape(-1)
         a, b, c = self.place[faces].T
         sized = (a != b) & (b != c) & (c != a)
-        if sized.mean() < 0.996:  # a few without any size do no harm; many use up the budget
+        if gown or sized.mean() < 0.996:  # a few without any size do no harm; many use up the budget
             faces = faces[sized]
         if gown:
             piece = self.gown(faces, positions)
