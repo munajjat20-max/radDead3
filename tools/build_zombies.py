@@ -2652,6 +2652,10 @@ def check(name, pos, tris, joints, weight, image):
         assert ((joints == NAMES.index(bone)) & (weight > 0.5)).any(), f"nothing follows {bone}"
 
 
+# Hit sizes that are set by hand in `hit.rs`, whose comments say why. The row printed is the measured one.
+BY_HAND = {"zombie_bloater": ": keep the belly at 0.330", "zombie_riot": ": keep the hips at 0.154"}
+
+
 def main(args):
     only = args[args.index("--only") + 1] if "--only" in args else None
     args = [a for a in args if a not in ("--only", only)]
@@ -2665,7 +2669,7 @@ def main(args):
         check(name, pos, tris, joints, weight, image)
         write_glb(out / f"{name}.glb", name, pos, nor, uv, tris, tags, joints, weight, image)
         radii = ", ".join(f"{r:.3f}" for r in hit_radii(pos, joints, weight, tris, tags))
-        print(f"{name}: {len(tris)} triangles, {(out / f'{name}.glb').stat().st_size // 1024} KB\n    // {name}\n    [{radii}],", flush=True)
+        print(f"{name}: {len(tris)} triangles, {(out / f'{name}.glb').stat().st_size // 1024} KB\n    // {name}{BY_HAND.get(name, '')}\n    [{radii}],", flush=True)
     if not only and not args:
         write_walk(WALK_RS)
     print(f"CYCLE_METRES = {cycle_metres():.2f}")
