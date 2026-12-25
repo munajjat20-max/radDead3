@@ -31,7 +31,7 @@ MOST_TRIANGLES = 2200  # of a light body; the oldest ones are a hair over
 # Furthest a surface may move, as a share of the body's size. Generous: it is seen from 14 m on.
 ERROR = 0.03
 # The bodies made light with no face turned inside out and the eyes brought out; the others stay as they were made.
-PEOPLE = ("zombie_walker", "zombie_brute", "zombie_sprinter", "zombie_limper", "zombie_listener")
+PEOPLE = ("zombie_walker", "zombie_brute", "zombie_sprinter", "zombie_limper", "zombie_listener", "zombie_bloater", "zombie_riot")
 # The bends in which no face may turn either, in degrees about the zombie's left-right line.
 BENDS = (("ForeArm", -90), ("Arm", -90), ("Arm", -150), ("UpLeg", -60), ("UpLeg", -90), ("Leg", 90))
 TYPES = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
