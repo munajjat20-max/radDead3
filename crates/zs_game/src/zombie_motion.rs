@@ -14,14 +14,14 @@ use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::transform::TransformSystem;
 use zs_core::motion::{MotionMix, out_of_step};
-use zs_core::zombie_pose::{BONES, Doing, Figure, HIPS, build_of};
+use zs_core::zombie_pose::{BONES, Doing, Figure, HIPS, WALKER};
 use zs_core::{Held, Vec2 as Ground};
 
 use crate::player::Player;
 use crate::settings::{self, Screen};
 use crate::shared::{ArenaRes, JointShaping, MAX_STEP_SECONDS};
 use crate::zombies::{
-    self, AttackBlend, BerserkerAnimator, HitSkeleton, JointShape, MotionState, RagdollBody, ZombieBrain, ZombieModel, ZombieVariant,
+    self, AttackBlend, HitSkeleton, JointShape, MotionState, RagdollBody, ZombieBrain, ZombieModel, ZombieVariant,
 };
 
 /// Beyond this many metres nobody sees a foot slide, so the legs take the plain stride. The scope
@@ -55,16 +55,8 @@ pub struct ZombieMotion {
 
 /// Which posed bone a node of a model is.
 fn index_of(name: &str) -> Option<usize> {
-    if let Some(name) = name.strip_prefix("mixamorig:") {
-        return zs_core::zombie_pose::WALKER.bones.iter().position(|bone| bone.name == name);
-    }
-    // The berserker's rig, in the order of the walkers' bones. It has no `Spine1`.
-    const BERSERKER: [&str; BONES] = [
-        "hips", "spine", "", "ribs", "neck", "head", "shoulder.L", "upper_arm.L", "forearm.L", "hand.L", "shoulder.R", "upper_arm.R",
-        "forearm.R", "hand.R", "thigh.L", "shin.L", "lk_foot.L", "thigh.R", "shin.R", "lk_foot.R",
-    ];
-    let name = name.strip_suffix("_Armature")?;
-    BERSERKER.iter().position(|&bone| bone == name)
+    let name = name.strip_prefix("mixamorig:")?;
+    WALKER.bones.iter().position(|bone| bone.name == name)
 }
 
 /// Takes over every new zombie whose bones are there. Runs right after `zombies::attach_animation`,
@@ -76,7 +68,7 @@ fn attach(
     children: Query<&Children>,
     parents: Query<&ChildOf>,
     nodes: Query<(&Name, &Transform)>,
-    old: Query<(Has<JointShape>, Has<BerserkerAnimator>)>,
+    shaped: Query<(), With<JointShape>>,
 ) {
     for (root, brain, variant, below) in &new {
         let Some(model) = below.iter().find(|&child| models.contains(child)) else {
@@ -84,14 +76,8 @@ fn attach(
         };
         let mut bones: [Option<Bone>; BONES] = std::array::from_fn(|_| None);
         for entity in children.iter_descendants(model) {
-            if let Ok((shaped, animated)) = old.get(entity) {
-                if shaped {
-                    commands.entity(entity).remove::<JointShape>();
-                }
-                if animated {
-                    // Its clip goes on idling, for the fingers.
-                    commands.entity(entity).remove::<BerserkerAnimator>();
-                }
+            if shaped.contains(entity) {
+                commands.entity(entity).remove::<JointShape>();
             }
             let Some((name, own)) = nodes.get(entity).ok() else {
                 continue;
@@ -117,7 +103,7 @@ fn attach(
                 place: (index == HIPS || above.is_none()).then(|| place.inverse()),
             });
             let at: Vec3 = place.transform_point3(own.translation);
-            let known = build_of(&variant.0).bones[index].at.to_array();
+            let known = WALKER.bones[index].at.to_array();
             if at.distance(Vec3::from_array(known)) > 0.06 {
                 warn!("{name} rests at {at}, not at {known:?}: the skeleton in zs_core::zombie_pose is out of date");
             }

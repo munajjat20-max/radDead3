@@ -1,6 +1,6 @@
 //! The whole body of a zombie, frame by frame: every bone from what the zombie is doing.
 //!
-//! All ten walker bodies share one skeleton whose bones rest unturned (`tools/build_zombies.py`),
+//! All bodies share one skeleton whose bones rest unturned (`tools/build_zombies.py`),
 //! so a pose here is a place for the hips and a turn for each of [`BONES`] bones. [`Figure`] puts
 //! together the shamble, the zombie's own bearing, its movements ([`crate::motion`]), its swings
 //! ([`crate::attack`]), its flinches ([`crate::hit`]) and its falls ([`crate::ragdoll`]), and
@@ -19,7 +19,7 @@ use crate::math3::{Pose, Quat, Vec3};
 use crate::motion::{AttackMix, MotionMix};
 use crate::ragdoll::{POINTS, Ragdoll};
 use crate::skeleton::{BoneId, Joint, Side, limit, limp_side, personality_offset};
-use crate::variation::{SPECIAL_BODY, Variant};
+use crate::variation::Variant;
 use crate::zombie::{Posture, Zombie, ZombieState};
 
 /// How many bones are posed. Fingers and jaw keep the clip's.
@@ -56,15 +56,7 @@ pub struct Build {
     teeth: Vec3,
 }
 
-impl Build {
-    /// Length of the leg from hip to ankle against a walker's: how far it steps, leans and falls.
-    fn size(&self) -> f32 {
-        let leg = |build: &Self| build.bones[THIGH[0]].at.y - build.bones[THIGH[0] + 2].at.y;
-        leg(self) / leg(&WALKER)
-    }
-}
-
-/// The skeleton all ten walker bodies share.
+/// The skeleton every body shares.
 #[rustfmt::skip]
 pub static WALKER: Build = Build {
     bones: [
@@ -93,55 +85,14 @@ pub static WALKER: Build = Build {
     teeth: Vec3::new(0.0, 0.02, 0.118),
 };
 
-/// The berserker's own: a shorter body with a man's arms. It has one bone less in the back, so its `Spine1` sits
-/// on top of its `Spine2`.
-#[rustfmt::skip]
-pub static BERSERKER: Build = Build {
-    bones: [
-        bone("Hips", 0, [0.0, 0.794, -0.014], Joint::Hips, Side::Centre),
-        bone("Spine", 0, [0.0, 0.969, 0.007], Joint::Spine, Side::Centre),
-        bone("Spine1", 1, [0.0, 1.154, 0.003], Joint::Spine, Side::Centre),
-        bone("Spine2", 2, [0.0, 1.154, 0.003], Joint::Chest, Side::Centre),
-        bone("Neck", 3, [0.0, 1.358, -0.034], Joint::Neck, Side::Centre),
-        bone("Head", 4, [0.0, 1.424, 0.022], Joint::Head, Side::Centre),
-        bone("LeftShoulder", 3, [0.029, 1.355, 0.016], Joint::Shoulder, Side::Left),
-        bone("LeftArm", 6, [0.221, 1.299, -0.082], Joint::UpperArm, Side::Left),
-        bone("LeftForeArm", 7, [0.254, 1.021, -0.071], Joint::Forearm, Side::Left),
-        bone("LeftHand", 8, [0.33, 0.724, 0.05], Joint::Hand, Side::Left),
-        bone("RightShoulder", 3, [-0.029, 1.355, 0.016], Joint::Shoulder, Side::Right),
-        bone("RightArm", 10, [-0.221, 1.299, -0.082], Joint::UpperArm, Side::Right),
-        bone("RightForeArm", 11, [-0.254, 1.021, -0.071], Joint::Forearm, Side::Right),
-        bone("RightHand", 12, [-0.33, 0.724, 0.05], Joint::Hand, Side::Right),
-        bone("LeftUpLeg", 0, [0.072, 0.8, 0.005], Joint::Thigh, Side::Left),
-        bone("LeftLeg", 14, [0.089, 0.489, -0.015], Joint::Calf, Side::Left),
-        bone("LeftFoot", 15, [0.068, 0.09, -0.049], Joint::Foot, Side::Left),
-        bone("RightUpLeg", 0, [-0.072, 0.8, 0.005], Joint::Thigh, Side::Right),
-        bone("RightLeg", 17, [-0.089, 0.489, -0.015], Joint::Calf, Side::Right),
-        bone("RightFoot", 18, [-0.068, 0.09, -0.049], Joint::Foot, Side::Right),
-    ],
-    fingers: [Vec3::new(0.035, -0.096, 0.05), Vec3::new(-0.035, -0.096, 0.05)],
-    teeth: Vec3::new(0.0, 0.02, 0.115),
-};
-
-/// The scale at which a walker is as big as this zombie: its stride and its loose body are made
-/// for a walker's legs.
-pub(crate) fn walker_scale(variant: &Variant) -> f32 {
-    variant.scale * build_of(variant).size()
-}
-
-/// The skeleton of the body this zombie rolled.
-pub fn build_of(variant: &Variant) -> &'static Build {
-    if variant.body == SPECIAL_BODY { &BERSERKER } else { &WALKER }
-}
-
 /// The clip sits the hips this much lower than they rest.
 const CLIP_SINK: f32 = 0.028;
 /// Joints of the dead are looser than a person's, by this factor.
 const LOOSENESS: f32 = 1.4;
 /// Fastest a joint turns, in radians per second: an arm, the head, any joint of a body that is
-/// getting up, a leg in the air, and each bone of the trunk (four that bend together). A swing or
+/// getting up, a leg in the air, each bone of the trunk (four that bend together), and the ankle of a foot put down. A swing or
 /// a hard hit comes near these; nothing a body does is quicker.
-const MOST_SPEED: [f32; 5] = [16.0, 9.0, 7.0, 18.0, 6.0];
+const MOST_SPEED: [f32; 6] = [16.0, 9.0, 7.0, 18.0, 6.0, 21.0];
 /// How fast the shamble plays, and its length in seconds.
 const SHAMBLE_RATE: f32 = 0.6;
 const SHAMBLE_SECONDS: f32 = 5.83;
@@ -218,7 +169,6 @@ impl<'a> From<&'a Zombie> for Doing<'a> {
 /// relative to its parent.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shape {
-    pub build: &'static Build,
     pub hips: Vec3,
     pub turns: [Quat; BONES],
 }
@@ -227,7 +177,7 @@ impl Shape {
     /// Every bone's place and turn in the model's frame.
     pub fn globals(&self) -> [Pose; BONES] {
         let mut out = [Pose::new(self.turns[HIPS], self.hips); BONES];
-        let bones = &self.build.bones;
+        let bones = &WALKER.bones;
         for (i, rest) in bones.iter().enumerate().skip(1) {
             let above = out[rest.parent];
             out[i] = above * Pose::new(self.turns[i], rest.at - bones[rest.parent].at);
@@ -241,7 +191,6 @@ impl Shape {
 
     fn blend(&self, other: &Self, t: f32) -> Self {
         Self {
-            build: self.build,
             hips: self.hips.lerp(other.hips, t),
             turns: std::array::from_fn(|i| self.turns[i].slerp(other.turns[i], t)),
         }
@@ -251,9 +200,8 @@ impl Shape {
     /// ragdoll's own proportions, so it bends the way this body does from its first frame.
     fn points(&self, scale: f32) -> [[f32; 3]; POINTS] {
         let bones = self.globals();
-        let size = self.build.size();
-        let rest = Ragdoll::rest_points().map(|p| Vec3::from_array(p) * size);
-        let on = |bone: usize, point: usize| bones[bone].transform_point(rest[point] - WALKER.bones[bone].at * size);
+        let rest = Ragdoll::rest_points().map(Vec3::from_array);
+        let on = |bone: usize, point: usize| bones[bone].transform_point(rest[point] - WALKER.bones[bone].at);
         let mut out = [Vec3::ZERO; POINTS];
         out[0] = on(HIPS, 0);
         out[1] = on(CHEST, 1);
@@ -315,9 +263,8 @@ fn strike(variant: &Variant, style: AttackStyle, phase: f32) -> Shape {
         let add = limit(id).scaled(LOOSENESS).clamp(std::array::from_fn(|k| own[k] + swing[k]));
         euler(std::array::from_fn(|k| clip[k] + add[k]))
     });
-    let build = build_of(variant);
-    let hips = build.bones[HIPS].at - Vec3::Y * CLIP_SINK + Vec3::from_array(swing_hips(style, phase)) * build.size();
-    Shape { build, hips, turns }
+    let hips = WALKER.bones[HIPS].at - Vec3::Y * CLIP_SINK + Vec3::from_array(swing_hips(style, phase));
+    Shape { hips, turns }
 }
 
 /// Whether the striking part is on a player `distance` metres ahead, `phase` of the way through a swing.
@@ -333,10 +280,10 @@ const TARGET_BODY: (f32, f32) = (0.4, 1.9);
 /// The parts a swing of `style` strikes with, in metres: the teeth, the hand that sweeps, or both hands.
 pub fn strikers(shape: &Shape, variant: &Variant, style: AttackStyle) -> [Vec3; 2] {
     let bones = shape.globals();
-    let hand = |side: usize| bones[SHOULDER[side] + 3].transform_point(shape.build.fingers[side]);
+    let hand = |side: usize| bones[SHOULDER[side] + 3].transform_point(WALKER.fingers[side]);
     let limp = usize::from(limp_side(variant) == Side::Right);
     let parts = match style {
-        AttackStyle::Bite => [bones[HEAD].transform_point(shape.build.teeth); 2],
+        AttackStyle::Bite => [bones[HEAD].transform_point(WALKER.teeth); 2],
         AttackStyle::Swipe => [hand(limp); 2],
         AttackStyle::Backhand => [hand(1 - limp); 2],
         _ => [hand(0), hand(1)],
@@ -512,8 +459,11 @@ impl Figure {
                 let foot = usize::from(rest.id.side == Side::Right);
                 let kind = match rest.id.joint {
                     Joint::Thigh | Joint::Calf | Joint::Foot => match self.goals {
-                        // This leg is where its foot needs it.
-                        Some(goals) if goals[foot].planted && !self.rising => continue,
+                        // This leg is where its foot needs it. Only the ankle may lag: that turns the foot, but does not move it.
+                        Some(goals) if goals[foot].planted && !self.rising => match rest.id.joint {
+                            Joint::Foot => 5,
+                            _ => continue,
+                        },
                         _ if self.rising => 2,
                         _ => 3,
                     },
@@ -567,7 +517,7 @@ impl Figure {
         let (push, speed) = ([push.x, push.z], speed.max(1.0));
         let seed = variant.scale.to_bits() ^ doing.yaw.to_bits();
         let Some(shown) = &self.shown else {
-            return Ragdoll::new(walker_scale(variant), push, speed, seed);
+            return Ragdoll::new(variant.scale, push, speed, seed);
         };
         let points = shown.points(variant.scale);
         let moving = match &self.before {
@@ -577,7 +527,7 @@ impl Figure {
             }
             _ => [[0.0; 3]; POINTS],
         };
-        Ragdoll::from_pose(walker_scale(variant), points, moving, push, speed, seed)
+        Ragdoll::from_pose(variant.scale, points, moving, push, speed, seed)
     }
 
     /// The pose of a body on its feet, before the feet are put on the ground.
@@ -616,17 +566,16 @@ impl Figure {
             let hurt = give(id.joint, hurt);
             euler(std::array::from_fn(|k| turn[k] + add[k] + hurt[k]))
         });
-        let build = build_of(variant);
-        let mut hips = build.bones[HIPS].at - Vec3::Y * CLIP_SINK
-            + Vec3::from_array(self.motion.hips(variant)) * (off * build.size())
-            + Vec3::from_array(attack_hips(variant, self.attack.seconds)) * (on * build.size());
+        let mut hips = WALKER.bones[HIPS].at - Vec3::Y * CLIP_SINK
+            + Vec3::from_array(self.motion.hips(variant)) * off
+            + Vec3::from_array(attack_hips(variant, self.attack.seconds)) * on;
         // A bullet knocks the whole body about its feet, and a leg shot buckles that knee.
         let flinch = root_flinch(doing.yaw, doing.reactions);
         let shove = Quat::from_rotation_y(-doing.yaw - PI) * Vec3::new(flinch.shove.x, 0.0, flinch.shove.y);
         let buckle: f32 = doing.reactions.iter().filter(|r| r.zone.is_leg()).map(|r| 0.08 * bump(r.age) * r.strength).sum();
         let knocked = Quat::from_rotation_x(flinch.pitch) * Quat::from_rotation_z(flinch.roll);
         hips = knocked * hips + shove - Vec3::Y * (flinch.drop + buckle).min(0.22);
-        let mut shape = Shape { build, hips, turns };
+        let mut shape = Shape { hips, turns };
         shape.turns[HIPS] = knocked * shape.turns[HIPS];
         shape
     }
@@ -653,7 +602,7 @@ impl Figure {
         let mut goals = self.steps.update(&self.walking(doing, variant), floor, dt);
         let to_model = Quat::from_rotation_y(-doing.yaw - PI);
         let body = Vec3::new(doing.at.x, height, doing.at.y);
-        let rest = &shape.build.bones;
+        let rest = &WALKER.bones;
         let ankles = goals.map(|goal| to_model * (goal.ankle(rest[THIGH[0] + 2].at.y * variant.scale) - body) * (1.0 / variant.scale));
         let legs = THIGH.map(|i| Leg { thigh: rest[i + 1].at - rest[i].at, shin: rest[i + 2].at - rest[i + 1].at });
         let socket = |shape: &Shape, side: usize| shape.hips_pose().transform_point(rest[THIGH[side]].at - rest[HIPS].at);
@@ -703,7 +652,7 @@ impl Figure {
             velocity: doing.velocity,
             turning: self.motion.turn_rate(),
             cycle: self.motion.cycle / TAU,
-            scale: walker_scale(variant),
+            scale: variant.scale,
             run: self.motion.haste(),
             drag,
             // Stepping in, the stride already puts a foot ahead: both would be the splits.
@@ -714,13 +663,13 @@ impl Figure {
 
 /// The pose of a loose body, lying (`rising` is `None`) or that far through getting up.
 fn loose(sim: &Ragdoll, rising: Option<f32>, variant: &Variant, tilt: Quat) -> Shape {
-    let (build, scale) = (build_of(variant), walker_scale(variant));
+    let scale = variant.scale;
     let (turn, shift) = match rising {
         Some(progress) => sim.get_up_root(progress, scale),
         None => sim.root(scale),
     };
     let turn = Quat::from_array(turn);
-    let hips = (turn * WALKER.bones[HIPS].at * scale + Vec3::from_array(shift)) * (1.0 / variant.scale);
+    let hips = (turn * WALKER.bones[HIPS].at * scale + Vec3::from_array(shift)) * (1.0 / scale);
     // Face down, the toes point back instead of digging into the ground.
     let prone = (-(turn * Vec3::Z).y).max(0.0);
     let turns = std::array::from_fn(|i| {
@@ -736,7 +685,7 @@ fn loose(sim: &Ragdoll, rising: Option<f32>, variant: &Variant, tilt: Quat) -> S
             _ => Quat::IDENTITY,
         }
     });
-    Shape { build, hips: tilt * hips, turns }
+    Shape { hips: tilt * hips, turns }
 }
 
 /// The turns of a pose's limbs against its trunk (see [`Figure::limbs`]).
@@ -751,7 +700,7 @@ fn limbs_of(shape: &Shape) -> [[Quat; 2]; 4] {
 /// passing overhead would spin half round its own length.
 fn roll_on(shape: &mut Shape, before: Option<[[Quat; 2]; 4]>) -> [[Quat; 2]; 4] {
     let mut now = limbs_of(shape);
-    let rest = &shape.build.bones;
+    let rest = &WALKER.bones;
     let Some(before) = before else {
         return now;
     };

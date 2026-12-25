@@ -12,8 +12,8 @@ use crate::rng::Rng;
 /// Every body there is. The numbers are handed out in [`Archetype::bodies`].
 pub const TOTAL_BODIES: usize = 17;
 
-/// The bodies only one of the special kinds wears. The berserker's has its own skeleton and clips.
-pub const SPECIAL_BODY: usize = 12;
+/// The bodies only one of the special kinds wears.
+pub const BERSERKER_BODY: usize = 12;
 pub const CRAWLER_BODY: usize = 13;
 pub const SCREAMER_BODY: usize = 14;
 pub const BLOATER_BODY: usize = 15;
@@ -38,7 +38,7 @@ pub enum Archetype {
     Limper,
     /// Nearly blind but hears far: a noise draws it from well beyond a walker's earshot.
     Listener,
-    /// Rare, lean and furious: faster than a sprinter and hits much harder. Hard to stagger.
+    /// Rare, tall and furious: faster than a sprinter and hits much harder. Hard to stagger.
     Berserker,
     /// Torn off at the waist: pulls itself along by its arms and grabs at the legs
     /// (see [`crate::crawl`]).
@@ -106,7 +106,7 @@ impl Archetype {
             Self::Limper => 6..8,
             Self::Listener => 8..10,
             Self::Brute => 10..12,
-            Self::Berserker => SPECIAL_BODY..SPECIAL_BODY + 1,
+            Self::Berserker => BERSERKER_BODY..BERSERKER_BODY + 1,
             Self::Crawler => CRAWLER_BODY..CRAWLER_BODY + 1,
             Self::Screamer => SCREAMER_BODY..SCREAMER_BODY + 1,
             Self::Bloater => BLOATER_BODY..BLOATER_BODY + 1,
@@ -147,7 +147,7 @@ impl Archetype {
             Self::Sprinter => (0.8, 1.5, 0.97),
             Self::Limper => (0.9, 0.55, 1.0),
             Self::Listener => (1.0, 0.9, 1.0),
-            Self::Berserker => (2.0, 1.6, 1.0),
+            Self::Berserker => (2.0, 1.6, 1.12),
             Self::Crawler => (0.7, 0.5, 1.0),
             Self::Screamer => (0.7, 0.95, 1.0),
             Self::Bloater => (1.9, 0.6, 1.08),
@@ -368,8 +368,27 @@ mod tests {
             .collect();
         let share = found.len() as f32 / n as f32;
         assert!((0.02..0.09).contains(&share), "{share}");
-        assert!(found.iter().all(|v| v.body == SPECIAL_BODY && v.limp == 0.0));
+        assert!(found.iter().all(|v| v.body == BERSERKER_BODY && v.limp == 0.0));
         assert!(Archetype::Berserker.strength() > Archetype::Walker.strength());
+    }
+
+    #[test]
+    fn the_berserker_towers_over_all_but_the_brutes() {
+        // What a body measures from sole to crown at scale 1 (`tools/build_zombies.py`).
+        const BODY: f32 = 1.80;
+        let size = |kind: Archetype| {
+            let mut rng = Rng::new(8);
+            (0..400).map(|_| Variant::roll(kind, &mut rng).scale).sum::<f32>() / 400.0
+        };
+        let berserker = size(Archetype::Berserker);
+        assert!((2.00..=2.05).contains(&(berserker * BODY)), "{} m", berserker * BODY);
+        for kind in Archetype::ALL {
+            match kind {
+                Archetype::Berserker => {}
+                Archetype::Brute => assert!((size(kind) - berserker).abs() < 0.02, "{}", size(kind)),
+                _ => assert!(size(kind) < berserker - 0.02, "{kind:?} {}", size(kind)),
+            }
+        }
     }
 
     #[test]

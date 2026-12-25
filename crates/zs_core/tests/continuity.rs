@@ -487,7 +487,7 @@ mod zombies {
                     }
                     let foot = bones[THIGH[side] + 2];
                     // Under the ankle and under the ball of the foot.
-                    let ankle = a.figure.shape().unwrap().build.bones[THIGH[side] + 2].at.y;
+                    let ankle = WALKER.bones[THIGH[side] + 2].at.y;
                     let soles = [Vec3::new(0.0, -ankle, 0.0), Vec3::new(0.0, -ankle, 0.11)].map(|p| place(foot.transform_point(p)));
                     for p in soles {
                         off = off.max((p.y - a.floor(Vec2::new(p.x, p.z))).abs());
@@ -499,6 +499,22 @@ mod zombies {
             });
         }
         (slide, off, steps)
+    }
+
+    #[test]
+    fn every_kind_stands_on_the_same_bones() {
+        let bones = |kind: Archetype| {
+            let mut actor = Actor::new(Variant::roll(kind, &mut Rng::new(4)), Vec2::ZERO);
+            actor.play(Act::Idle, 0.2, &mut |_| {});
+            let at = actor.figure.shape().expect("a pose").globals().map(|p| p.position);
+            WALKER.bones.iter().enumerate().skip(1).map(|(i, rest)| at[i].distance(at[rest.parent])).collect::<Vec<_>>()
+        };
+        let walker = bones(Archetype::Walker);
+        for kind in Archetype::ALL {
+            for (i, (a, b)) in bones(kind).iter().zip(&walker).enumerate() {
+                assert!((a - b).abs() < 1e-4, "{kind:?} {}: {a} against {b}", WALKER.bones[i + 1].name);
+            }
+        }
     }
 
     #[test]
@@ -663,7 +679,7 @@ mod zombies {
                     let (swing, phase) = swing_at(&variant, actor.attacking.unwrap());
                     actor.step();
                     let shape = actor.figure.shape().unwrap();
-                    lowest = lowest.min(shape.hips.y / shape.build.bones[0].at.y);
+                    lowest = lowest.min(shape.hips.y / WALKER.bones[0].at.y);
                     let style = style_for(&variant, swing);
                     if style == AttackStyle::Bite && (0.35..0.6).contains(&phase) && on_player(shape, &variant, style, actor.at.distance(player), 0.0) {
                         let teeth = strikers(shape, &variant, style)[0].y / variant.scale;
