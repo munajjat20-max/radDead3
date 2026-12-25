@@ -1211,12 +1211,12 @@ class Leaning:
         return self.shape.sdf(q)
 
 
-def drape(rings, around, rng, ragged=0.03, gap=0.0, tears=(), thick=0.012, flutes=0.10, shins=0.0, spread=0.0):
+def drape(rings, around, rng, ragged=0.03, gap=0.0, tears=(), thick=0.012, flutes=0.10, shins=0.0, between=0.32, spread=0.0, seat=0.16):
     """A skirt or the tails of a coat: one closed thick sheet round both legs, from the first ring
     (y, half width, half depth, z) to the last. `gap` is the opening at the front, in radians each
     way; `tears` are (angle, height, half width) notches in the hem. `shins` is how much of a hem at
-    the ankles goes with them and not with the thighs, `spread` how much wider per metre down the cloth between
-    the legs is shared."""
+    the ankles goes with them and not with the thighs, `between` and `seat` how
+    much cloth lies between the legs and between hips and thighs, `spread` how much wider per metre down."""
     rings = np.array(rings, float)
     closed = gap == 0
     angles = np.linspace(gap, 2 * np.pi - gap, around, endpoint=not closed)
@@ -1258,10 +1258,10 @@ def drape(rings, around, rng, ragged=0.03, gap=0.0, tears=(), thick=0.012, flute
     f = np.array(f)
     joints, weight = np.zeros((len(v), 4), int), np.zeros((len(v), 4))
     joints[:, :3] = [NAMES.index(b) for b in ("Hips", "LeftUpLeg", "RightUpLeg")]
-    weight[:, :3] = over_legs(v, 0.32 + spread * np.clip(0.95 - v[:, 1], 0, 1), 1.02, 0.16)
+    weight[:, :3] = over_legs(v, between + spread * np.clip(0.95 - v[:, 1], 0, 1), 1.02, seat)
     if shins:
         low = v[:, 1] < 0.62  # nothing there follows the hips any more
-        share = shins * np.clip((0.62 - v[low, 1]) / 0.25, 0, 1)
+        share = shins * np.clip((0.62 - v[low, 1]) / 0.18, 0, 1)
         joints[low, 0], joints[low, 3] = NAMES.index("LeftLeg"), NAMES.index("RightLeg")
         weight[low, 0], weight[low, 3] = weight[low, 1] * share, weight[low, 2] * share
         weight[low, 1:3] *= (1 - share)[:, None]
@@ -1492,7 +1492,7 @@ def shoe(side, s, size=1.0, shaft=0.15):
 
 # What makes a face. Lengths in metres at the size of the head before `size`.
 FACE = {"wide": 1.0, "long": 0.0, "brow": 0.013, "cheek": 0.017, "hollow": 0.8, "nose": 1.0, "nose_x": 0.0, "jaw": 1.0, "chin": 0.017,
-        "open": 5.0, "mouth": 0.026, "ears": 1.0, "size": 1.0, "neck": 0.050, "wounds": (), "eyes": (1, -1), "at": (0, 0, 0)}
+        "open": 5.0, "mouth": 0.026, "ears": 1.0, "size": 1.0, "neck": 0.050, "wounds": (), "eyes": (1, -1), "at": (0, 0, 0), "drop": 0.0, "push": 0.0}  # `drop` and `push`: how much lower and further out the jaw hangs, torn loose
 
 
 def face_place(face):
@@ -1509,7 +1509,7 @@ def swing_jaw(p, degrees):
 def face_shapes(face):
     """(adds, cuts, wounds) of a head in one piece: skull, nose, lips, jaw, ears and neck."""
     w, down, jaw = face["wide"], -face["long"], face["jaw"]
-    move = lambda p: swing_jaw(np.array(p, float) + (0, down * 0.6, 0), face["open"])
+    move = lambda p, drop=face["drop"]: swing_jaw(np.array(p, float) + (0, down * 0.6 - drop, face["push"] if drop else 0), face["open"])
     adds = [
         Ball("Head", (0, 1.714, -0.004), (0.073 * w, 0.086, 0.091)),
         Ball("Head", (0, 1.662, 0.034), (0.058 * w, 0.066, 0.056)),
@@ -1523,14 +1523,14 @@ def face_shapes(face):
         Cone("Neck", (0, 1.462, -0.020), (0, 1.560, -0.010), face["neck"] * 1.04, face["neck"]),
         Cone("Neck", (0, 1.560, -0.010), (0, 1.640, -0.014), face["neck"], face["neck"] * 0.96),
     ]
-    cuts = [Ball("Head", (0, 1.6175 + down * 0.6 - face["open"] * 0.0006, 0.080),
-                 (face["mouth"] * 1.02, 0.0035 + face["open"] * 0.00085, 0.030))]
+    cuts = [Ball("Head", (0, 1.6175 + down * 0.6 - face["open"] * 0.0006 - face["drop"] / 2, 0.080),
+                 (face["mouth"] * 1.02, 0.0035 + face["open"] * 0.00085 + face["drop"] / 2, 0.030))]
     for s in (1, -1):
         adds += [
             Ball("Head", (s * 0.046 * w, 1.664, 0.064), face["cheek"]),
             Ball("Head", (face["nose_x"] + s * 0.0095, 1.6585, 0.092), 0.0078 * face["nose"]),
-            Cone("Jaw", move((s * 0.055 * jaw, 1.645, 0.010)), move((s * 0.045 * jaw, 1.598, 0.036)), 0.0155),
-            Cone("Jaw", move((s * 0.045 * jaw, 1.598, 0.036)), move((s * 0.014, 1.583, 0.076)), 0.0155, 0.0135),
+            Cone("Jaw", move((s * 0.055 * jaw, 1.645, 0.010), 0.0), move((s * 0.045 * jaw, 1.598, 0.036)), 0.0155 + face["drop"] * 0.09),
+            Cone("Jaw", move((s * 0.045 * jaw, 1.598, 0.036)), move((s * 0.014, 1.583, 0.076)), 0.0155 + face["drop"] * 0.09, 0.0135),
             Ball("Head", (s * 0.074 * w, 1.674, -0.004), (0.009 * face["ears"], 0.025 * face["ears"], 0.015)),
         ]
         cuts += [Ball("Head", (s * 0.031, 1.684, 0.098), (0.0195, 0.0135, 0.027)),
@@ -1576,7 +1576,7 @@ def face_bits(face, rng):
             z = 0.0835 - 14 * x * x
             path = [(x, y + down - way * 0.004, z - 0.003), (x * 1.02, y + down + way * rng.uniform(0.0055, 0.0085), z)]
             if bone == "Jaw":
-                path = [swing_jaw(p, face["open"]) for p in path]
+                path = [swing_jaw(np.array(p) - (0, face["drop"], -face["push"]), face["open"]) for p in path]
             v, f = tube(path, [0.0044, 0.0026], 4)
             out.append((place(v), f, TEETH_TAG, bone))
     for s in face["eyes"]:
@@ -2032,35 +2032,36 @@ def crawler(rng):
 
 def screamer(rng):
     """A starved woman in a long nightgown, her jaw hanging wide on a stretched neck, hair wild round her face."""
-    trunk = [(y, wide - 0.026, deep - 0.020, z) for y, wide, deep, z in WOMAN]
+    # Her seat is small: it must stay inside the gown when she kneels.
+    trunk = [(0.900, 0.092, 0.062, -0.006), (0.955, 0.122, 0.078, -0.010)] + [(y, wide - 0.026, deep - 0.020, z) for y, wide, deep, z in WOMAN[2:]]
     drop = lambda s: 0.030 if s == -1 else 0.012
     sunk = lambda r: both(lambda side, s: [Cone(side + "Shoulder", (s * 0.032, 1.460, -0.022), (s * 0.160, 1.440 - drop(s), -0.014), r, r)])
-    bones = both(lambda side, s: [Cone("Spine2", (s * 0.014, 1.412, 0.040), (s * 0.072, 1.420, 0.030), 0.0080, 0.0070)])
+    bones = both(lambda side, s: [Cone("Spine2", (s * 0.014, 1.412, 0.040), (s * 0.050, 1.418, 0.030), 0.0080, 0.0060)])
     cords = both(lambda side, s: [Cone("Neck", (s * 0.010, 1.425, 0.026), (s * 0.026, 1.560, 0.004), 0.0070, 0.0080)])
-    flesh = [Loft(trunk)] + sunk(0.027) + bones + chest(0.032, 1.300, z=0.054) + both(lambda side, s: arm_flesh(side, s, (0.034, 0.0265, 0.0245, 0.0250, 0.0140), drop=drop(s)) + leg_flesh(side, s, (0.050, 0.036, 0.032, 0.0250)))
-    gown = [grown(trunk, [(1.0, 0.020), (1.1, 0.022), (1.25, 0.016), (1.5, 0.008)], 1.000, 1.434)] + sunk(0.036) + chest(0.042, 1.300, z=0.054)
-    gown += both(lambda side, s: sleeve(side, s, (0.057, 0.050, 0.045, 0.050), 1.05, drop=drop(s)))
+    flesh = [Loft(trunk)] + sunk(0.027) + bones + chest(0.032, 1.300, z=0.054) + both(lambda side, s: arm_flesh(side, s, (0.034, 0.0265, 0.0245, 0.0250, 0.0140), drop=drop(s)) + leg_flesh(side, s, (0.050, 0.033, 0.031, 0.0250)))
+    gown = [grown(trunk, [(1.0, 0.006), (1.1, 0.020), (1.25, 0.016), (1.5, 0.008)], 1.000, 1.434)] + sunk(0.036) + chest(0.042, 1.300, z=0.054)
+    gown += both(lambda side, s: sleeve(side, s, (0.063, 0.053, 0.045, 0.050), 1.05, drop=drop(s)))
     # Wide from the elbow down, clear of the ribs: it hangs out and back.
     gown += [Sleeve(side + "ForeArm", AT[side + "ForeArm"], AT[side + "ForeArm"] + (AT[side + "Hand"] - AT[side + "ForeArm"]) * end + (s * 0.034, 0, -0.022), 0.044, wide, 0.06) for side, s, end, wide in (("Left", 1, 0.80, 0.082), ("Right", -1, 0.42, 0.066))]
-    slip = [grown(trunk, 0.004, 0.880, 1.010)] + both(lambda side, s: trouser_leg(side, s, (0.052, 0.046, 0.044), 0.74))
+    slip = [grown(trunk, 0.004, 0.895, 1.010)]
     ring = lambda a: np.array((np.sin(a) * 0.074, 1.448 - 0.034 * np.cos(a), -0.012 + np.cos(a) * 0.064))
     frill = [Cone("Spine2", ring(a), ring(a + np.pi / 7), 0.0115) for a in np.arange(14) * np.pi / 7]
-    face = FACE | {"wide": 0.95, "long": 0.010, "brow": 0.0095, "cheek": 0.0200, "hollow": 1.4, "nose": 0.75, "jaw": 1.16, "chin": 0.0145, "open": 27, "mouth": 0.031, "neck": 0.031, "ears": 0.7, "size": 0.96, "at": (0, 0.030, 0.004),
-                   "wounds": (((0.0, 1.600, 0.074), (0.030, 0.022, 0.038)), ((0.044, 1.618, 0.066), (0.020, 0.012, 0.026)), ((-0.044, 1.618, 0.066), (0.020, 0.012, 0.026)))}
+    face = FACE | {"wide": 0.95, "long": 0.010, "brow": 0.0095, "cheek": 0.0200, "hollow": 1.4, "nose": 0.75, "jaw": 1.22, "chin": 0.0150, "open": 1, "drop": 0.060, "push": 0.014, "mouth": 0.034, "neck": 0.031, "ears": 0.7, "size": 0.96, "at": (0, 0.030, 0.004),
+                   "wounds": (((0.047, 1.606, 0.066), (0.017, 0.030, 0.034)), ((-0.047, 1.606, 0.066), (0.017, 0.030, 0.034)))}
     return {
-        "arms": ((0.055, 0), (0.055, 0)), "drops": (0.010, 0.026), "drips": True, "reach": 1.2, "skin": (110, 102, 94), "hair": (40, 34, 31), "hand": (0.88, 0.022, 0.0140), "shoes": (None, None), "shaft": 0.115, "bare": 0.88, "loose": 0.6,
+        "arms": ((0.060, 0), (0.060, 0)), "drops": (0.010, 0.026), "drips": True, "reach": 1.2, "skin": (110, 102, 94), "hair": (40, 34, 31), "hand": (0.88, 0.022, 0.0140), "shoes": (None, None), "shaft": 0.115, "bare": 0.88, "loose": True, "run": True,
         "looks": {"slip": ((86, 80, 70), "plain"), "gown": ((98, 91, 79), "linen"), "shoe": ((0, 0, 0), "leather")},
-        "layers": [Layer("skin", flesh, k=0.018), Layer("slip", slip), Layer("gown", gown, [Ball("Trunk", (0, 1.462, 0.052), (0.074, 0.048, 0.060))], wrinkle=0.007), Layer("gown", frill, k=0.004),
+        "layers": [Layer("skin", flesh, k=0.018), Layer("slip", slip), Layer("gown", gown, [Ball("Trunk", (0, 1.462, 0.052), (0.074, 0.048, 0.060)), Ball("Trunk", (0.074, 1.215, 0.080), (0.028, 0.056, 0.050)), Ball("Trunk", (0.088, 1.165, 0.070), (0.024, 0.040, 0.050))], wrinkle=0.007), Layer("gown", frill, k=0.004),
                    Layer("skin", [Cone("Neck", (0, 1.41, -0.018), (0, 1.54, -0.012), 0.028)] + cords, k=0.008)],
-        "wounds": Wounds([Ball("RightForeArm", (-0.300, 1.075, -0.004), (0.022, 0.050, 0.026))], []),
-        "drape": ("gown", dict(rings=[(1.100, 0.114, 0.088, -0.004), (1.000, 0.166, 0.142, -0.022), (0.800, 0.203, 0.190, -0.015), (0.540, 0.238, 0.231, -0.008), (0.250, 0.268, 0.254, -0.018)],
-                               around=22, thick=0.020, ragged=0.030, tears=((0.5, 0.20, 0.24), (2.7, 0.12, 0.20), (4.6, 0.16, 0.22)), flutes=0.090, shins=0.45, spread=0.18)),
+        "wounds": Wounds([Ball("RightForeArm", (-0.300, 1.075, -0.004), (0.022, 0.050, 0.026)), Ball("Trunk", (0.076, 1.205, 0.056), (0.020, 0.040, 0.020))], []),
+        "drape": ("gown", dict(rings=[(1.100, 0.114, 0.088, -0.004), (1.000, 0.166, 0.142, -0.022), (0.880, 0.190, 0.176, -0.024), (0.720, 0.206, 0.184, -0.014), (0.580, 0.218, 0.190, -0.006), (0.460, 0.228, 0.194, -0.010), (0.340, 0.240, 0.200, -0.016)],
+                               around=20, thick=0.026, ragged=0.030, tears=((0.5, 0.10, 0.30), (2.7, 0.07, 0.26), (4.6, 0.09, 0.26)), flutes=0.080, shins=0.60, between=0.15, spread=0.30, seat=0.22)),
         "face": face,
-        "locks": locks(0.013, [([(0.03, 1.80, 0.01), (0.086, 1.74, 0.034), (0.092, 1.640, 0.040), (0.098, 1.500, 0.060)], 0.027), ([(-0.03, 1.80, 0.01), (-0.084, 1.74, 0.038), (-0.090, 1.650, 0.046), (-0.090, 1.455, 0.074)], 0.027),
-                               ([(0.05, 1.79, -0.02), (0.094, 1.71, -0.012), (0.106, 1.600, -0.010), (0.122, 1.445, -0.004)], 0.032), ([(-0.05, 1.79, -0.02), (-0.094, 1.71, -0.012), (-0.106, 1.600, -0.006), (-0.124, 1.490, 0.004)], 0.032),
+        "locks": locks(0.013, [([(0.03, 1.80, 0.01), (0.086, 1.74, 0.034), (0.093, 1.660, 0.040), (0.094, 1.592, 0.046)], 0.027), ([(-0.03, 1.80, 0.01), (-0.084, 1.74, 0.038), (-0.090, 1.655, 0.044), (-0.091, 1.578, 0.048)], 0.027),
+                               ([(0.05, 1.79, -0.02), (0.094, 1.71, -0.012), (0.106, 1.600, -0.010), (0.112, 1.540, -0.008)], 0.032), ([(-0.05, 1.79, -0.02), (-0.094, 1.71, -0.012), (-0.106, 1.600, -0.006), (-0.114, 1.515, 0.000)], 0.032),
                                ([(0.05, 1.77, -0.05), (0.084, 1.68, -0.062), (0.092, 1.570, -0.078), (0.108, 1.465, -0.092)], 0.038), ([(-0.05, 1.77, -0.05), (-0.084, 1.68, -0.062), (-0.092, 1.570, -0.074), (-0.104, 1.430, -0.090)], 0.038),
                                ([(0.02, 1.78, -0.08), (0.028, 1.66, -0.104), (0.032, 1.440, -0.126)], 0.046), ([(-0.03, 1.76, -0.08), (-0.032, 1.63, -0.106), (-0.036, 1.480, -0.124)], 0.044),
-                               ([(-0.02, 1.80, 0.03), (0.016, 1.785, 0.068), (0.030, 1.720, 0.088), (0.036, 1.640, 0.094)], 0.013), ([(-0.03, 1.79, 0.03), (-0.050, 1.755, 0.064), (-0.060, 1.690, 0.078), (-0.056, 1.560, 0.086)], 0.013)], face, 0.026),
+                               ([(-0.02, 1.80, 0.03), (0.016, 1.785, 0.068), (0.030, 1.720, 0.088), (0.034, 1.665, 0.092)], 0.013), ([(-0.03, 1.79, 0.03), (-0.050, 1.755, 0.064), (-0.060, 1.690, 0.078), (-0.060, 1.620, 0.084)], 0.013)], face, 0.026),
     }
 
 
@@ -2119,7 +2120,9 @@ def paint_cloth(p, colour, kind, seed):
     elif kind == "linen":  # a nightgown: pleats down the breast, stained in big soft clouds, filthy at the hem
         c *= (1 - 0.20 * (np.abs(((x + 0.007) % 0.014) - 0.007) < 0.0022) * (np.abs(x) < 0.062) * (z > 0) * (y > 1.27) * (y < 1.44))[:, None]
         c = blend(c, (58, 48, 35), 1.5 * (noise(p, 6, seed + 27) - 0.42) + 0.30 * (mid - 0.5))
-        return blend(c, (40, 34, 25), np.clip((0.78 - y) / 0.62, 0, 1) ** 1.4 * (0.45 + 0.9 * noise(p * (1, 0.35, 1), 16, seed + 28)))
+        knees = np.clip(1.5 - np.hypot(np.abs(x) - 0.095, (y - 0.56) * 0.8) / 0.075, 0, 1) * (z > 0)
+        c = blend(c, (34, 28, 20), knees * (0.10 + 0.95 * noise(p, 22, seed + 29)))
+        return blend(c, (32, 27, 19), np.clip((0.72 - y) / 0.36, 0, 1) ** 1.3 * (0.55 + 0.9 * noise(p * (1, 0.35, 1), 16, seed + 28)))
     elif kind == "sport":  # a pale stripe down each side
         c = blend(c, (104, 98, 88), 0.75 * (np.abs(z + 0.004) < 0.011) * (np.abs(x) > 0.05))
     elif kind == "number":
@@ -2197,6 +2200,8 @@ def paint_person(p, n, tag, body, seed, open_air):
         below = np.clip((w.c[1] - y) / 0.03, 0, 1) * np.clip(1 - (w.c[1] - y) / 0.38, 0, 1) * np.clip(1.2 - np.abs(x - w.c[0]) / w.r[0], 0, 1)
         facing = np.clip(1.4 - np.linalg.norm(p[:, [0, 2]] - w.c[[0, 2]], axis=1) / (w.r[0] + 0.05), 0, 1)
         run = np.clip((noise(p * (1, 0.10, 1), 60, seed + 32) - 0.42) * 4, 0, 1)
+        if "run" in body and w.bone == "Trunk":
+            below = below * np.clip((y - 1.07) / 0.09, 0, 1)
         c = blend(c, (44, 10, 9), run * below * facing * 1.1 * plain * (tag != LOCKS_TAG))
     # Mouth, chin and chest.
     h = (p - HEAD_AT - face["at"]) / face["size"] + HEAD_AT
@@ -2206,6 +2211,9 @@ def paint_person(p, n, tag, body, seed, open_air):
     if body.get("drips"):  # a bare neck and chest: the blood runs down in thin lines
         bib *= np.clip((noise(p * (1, 0.06, 0.4), 95, seed + 39) - 0.50) * 6, 0, 1) * np.where(y > 1.44, np.clip((1.58 - y) / 0.05, 0, 1), 1)
     c = blend(c, (46, 11, 9), bib * np.where(y > 1.47, 0.45, 0.8) * plain * (tag != LOCKS_TAG))
+    if "run" in body:  # a dark stream out of the mouth, down the neck and the breast
+        stream = np.clip(1.5 - np.abs(x - 0.010 * np.sin(y * 11)) / 0.042, 0, 1) * np.clip((y - 0.96) / 0.16, 0, 1) * (z > 0.01) * (y < 1.60) * np.clip((noise(p * (1, 0.12, 1), 55, seed + 41) - 0.28) * 4, 0, 1)
+        c = blend(c, (42, 10, 9), stream * 0.92 * plain * (tag != LOCKS_TAG))
     # Hands that dug in it.
     c = blend(c, (42, 12, 10), np.clip((0.875 - y) * 10, 0, 1) * (np.abs(x) > 0.27) * np.clip(mid * 2.2 - 0.55, 0, 1) * (tag == SKIN_TAG))
     nails = (tag == SKIN_TAG) & (np.abs(x) > 0.27) & (y < 0.735)
@@ -2221,12 +2229,15 @@ def paint_person(p, n, tag, body, seed, open_air):
     for s in (1, -1):  # sunk, bruised eyes
         socket = np.linalg.norm((h - (s * 0.031, 1.683, 0.080)) / (1.15, 0.85, 1.3), axis=1)
         c = blend(c, (30, 17, 19), np.clip((0.031 - socket) / 0.012, 0, 0.92) * head)
-    c = blend(c, (26, 9, 9), np.clip((0.010 - np.abs(h[:, 1] - 1.6175 + 0.6 * face["long"] + 0.0006 * face["open"])) / 0.006, 0, 1) * (np.abs(h[:, 0]) < face["mouth"]) * (h[:, 2] > 0.02) * (h[:, 2] < 0.088) * head)
+    c = blend(c, (26, 9, 9), np.clip((0.010 - np.abs(h[:, 1] - 1.6175 + 0.6 * face["long"] + 0.0006 * face["open"] + face["drop"] / 2) + face["drop"] / 2) / 0.006, 0, 1) * (np.abs(h[:, 0]) < face["mouth"]) * (h[:, 2] > 0.02) * (h[:, 2] < 0.088) * head)
     c = blend(c, (62, 40, 36), 0.40 * np.clip((0.0055 - np.abs(h[:, 1] - 1.6265 + 0.6 * face["long"])) / 0.003, 0, 1) * (np.abs(h[:, 0]) < face["mouth"]) * (h[:, 2] >= 0.082) * head)
     for centre, r in face["wounds"]:
         d = (np.linalg.norm((h - centre) / np.array(r), axis=1) - 1) * min(r)
         c = blend(c, (46, 11, 10), np.clip(1 - d / 0.013, 0, 1) * head)
         c = np.where(((d < 0.0015) & head)[:, None], meat * 0.9, c)
+    if face["drop"]:  # nothing but a dark throat behind a jaw that hangs loose
+        maw = np.clip((h[:, 1] - (1.612 - face["drop"])) / 0.010, 0, 1) * np.clip((1.622 - h[:, 1]) / 0.008, 0, 1) * np.clip((0.050 - h[:, 2]) / 0.012, 0, 1) * (h[:, 2] > -0.012) * np.clip((0.044 - np.abs(h[:, 0])) / 0.008, 0, 1)
+        c = blend(c, (24, 7, 7), 0.95 * maw * head)
     if body["locks"]:  # the scalp, should the hair not cover it
         hair = Layer("hair", *body["locks"], k=0.012).sdf(p)
         c = blend(c, np.array(body["hair"], float) * 0.7, np.clip((0.004 - hair) / 0.004, 0, 1) * head)
@@ -2325,8 +2336,10 @@ def build_person(name):
         field_part(hair.sdf, hair.adds, 620, 0.0050, LOCKS_TAG, 1.0)
         # Hair hangs from the skull and never from the neck, but for the `loose` ends of long hair: a
         # head thrown back would hold them out like spikes.
-        ends = body.get("loose", 0.0) * np.clip((1.64 - parts[-1][0][:, 1]) / 0.16, 0, 1)
-        parts[-1] = (*parts[-1][:3], np.tile([NAMES.index("Head"), NAMES.index("Neck") if ends.any() else 0, 0, 0], (len(ends), 1)), np.stack([1 - ends, ends, 0 * ends, 0 * ends], 1), parts[-1][5])
+        hair_y = parts[-1][0][:, 1]
+        ends = np.clip((1.70 - hair_y) / 0.14, 0, 1) * np.clip((0.02 - parts[-1][0][:, 2]) / 0.06, 0, 1) if "loose" in body else 0 * hair_y
+        neck = [NAMES.index("Neck"), NAMES.index("Spine2")] if "loose" in body else [0, 0]
+        parts[-1] = (*parts[-1][:3], np.tile([NAMES.index("Head"), *neck, 0], (len(ends), 1)), np.stack([1 - ends, ends * (1 - ends), ends**2, 0 * ends], 1), parts[-1][5])
     if "wrap" in body:  # a hood or a bandage: it goes with the skull
         wrap = body["wrap"][1]
         field_part(wrap.sdf, wrap.adds, body["wrap"][2], 0.0045, WRAP_TAG, 1.3)
