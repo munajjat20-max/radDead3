@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds RadDead's zombies: four walkers, two each of brutes, sprinters, limpers and listeners, ten older bodies, the crawler, screamer, bloater and riot zombie, their clip
+"""Builds RadDead's zombies: four walkers, two each of brutes, sprinters, limpers and listeners, the berserker, ten older bodies, the crawler, screamer, bloater and riot zombie, their clip
 and the shared walk cycle. All our own work.
 
     python tools/build_zombies.py [out_dir] [--only zombie_male_a]
@@ -1561,15 +1561,16 @@ def big_ears(face):
 def face_bits(face, rng):
     """(vertices, triangles, tag, bone): teeth and eyes."""
     place, down, out = face_place(face), -face["long"] * 0.6, []
-    for bone, y, way, count in (("Head", 1.6235, -1, 7), ("Jaw", 1.6095, 1, 6)):
+    big, more = face.get("teeth", (1.0, 0))  # how long and how many more
+    for bone, y, way, count in (("Head", 1.6235, -1, 7 + more), ("Jaw", 1.6095, 1, 6 + more)):
         for x in np.linspace(-0.82, 0.82, count) * face["mouth"]:
             if rng.random() < 0.16:
                 continue
             z = 0.0835 - 14 * x * x
-            path = [(x, y + down - way * 0.004, z - 0.003), (x * 1.02, y + down + way * rng.uniform(0.0055, 0.0085), z)]
+            path = [(x, y + down - way * 0.004, z - 0.003), (x * 1.02, y + down + way * rng.uniform(0.0055, 0.0085) * big, z)]
             if bone == "Jaw":
                 path = [swing_jaw(p, face["open"]) for p in path]
-            v, f = tube(path, [0.0044, 0.0026], 4)
+            v, f = tube(path, [0.0044 * big**0.4, 0.0026 / big], 4)
             out.append((place(v), f, TEETH_TAG, bone))
     for s in face["eyes"]:
         eye = np.array((s * 0.031, 1.6845, 0.066))
@@ -1963,9 +1964,191 @@ def listener_female(rng):
     }
 
 
+# --- the berserker ---------------------------------------------------------------------------------
+#
+# Its muscles are one layer and what is left of its skin lies over them, so a tear in the skin has a
+# real edge and shows the muscle it lies on.
+
+BERSERK_GLOW = (1.0, 0.36, 0.08)
+
+
+class Torn:
+    """Another shape with a wandering edge: where skin has torn away."""
+
+    def __init__(self, shape, wander=0.035):
+        self.shape, self.bone, self.wander = shape, shape.bone, wander
+        self.lo, self.hi = shape.lo - wander / 2, shape.hi + wander / 2
+
+    def sdf(self, p):
+        return self.shape.sdf(p) + self.wander * (0.7 * noise(p, 24, 61) + 0.3 * noise(p, 60, 62) - 0.5)
+
+
+def spindle(bone, a, b, r, ends=(0.45, 0.35), belly=0.42):
+    """A muscle: thick in the middle, tendons at both ends."""
+    a, b = np.array(a, float), np.array(b, float)
+    mid = a + (b - a) * belly
+    return [Cone(bone, a, mid, r * ends[0], r), Cone(bone, mid, b, r, r * ends[1])]
+
+
+class Flayed(Layer):
+    """Muscle with the skin still on it, `skin` thick, but where the `gone` shapes tore it off. One closed shape,
+    so that skin and flesh cannot come apart in a bend."""
+
+    def __init__(self, look, adds, gone, skin, k):
+        super().__init__(look, adds, k=k)
+        self.gone, self.skin = gone, skin
+
+    def left(self, p):
+        """How far from the edge of the skin, in metres; less than nothing on bare muscle."""
+        return np.min([g.sdf(p) for g in self.gone], 0)
+
+    def sdf(self, p):
+        d = super().sdf(p)
+        at = np.flatnonzero(np.abs(d) < 0.03)
+        d[at] -= self.skin * np.clip(self.left(p[at]) / 0.005, 0, 1)
+        return d
+
+
+def berserker_arm(side, s, out):
+    arm, elbow, hand = AT[side + "Arm"], AT[side + "ForeArm"], AT[side + "Hand"]
+    push = np.array((s * out, 0, 0))
+    top, low = arm + push * 0.7 + (0, 0.010, 0), elbow + push * 0.6
+    on = lambda a, b, t, x, z: a + (b - a) * t + (s * x, 0, z)
+    shapes = [Cone(side + "Arm", top + (0, -0.02, 0), low, 0.044, 0.034), Cone(side + "ForeArm", low, hand, 0.034, 0.024)]
+    # Shoulder cap in three heads.
+    for x, z, r in ((0.006, 0.038, 0.047), (0.036, -0.002, 0.053), (0.004, -0.042, 0.047)):
+        shapes += spindle(side + "Arm", top + (s * x * 0.4, 0.012, z * 0.8), on(top, low, 0.52, x * 0.9, z * 0.35), r, (0.85, 0.35), 0.30)
+    shapes += spindle(side + "Arm", on(top, low, 0.22, -0.004, 0.022), on(top, low, 0.98, 0.0, 0.020), 0.045, (0.5, 0.4), 0.52)  # biceps
+    shapes += spindle(side + "Arm", on(top, low, 0.18, 0.012, -0.024), on(top, low, 0.98, 0.006, -0.020), 0.047, (0.5, 0.5), 0.48)  # triceps
+    # The forearm's bellies, fat below the elbow and strings at the wrist.
+    for x, z, r, t in ((0.022, 0.018, 0.040, 0.28), (-0.016, 0.022, 0.035, 0.34), (0.012, -0.026, 0.038, 0.30), (-0.020, -0.012, 0.031, 0.40)):
+        shapes += spindle(side + "ForeArm", on(low, hand, -0.02, x * 0.6, z * 0.6), on(low, hand, 0.96, x * 0.45, z * 0.5), r, (0.75, 0.36), t)
+    return shapes
+
+
+def berserker_leg(side, s):
+    hip, knee, foot = AT[side + "UpLeg"], AT[side + "Leg"], AT[side + "Foot"]
+    on = lambda a, b, t, x, z: a + (b - a) * t + (s * x, 0, z)
+    shapes = [Cone(side + "UpLeg", hip + (0, -0.03, -0.004), knee, 0.060, 0.040), Ball(side + "Leg", knee + (0, 0, 0.020), (0.036, 0.042, 0.036)),
+              Cone(side + "Leg", knee, foot + (0, 0.01, 0), 0.038, 0.0300)]
+    shapes += spindle(side + "UpLeg", on(hip, knee, 0.05, 0.014, 0.026), on(hip, knee, 0.97, 0.020, 0.016), 0.044, (0.7, 0.45), 0.6)
+    shapes += spindle(side + "UpLeg", on(hip, knee, 0.10, -0.018, 0.028), on(hip, knee, 1.00, -0.016, 0.018), 0.043, (0.7, 0.6), 0.62)
+    shapes += spindle(side + "UpLeg", on(hip, knee, 0.08, 0.004, -0.028), on(hip, knee, 0.99, 0.004, -0.016), 0.043, (0.8, 0.5), 0.42)
+    shapes += spindle(side + "Leg", on(knee, foot, 0.04, 0.018, -0.022), on(knee, foot, 0.80, 0.004, -0.018), 0.036, (0.55, 0.40), 0.34)
+    shapes += spindle(side + "Leg", on(knee, foot, 0.02, -0.018, -0.020), on(knee, foot, 0.84, -0.004, -0.018), 0.038, (0.55, 0.38), 0.40)
+    shapes += spindle(side + "Leg", on(knee, foot, 0.06, 0.014, 0.012), on(knee, foot, 0.90, -0.004, 0.006), 0.026, (0.7, 0.6), 0.35)
+    return shapes
+
+
+def talons(side, s):
+    """Fingers that end in hooked claws as long as the fingers."""
+    out = []
+    for finger, long in (("Index", 0.105), ("Middle", 0.115), ("Ring", 0.108), ("Pinky", 0.088), ("Thumb", 0.075)):
+        b, c = AT[f"{side}Hand{finger}2"], AT[f"{side}Hand{finger}3"]
+        way = (c - b) / np.linalg.norm(c - b)
+        root = c + (c - b) * 0.55
+        hook = np.array((-s * 0.10, 0.0, 0.34 if finger != "Thumb" else 0.10))
+        path = [root, root + way * long * 0.5 - hook * long * 0.10, root + (way + hook) * long]
+        out += [Cone(f"{side}Hand{finger}3", path[0], path[1], 0.0105, 0.0078), Cone(f"{side}Hand{finger}3", path[1], path[2], 0.0078, 0.0026)]
+    return out
+
+
+def toe_claws(side, s):
+    ball = AT[side + "ToeBase"]
+    return [Cone(side + "ToeBase", ball + (s * x, -0.016, z), ball + (s * x * 1.05, -0.025, z + 0.030), r, 0.003)
+            for x, z, r in ((-0.028, 0.086, 0.0100), (-0.005, 0.084, 0.0080), (0.014, 0.074, 0.0076), (0.030, 0.060, 0.0072), (0.045, 0.045, 0.0070))]
+
+
+def berserker(rng):
+    """Skinned alive by its own rage: bare muscle under torn grey skin, hooked claws, burst wrist straps."""
+    trunk = [(0.880, 0.112, 0.084, -0.012), (0.955, 0.134, 0.092, -0.010), (1.050, 0.126, 0.082, -0.008), (1.130, 0.126, 0.082, -0.008), (1.220, 0.150, 0.100, -0.012),
+             (1.310, 0.176, 0.118, -0.020), (1.390, 0.172, 0.112, -0.028), (1.460, 0.134, 0.086, -0.034), (1.540, 0.070, 0.064, -0.030)]
+    meat = both(lambda side, s: [
+        Cone("Neck", (s * 0.020, 1.605, -0.034), (s * 0.100, 1.530, -0.027), 0.026, 0.050), Cone(side + "Shoulder", (s * 0.100, 1.530, -0.027), (s * 0.186, 1.474, -0.022), 0.050, 0.049),  # neck to shoulder
+        *spindle("Neck", (s * 0.046, 1.622, -0.012), (s * 0.014, 1.446, 0.036), 0.0185, (0.8, 0.8), 0.5),  # the cords of the neck
+        *spindle("Trunk", (s * 0.018, 1.392, 0.070), (s * 0.156, 1.424, 0.036), 0.050, (0.7, 0.6), 0.5),  # chest, upper and lower
+        *spindle("Trunk", (s * 0.018, 1.335, 0.082), (s * 0.156, 1.385, 0.036), 0.053, (0.75, 0.6), 0.45),
+        *spindle("Trunk", (s * 0.040, 1.080, -0.062), (s * 0.152, 1.360, -0.054), 0.062, (0.5, 0.8), 0.72),  # the back's wide wings
+        *spindle("Trunk", (s * 0.030, 1.030, -0.070), (s * 0.034, 1.420, -0.112), 0.030, (0.8, 0.8), 0.5),  # beside the spine
+        *[Ball("Trunk", (s * 0.030, y, z), (0.029, 0.030, 0.022)) for y, z in ((1.242, 0.082), (1.180, 0.070), (1.118, 0.066), (1.056, 0.068))],  # belly
+        *[c for i in range(4) for c in spindle("Trunk", (s * 0.072, 1.262 - 0.044 * i, 0.078 - 0.006 * i), (s * (0.142 - 0.010 * i), 1.300 - 0.040 * i, 0.010), 0.019, (0.5, 0.5))],  # over the ribs
+    ])
+    meat += both(lambda side, s: berserker_arm(side, s, 0.040) + berserker_leg(side, s))
+    meat = [Loft(trunk)] + meat
+    arm, elbow, hand = (AT["Right" + n] for n in ("Arm", "ForeArm", "Hand"))
+    gone = [Torn(shape) for shape in (
+        Cone("RightArm", arm + (-0.02, 0.05, 0), elbow + (-0.03, -0.03, 0), 0.100), Ball("Trunk", (-0.090, 1.370, 0.120), (0.120, 0.090, 0.110)),
+        Ball("Trunk", (0.010, 1.170, 0.110), (0.070, 0.115, 0.060)), Ball("Trunk", (-0.020, 1.330, -0.150), (0.095, 0.230, 0.080)),
+        Cone("LeftForeArm", AT["LeftForeArm"] + (0.05, -0.03, 0.02), AT["LeftHand"] + (0.0, 0.06, 0.02), 0.050), Ball("LeftArm", (0.265, 1.390, 0.045), (0.060, 0.075, 0.055)),
+        Ball("LeftUpLeg", (0.110, 0.660, 0.080), (0.055, 0.110, 0.050)), Ball("RightLeg", (-0.140, 0.390, 0.000), (0.055, 0.125, 0.070)))]
+    body = Flayed("skin", meat, gone, 0.005, 0.008)
+    trousers = [grown(trunk, 0.010, 0.880, 1.035, ragged=0.01)] + trouser_leg("Left", 1, (0.081, 0.08, 0.078), 0.700, 0.08) + trouser_leg("Right", -1, (0.081, 0.072, 0.066), 0.440, 0.07)
+    along = lambda side, t, out: AT[side + "ForeArm"] + (AT[side + "Hand"] - AT[side + "ForeArm"]) * t + (out, 0, 0)
+    straps = both(lambda side, s: [Sleeve(side + "ForeArm", along(side, 0.66, 0), along(side, 0.92, 0), 0.044, 0.041), Ball(side + "ForeArm", along(side, 0.78, s * 0.040), (0.010, 0.017, 0.015))])
+    ridge = lambda y: -0.098 - 0.036 * np.sin((1.54 - y) * 6.0)
+    spine = [Cone("Trunk", (0, y + 0.014, ridge(y) + 0.006), (0, y - 0.022, ridge(y) - 0.034), 0.0195, 0.0070) for y in np.linspace(1.500, 1.070, 7)]
+    spine += [Cone("Trunk", (0, a, ridge(a) + 0.004), (0, b, ridge(b) + 0.004), 0.013) for a, b in zip(np.linspace(1.500, 1.070, 7), np.linspace(1.500, 1.070, 7)[1:])]
+    lip = swing_jaw((0, 1.6085, 0.093), 21)
+    face = FACE | {"wide": 0.98, "long": 0.006, "brow": 0.0180, "cheek": 0.0210, "hollow": 1.0, "nose": 0.55, "jaw": 1.12, "chin": 0.0185, "open": 21, "mouth": 0.036, "neck": 0.056, "ears": 0.55, "size": 0.98,
+                   "at": (0, -0.008, 0.020), "teeth": (2.1, 4), "wounds": (((0, 1.6235, 0.099), (0.036, 0.0085, 0.013)), (lip, (0.034, 0.0085, 0.012)), ((-0.034, 1.782, 0.020), (0.046, 0.032, 0.054)))}
+
+    def paint(c, p, tag, look, seed):
+        """Fibres that run the way each muscle pulls, pale where it turns to tendon."""
+        mid = noise(p, 40, seed + 50)
+        edge = body.left(p)
+        skin_at = (tag == LAYER_TAG) & (look == "skin") & (edge > 0.001)
+        vein = 1 - np.abs(noise(p + (mid[:, None] - 0.5) * 0.03, 26, seed + 55) - 0.5) * 26
+        c = blend(c, (30, 22, 27), np.clip(vein, 0, 1) * 0.65 * np.clip((noise(p, 9, seed + 56) - 0.40) * 5, 0, 1) * (skin_at | (tag == SKIN_TAG)))
+        c = blend(c, (34, 9, 8), np.clip(1 - edge / (0.010 + 0.020 * mid), 0, 1) * skin_at)
+        c = blend(c, (33, 12, 11), np.clip((noise(p * (1, 0.4, 1), 16, seed + 57) - 0.50) * 4, 0, 0.85) * (look == "trousers"))
+        # The lower half of its face has no skin left, nor its right cheek up to the split scalp.
+        h = (p - HEAD_AT - face["at"]) / face["size"] + HEAD_AT
+        low = 1.648 + 0.30 * np.abs(h[:, 0]) + 0.030 * (noise(p, 45, seed + 58) - 0.5) + 0.125 * np.clip((-h[:, 0] - 0.016 + 0.045 * (noise(p, 38, seed + 61) - 0.5)) / 0.018, 0, 1) - 0.20 * np.clip((0.030 - h[:, 2]) / 0.05, 0, 1)
+        bare = np.clip((low - h[:, 1]) / 0.004, 0, 1) * np.clip((h[:, 1] - 1.530) / 0.02, 0, 1) * (tag == SKIN_TAG) * (np.abs(p[:, 0]) < 0.12)
+        strings = noise(np.stack([np.arctan2(h[:, 0], h[:, 2] + 0.03) * 0.10 + 0.12 * h[:, 1], h[:, 1] * 0.10, 0 * h[:, 0]], 1), 260, seed + 59)
+        raw = blend(np.array((58, 21, 19)) * (0.35 + 1.0 * strings)[:, None], (104, 88, 70), np.clip((noise(p, 30, seed + 60) - 0.55) * 5, 0, 0.8) * (0.4 + 0.6 * strings))
+        c = blend(c, raw, bare)
+        c = blend(c, (22, 8, 8), np.clip(1 - np.abs(low - h[:, 1]) / 0.006, 0, 0.8) * (tag == SKIN_TAG) * (np.abs(p[:, 0]) < 0.12))
+        m = np.flatnonzero((tag == LAYER_TAG) & (look == "skin") & (edge <= 0.001))
+        q, best, fibre, end = p[m], np.full(len(m), 9.0), np.zeros(len(m)), np.zeros(len(m))
+        for shape in meat[1:]:
+            d = shape.sdf(q)
+            near = np.flatnonzero(d < best)
+            best[near] = d[near]
+            if isinstance(shape, Cone):
+                way = shape.b - shape.a
+                t = np.clip((q[near] - shape.a) @ way / (way @ way), 0, 1)
+                off = q[near] - shape.a - t[:, None] * way
+                fibre[near] = noise(off * 230 + (t * np.linalg.norm(way) * 9)[:, None], 1.0, seed + 51)
+                end[near] = np.where(shape.rb < shape.ra, t, 1 - t) if min(shape.ra, shape.rb) < 0.62 * max(shape.ra, shape.rb) else 0
+            else:
+                fibre[near] = noise(q[near] * (1, 0.2, 1), 230, seed + 51)
+                end[near] = 0
+        flesh = np.array((66, 22, 20)) * (0.55 + 0.85 * fibre)[:, None]
+        flesh = blend(flesh, (112, 92, 74), np.clip((end - 0.62) * 2.4, 0, 0.75) * (0.5 + 0.6 * fibre))
+        flesh = blend(flesh, (28, 9, 10), (noise(q, 12, seed + 52) - 0.50) * 2.4)  # dried black
+        c[m] = blend(flesh, (92, 66, 56), (noise(q, 21, seed + 53) - 0.66) * 3)  # rags of skin still on it
+        claw = (tag == SKIN_TAG) & (((np.abs(p[:, 0]) > 0.27) & (p[:, 1] < 0.748)) | ((np.abs(p[:, 0]) > 0.27) & (p[:, 2] > 0.055) & (p[:, 1] < 0.80)) | ((p[:, 1] < 0.05) & (p[:, 2] > 0.182)))
+        horn = np.array((44, 36, 27)) * (0.6 + 0.8 * noise(p * (1, 0.15, 1), 120, seed + 54))[:, None]
+        c = np.where(claw[:, None], blend(horn, (52, 10, 9), (mid - 0.45) * 2.5), c)
+        return c
+
+    return {
+        "arms": ((0.074, 0.040), (0.074, 0.040)), "skin": (80, 73, 64), "eyes": (214, 84, 22), "hair": (24, 20, 19), "hand": (1.45, 0.006, 0.0265), "shoes": (None, None), "shaft": 0.115, "bare": 1.12, "reach": 1.3,
+        "talons": talons, "toe_claws": toe_claws, "paint": paint, "drips": True,
+        "looks": {"trousers": ((40, 40, 42), "work"), "strap": ((44, 33, 25), "leather")},
+        "layers": [body, Layer("bone", spine, k=0.004), Layer("trousers", trousers, wrinkle=0.008, k=0.012), Layer("strap", straps, k=0.006),
+                   Layer("skin", [Cone("Neck", (0, 1.49, -0.028), (0, 1.58, -0.012), 0.062, 0.054)])],
+        "wounds": Wounds([Ball("Trunk", (0.098, 1.238, 0.082), (0.050, 0.056, 0.050))], [Layer("bone", ribs(1, (1.262, 1.234, 1.206), 0.128, 0.076, 0.0078), k=0.004)]),
+        "face": face,
+        "locks": None,
+    }
+
+
 # Their files. Kept after ZOMBIES' own: a zombie's place in the list is its seed.
 PEOPLE = {f"zombie_{make.__name__}": make for make in (walker_male_a, walker_male_b, walker_female_a, walker_female_b, brute_male, brute_female,
-                                                       sprinter_male, sprinter_female, limper_male, limper_female, listener_male, listener_female)}
+                                                       sprinter_male, sprinter_female, limper_male, limper_female, listener_male, listener_female,
+                                                       berserker)}
 ZOMBIES |= PEOPLE
 
 
@@ -2041,7 +2224,8 @@ def paint_person(p, n, tag, body, seed, open_air):
     face, looks = body["face"], body["looks"]
     names = ["skin", "bone", "gut", "raw"] + list(looks)
     look = np.zeros(len(p), int)
-    look[tag == SHOE_TAG] = names.index("shoe")
+    if (tag == SHOE_TAG).any():
+        look[tag == SHOE_TAG] = names.index("shoe")
     if "drape" in body:
         look[tag == DRAPE_TAG] = names.index(body["drape"][0])
     if "wrap" in body:
@@ -2139,10 +2323,12 @@ def paint_person(p, n, tag, body, seed, open_air):
     c[m] = blend(np.tile(np.array((128, 112, 76.0)), (m.sum(), 1)), (58, 30, 18), (mid[m] - 0.35) * 2.5)
     m = tag == BALL_TAG
     c[m] = np.array((84, 70, 58)) * (0.6 + 0.6 * mid[m])[:, None]
+    if "paint" in body:  # what only this body has
+        c = body["paint"](c, p, tag, np.array(names)[look], seed)
     # Light from above, kept in the paint: it holds the shapes together in flat light.
     c *= (0.90 + 0.14 * n[:, 1])[:, None]
     c *= np.where(tag == SOCKET_TAG, 0.88, 0.34 + 0.66 * open_air)[:, None]
-    c[tag == EYE] = (214, 196, 140)
+    c[tag == EYE] = body.get("eyes", (214, 196, 140))
     return np.clip(c, 0, 255).astype(np.uint8)
 
 
@@ -2180,8 +2366,8 @@ def build_person(name):
     field_part(head.sdf, adds, 1650, 0.0042, SKIN_TAG, 2.0)
     thick, claw, *wrists = body["hand"]
     for side, s in (("Left", 1), ("Right", -1)):
-        hand = Layer("skin", fingers(side, s, thick, claw, wrists[0 if s == 1 else -1]), k=0.0045)
-        field_part(hand.sdf, hand.adds, 560, 0.0028, SKIN_TAG, 1.25)
+        hand = Layer("skin", fingers(side, s, thick, claw, wrists[0 if s == 1 else -1]) + body.get("talons", lambda *_: [])(side, s), k=0.0045)
+        field_part(hand.sdf, hand.adds, 700 if "talons" in body else 560, 0.0028, SKIN_TAG, 1.25)
         size = body["shoes"][0 if s == 1 else 1]
         if size:
             upper, sole, high = shoe(side, s, size, body["shaft"])
@@ -2193,10 +2379,11 @@ def build_person(name):
                 field_part(Layer("shoe", high).sdf, high, 90, 0.0045, SHOE_TAG, 1.0)
         else:
             shapes_of = bare_foot(side, s, body.get("bare", 1.40 if "brute" in name else 1.0))
+            shapes_of += body.get("toe_claws", lambda *_: [])(side, s)
             if side in body.get("splay", {}):
                 shapes_of = [Turned(a, AT[side + "Foot"], body["splay"][side]) for a in shapes_of]
             foot = Layer("skin", shapes_of, k=0.0025)
-            field_part(foot.sdf, foot.adds, 620, 0.0030, SKIN_TAG, 1.0)
+            field_part(foot.sdf, foot.adds, 460 if "toe_claws" in body else 620, 0.0030, SKIN_TAG, 1.0)
     # The shoulder's own inside, a little under the skin, that never turns with the arm: when the arm
     # is lifted the skin round the joint folds in, and this keeps the shoulder round.
     for side, s, (r, _), drop in zip(("Left", "Right"), (1, -1), body["arms"], body.get("drops", (0, 0))):
@@ -2348,7 +2535,7 @@ def write_walk(path):
 # --- glTF --------------------------------------------------------------------------------------
 
 
-def write_glb(path, name, pos, nor, uv, tris, tags, joints, weight, image):
+def write_glb(path, name, pos, nor, uv, tris, tags, joints, weight, image, glow=(0.55, 0.42, 0.16)):
     blob = bytearray()
     views, accessors = [], []
 
@@ -2426,7 +2613,7 @@ def write_glb(path, name, pos, nor, uv, tris, tags, joints, weight, image):
         "materials": [
             {"name": "RD_zombie", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0.0, "roughnessFactor": 0.62}},
             {"name": "RD_zombie_eye", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0.0, "roughnessFactor": 0.2},
-             "emissiveFactor": [0.55, 0.42, 0.16]},
+             "emissiveFactor": list(glow)},
         ],
         "bufferViews": views, "accessors": accessors, "buffers": [{"byteLength": 0}],
     }
@@ -2498,7 +2685,7 @@ def main(args):
         AT.update({n: np.array(p, float) for n, (_, p) in BONES.items()} | (GUT_REST if name == "zombie_crawler" else {}))
         pos, nor, uv, tris, tags, joints, weight, image = build(name)
         check(name, pos, tris, joints, weight, image)
-        write_glb(out / f"{name}.glb", name, pos, nor, uv, tris, tags, joints, weight, image)
+        write_glb(out / f"{name}.glb", name, pos, nor, uv, tris, tags, joints, weight, image, **({"glow": BERSERK_GLOW} if name == "zombie_berserker" else {}))
         radii = ", ".join(f"{r:.3f}" for r in hit_radii(pos, joints, weight, tris, tags))
         print(f"{name}: {len(tris)} triangles, {(out / f'{name}.glb').stat().st_size // 1024} KB\n    // {name}\n    [{radii}],", flush=True)
     if not only and not args:
