@@ -332,13 +332,13 @@ fn burst(
     mut bursts: EventWriter<Burst>,
     mut splashes: EventWriter<Splash>,
 ) {
-    let blasts: Vec<(Entity, Ground)> = zombies
+    let blasts: Vec<(Entity, Ground, f32)> = zombies
         .iter()
         .filter(|(_, brain)| brain.0.has_burst())
-        .map(|(entity, brain)| (entity, brain.0.position))
+        .map(|(entity, brain)| (entity, brain.0.position, brain.0.feet))
         .collect();
-    for (n, &(bloater, at)) in blasts.iter().enumerate() {
-        let belly = Vec3::new(at.x, arena.0.floor_at(at) + 1.05, at.y);
+    for (n, &(bloater, at, b_feet)) in blasts.iter().enumerate() {
+        let belly = Vec3::new(at.x, b_feet + 1.05, at.y);
         // Fills the shape of the body on the very frame it goes. 195 pieces: the phone draws 220.
         for (stuff, count, speed) in [(Stuff::Gib, 6, 3.6), (Stuff::Flesh, 11, 5.0), (Stuff::Blood, 13, 5.0), (Stuff::Mist, 9, 1.6)] {
             for (way, from) in [(Vec3::X, 0.0), (Vec3::NEG_X, 0.3), (Vec3::Z, -0.35), (Vec3::NEG_Z, -0.6), (Vec3::Y, 0.5)] {
@@ -355,7 +355,7 @@ fn burst(
         }
         let you = player.body.position;
         let harm = blast_player(at.distance(you));
-        if harm > 0.0 && !driving.covered() && arena.0.sight_clear(at, you) {
+        if harm > 0.0 && !driving.covered() && arena.0.first_obstacle(at, you, b_feet + 1.05, player.body.height() + 1.0).is_none() {
             health.0.take(harm, at - you);
         }
         commands.entity(bloater).try_despawn();

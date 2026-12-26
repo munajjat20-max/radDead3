@@ -141,6 +141,6 @@ fn notice_flash(
         return;
     }
     for mut brain in &mut zombies {
-        brain.0.see_muzzle_flash(player.body.position, &config.0, &arena.0);
+        brain.0.see_muzzle_flash_at(player.body.position, player.body.height(), &config.0, &arena.0);
     }
 }

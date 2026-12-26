@@ -302,7 +302,7 @@ pub fn move_bullets(
             let scale = variant.0.scale;
             // Cheap test first: a tall cylinder round the whole body, however it lies. The
             // cylinder stands on the zombie's floor, so shift the step to that height.
-            let feet = Vec3::Y * arena.0.floor_at(brain.0.position);
+            let feet = Vec3::Y * brain.0.feet;
             if segment_vs_body(
                 (from - feet).to_array(),
                 (to - feet).to_array(),

@@ -20,37 +20,78 @@ pub struct Senses {
     pub fov_half_angle: f32,
 }
 
-/// Whether a zombie at `eye`, facing `yaw`, can see `target`.
-///
-/// The target must be in range, inside the view cone and not hidden by a wall.
-pub fn can_see(senses: &Senses, eye: Vec2, yaw: f32, target: Vec2, arena: &Arena) -> bool {
-    if eye.distance(target) > senses.sight_range {
+/// Whether a zombie at `eye` (standing at `eye_feet`), facing `yaw`, can see `target`
+/// (standing at `target_feet`), blocked by walls and ceilings.
+pub fn can_see_at(
+    senses: &Senses,
+    eye: Vec2,
+    eye_feet: f32,
+    yaw: f32,
+    target: Vec2,
+    target_feet: f32,
+    arena: &Arena,
+) -> bool {
+    let dy = target_feet - eye_feet;
+    let dist_3d = (eye.distance(target).powi(2) + dy * dy).sqrt();
+    if dist_3d > senses.sight_range {
         return false;
     }
     let off_axis = wrap_angle(yaw_toward(eye, target) - yaw).abs();
     if off_axis > senses.fov_half_angle {
         return false;
     }
-    arena.sight_clear(eye, target)
+    arena.first_obstacle(eye, target, eye_feet + 1.5, target_feet + 1.5).is_none()
 }
 
-/// How loud `noise` is to a listener, from 0 (silent) to 1 (right beside it).
-///
-/// Volume falls off with distance. A wall in between multiplies it by `wall_factor`.
-pub fn heard_strength(noise: &Noise, listener: Vec2, arena: &Arena, wall_factor: f32) -> f32 {
+/// Whether a zombie at `eye`, facing `yaw`, can see `target` on the ground.
+pub fn can_see(senses: &Senses, eye: Vec2, yaw: f32, target: Vec2, arena: &Arena) -> bool {
+    can_see_at(
+        senses,
+        eye,
+        arena.floor_at(eye),
+        yaw,
+        target,
+        arena.floor_at(target),
+        arena,
+    )
+}
+
+/// How loud `noise` (at `noise_feet`) is to a listener at `listener` (`listener_feet`),
+/// from 0 (silent) to 1 (right beside it), muffled by walls or ceilings between them.
+pub fn heard_strength_at(
+    noise: &Noise,
+    noise_feet: f32,
+    listener: Vec2,
+    listener_feet: f32,
+    arena: &Arena,
+    wall_factor: f32,
+) -> f32 {
     if noise.radius <= 0.0 {
         return 0.0;
     }
-    let distance = noise.position.distance(listener);
+    let dy = noise_feet - listener_feet;
+    let distance = (noise.position.distance(listener).powi(2) + dy * dy).sqrt();
     if distance >= noise.radius {
         return 0.0;
     }
     let strength = 1.0 - distance / noise.radius;
-    if arena.sight_clear(noise.position, listener) {
+    if arena.first_obstacle(noise.position, listener, noise_feet + 1.0, listener_feet + 1.0).is_none() {
         strength
     } else {
         strength * wall_factor
     }
+}
+
+/// How loud `noise` is to a listener on the ground, from 0 to 1.
+pub fn heard_strength(noise: &Noise, listener: Vec2, arena: &Arena, wall_factor: f32) -> f32 {
+    heard_strength_at(
+        noise,
+        arena.floor_at(noise.position),
+        listener,
+        arena.floor_at(listener),
+        arena,
+        wall_factor,
+    )
 }
 
 #[cfg(test)]

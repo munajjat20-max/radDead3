@@ -142,7 +142,7 @@ fn zombies_strike(
         let reach = config.0.attack_range + REACH_SLACK;
         // Asked every frame, near or far: it keeps the time of the swing.
         let touched = clocks.entry(entity).or_default().land(&variant.0, zombie.state_time(), gap);
-        if touched && gap <= reach && (arena.0.floor_at(zombie.position) - player.body.height()).abs() < REACH_HEIGHT {
+        if touched && gap <= reach && (zombie.feet - player.body.height()).abs() < REACH_HEIGHT {
             health
                 .0
                 .take(swing_damage(&variant.0), zombie.position - player.body.position);

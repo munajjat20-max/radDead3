@@ -137,14 +137,15 @@ pub fn pose(
     for ((brain, variant, visibility, mut motion), hurry) in zombies.iter_mut().zip(out_of_step(&strides)) {
         let motion = &mut *motion;
         let at = brain.0.position;
-        let doing = Doing { water: arena.0.water_depth(at, arena.0.floor_at(at)), ..Doing::from(&brain.0) };
+        let z_feet = brain.0.feet;
+        let doing = Doing { water: arena.0.water_depth(at, z_feet), ..Doing::from(&brain.0) };
         motion.figure.motion.hurry(hurry, dt);
         if *visibility == Visibility::Hidden {
             motion.figure.update_unseen(&doing, &variant.0, dt);
             continue;
         }
         let near = scoped || brain.0.position.distance(player.body.position) < NEAR;
-        let floor = |at: Ground| arena.0.floor_at(at);
+        let floor = |at: Ground| arena.0.top_under(at, z_feet);
         motion.figure.update(&doing, &variant.0, &floor, near, dt);
         let Some(shape) = motion.figure.shape() else {
             continue;

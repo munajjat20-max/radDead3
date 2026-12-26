@@ -12,7 +12,7 @@ use crate::hit::{Hit, HitReport, MAX_REACTIONS, Reaction, STYLES, Zone, leg_limp
 use crate::math::{Vec2, approach_angle, forward, wrap_angle, yaw_toward};
 use crate::movement::Noise;
 use crate::nav::NavGrid;
-use crate::perception::{ALERT, INVESTIGATE, SUSPICIOUS, Senses, can_see, heard_strength};
+use crate::perception::{ALERT, INVESTIGATE, SUSPICIOUS, Senses, can_see_at, heard_strength_at};
 use crate::special::{SCREAM_RANGE, SWELL_SECONDS, Scream, armour, blast_zombie};
 use crate::variation::{Archetype, Variant};
 use crate::weapon::WeaponClass;
@@ -173,6 +173,9 @@ pub struct Stimuli<'a> {
 pub struct Zombie {
     /// Position on the ground plane.
     pub position: Vec2,
+    /// Height of the zombie's feet in metres (tracks stairs and upper floors).
+    pub feet: f32,
+    feet_ready: bool,
     /// Facing angle in radians.
     pub yaw: f32,
     /// Current behaviour.
@@ -211,10 +214,12 @@ pub struct Zombie {
     /// Unit vector of the hit that knocked it down.
     fall_dir: Vec2,
     last_known: Option<Vec2>,
+    last_known_feet: f32,
     /// Seconds left of being confused: shot, or following a zombie that was.
     confused: f32,
     /// The spot an idle zombie loiters around.
     home: Vec2,
+    home_feet: f32,
     /// Where an idle zombie is heading, if it is walking.
     roam_to: Option<Vec2>,
     /// Seconds left standing before the next walk.
@@ -222,7 +227,7 @@ pub struct Zombie {
     /// Turn rate while looking about, in radians per second.
     roam_turn: f32,
     roam_seed: u32,
-    path: VecDeque<Vec2>,
+    path: VecDeque<(Vec2, f32)>,
     path_goal: Option<Vec2>,
     repath_timer: f32,
     /// Whether it may plan a route this tick, and whether it did (see [`Zombie::allow_route`]).
@@ -248,6 +253,8 @@ impl Zombie {
     pub fn new(position: Vec2, yaw: f32) -> Self {
         Self {
             position,
+            feet: 0.0,
+            feet_ready: false,
             yaw,
             state: ZombieState::Idle,
             awareness: 0.0,
@@ -268,8 +275,10 @@ impl Zombie {
             shove: Vec2::new(0.0, 0.0),
             fall_dir: Vec2::new(0.0, 0.0),
             last_known: None,
+            last_known_feet: 0.0,
             confused: 0.0,
             home: position,
+            home_feet: 0.0,
             hearing: 1.0,
             sight: 1.0,
             roam_to: None,
@@ -345,6 +354,15 @@ impl Zombie {
         }
         self.hurry = true;
         true
+    }
+
+    /// Places the zombie explicitly at foot height `feet` (for upper floors or stairs).
+    #[must_use]
+    pub fn at_height(mut self, feet: f32) -> Self {
+        self.feet = feet;
+        self.home_feet = feet;
+        self.feet_ready = true;
+        self
     }
 
     /// The same zombie with its own weight, speed and size.
@@ -423,9 +441,20 @@ impl Zombie {
         }
     }
 
-    /// A muzzle flash at `flash`. A confused zombie that sees it within [`FLASH_RANGE`] knows
-    /// where the shooter is and gives chase. Returns whether it did.
+    /// A muzzle flash at `flash` on the ground.
     pub fn see_muzzle_flash(&mut self, flash: Vec2, config: &ZombieConfig, arena: &Arena) -> bool {
+        self.see_muzzle_flash_at(flash, arena.floor_at(flash), config, arena)
+    }
+
+    /// A muzzle flash at `flash` (standing at `flash_feet`). A confused zombie that sees it
+    /// within [`FLASH_RANGE`] knows where the shooter is and gives chase. Returns whether it did.
+    pub fn see_muzzle_flash_at(
+        &mut self,
+        flash: Vec2,
+        flash_feet: f32,
+        config: &ZombieConfig,
+        arena: &Arena,
+    ) -> bool {
         if self.dead
             || self.confused <= 0.0
             || self.is_down()
@@ -438,10 +467,12 @@ impl Zombie {
             sight_range: FLASH_RANGE,
             fov_half_angle: config.fov_half_angle,
         };
-        if !can_see(&senses, self.position, self.yaw, flash, arena) {
+        let eye_feet = if self.feet_ready { self.feet } else { arena.floor_at(self.position) };
+        if !can_see_at(&senses, self.position, eye_feet, self.yaw, flash, flash_feet, arena) {
             return false;
         }
         self.last_known = Some(flash);
+        self.last_known_feet = flash_feet;
         self.awareness = ALERT;
         self.confused = 0.0;
         self.since_seen = 0.0;
@@ -465,7 +496,8 @@ impl Zombie {
             position: noise.position,
             radius: noise.radius * self.hearing,
         };
-        if heard_strength(&heard, self.position, arena, config.wall_hearing_factor) <= 0.0 {
+        let listener_feet = if self.feet_ready { self.feet } else { arena.floor_at(self.position) };
+        if heard_strength_at(&heard, arena.floor_at(noise.position), self.position, listener_feet, arena, config.wall_hearing_factor) <= 0.0 {
             return false;
         }
         self.last_known = Some(noise.position);
@@ -484,7 +516,7 @@ impl Zombie {
         self.last_known
     }
 
-    /// Runs the brain for `dt` seconds.
+    /// Runs the brain for `dt` seconds, assuming the player stands on the ground.
     pub fn think(
         &mut self,
         stimuli: Stimuli<'_>,
@@ -493,6 +525,25 @@ impl Zombie {
         nav: &NavGrid,
         dt: f32,
     ) {
+        self.think_at(stimuli, arena.floor_at(stimuli.player), config, arena, nav, dt);
+    }
+
+    /// Runs the brain for `dt` seconds with the player standing at `player_feet`.
+    pub fn think_at(
+        &mut self,
+        stimuli: Stimuli<'_>,
+        player_feet: f32,
+        config: &ZombieConfig,
+        arena: &Arena,
+        nav: &NavGrid,
+        dt: f32,
+    ) {
+        if !self.feet_ready {
+            self.feet = arena.floor_at(self.position);
+            self.home_feet = self.feet;
+            self.last_known_feet = self.feet;
+            self.feet_ready = true;
+        }
         self.tick_hits(dt);
         self.confused = (self.confused - dt).max(0.0);
         self.scream.tick(dt);
@@ -510,31 +561,38 @@ impl Zombie {
         let (before, yaw_before) = (self.position, self.yaw);
         if self.is_reeling() {
             self.stumble_on(config, arena, dt);
+            self.settle_feet(arena, self.radius(config), dt);
             self.velocity = (self.position - before) * (1.0 / dt.max(1e-4));
             return;
         }
-        let sees = can_see(
+        let sees = can_see_at(
             &Senses {
                 sight_range: config.sight_range * self.sight,
                 fov_half_angle: config.fov_half_angle * self.sight.max(0.6),
             },
             self.position,
+            self.feet,
             self.yaw,
             stimuli.player,
+            player_feet,
             arena,
         );
         let loudest = self.listen(stimuli.noises, config, arena);
 
         if sees {
-            let closeness = 2.0 - self.position.distance(stimuli.player) / config.sight_range;
+            let dy = player_feet - self.feet;
+            let dist = (self.position.distance(stimuli.player).powi(2) + dy * dy).sqrt();
+            let closeness = 2.0 - dist / config.sight_range;
             self.awareness += config.sight_gain * closeness * dt;
             self.last_known = Some(stimuli.player);
+            self.last_known_feet = player_feet;
             self.since_seen = 0.0;
         } else {
             self.since_seen += dt;
             // A confused zombie keeps to its own lead; a shot does not drag it to the shooter.
             if let Some(position) = loudest.filter(|_| self.confused <= 0.0) {
                 self.last_known = Some(position);
+                self.last_known_feet = arena.floor_at(position);
             }
         }
         if !sees && loudest.is_none() {
@@ -564,14 +622,30 @@ impl Zombie {
             ZombieState::Idle => self.idle(config, arena, nav, dt),
             ZombieState::Suspicious => self.suspicious(config, dt),
             ZombieState::Investigate => self.investigate(config, arena, nav, dt),
-            ZombieState::Chase => self.chase(stimuli.player, sees, config, arena, nav, dt),
+            ZombieState::Chase => self.chase(stimuli.player, player_feet, sees, config, arena, nav, dt),
             ZombieState::Search => self.search(config, dt),
-            ZombieState::Attack => self.attack(stimuli.player, sees, config, arena, dt),
+            ZombieState::Attack => self.attack(stimuli.player, player_feet, sees, config, arena, dt),
         }
         if self.kind == Archetype::Crawler {
             self.drag_round(before, yaw_before, config, arena, dt);
         }
+        self.settle_feet(arena, self.radius(config), dt);
         self.velocity = (self.position - before) * (1.0 / dt.max(1e-4));
+    }
+
+    fn body_height(&self) -> f32 {
+        if self.kind == Archetype::Crawler { 0.6 } else { 1.85 * self.size }
+    }
+
+    fn settle_feet(&mut self, arena: &Arena, radius: f32, dt: f32) {
+        let floor = arena.top_under_circle(self.position, radius * 0.5, self.feet);
+        if floor >= self.feet - 0.05 && floor <= self.feet + crate::arena::STEP_UP + 0.05 {
+            self.feet = floor;
+        } else if floor > self.feet {
+            self.feet = floor;
+        } else {
+            self.feet = (self.feet - 9.8 * dt).max(floor);
+        }
     }
 
     /// Keeps a crawler's turn to what its arms can do; crawlers can pivot in place.
@@ -589,7 +663,7 @@ impl Zombie {
                 position: noise.position,
                 radius: noise.radius * self.hearing,
             };
-            let strength = heard_strength(&heard, self.position, arena, config.wall_hearing_factor);
+            let strength = heard_strength_at(&heard, arena.floor_at(noise.position), self.position, self.feet, arena, config.wall_hearing_factor);
             if strength <= 0.0 {
                 continue;
             }
@@ -651,7 +725,7 @@ impl Zombie {
             return;
         }
         if let Some(target) = self.roam_to {
-            self.walk_to(target, config.roam_speed, config, arena, nav, dt);
+            self.walk_to(target, self.home_feet, config.roam_speed, config, arena, nav, dt);
             if self.arrived_at(target) || self.state_time > ROAM_GIVE_UP {
                 self.stop_roaming(config);
             }
@@ -704,7 +778,7 @@ impl Zombie {
             return;
         };
         let speed = if self.hurry { config.chase_speed } else { config.walk_speed };
-        self.walk_to(target, speed, config, arena, nav, dt);
+        self.walk_to(target, self.last_known_feet, speed, config, arena, nav, dt);
         if self.arrived_at(target) {
             self.enter(ZombieState::Search);
         }
@@ -713,6 +787,7 @@ impl Zombie {
     fn chase(
         &mut self,
         player: Vec2,
+        player_feet: f32,
         sees: bool,
         config: &ZombieConfig,
         arena: &Arena,
@@ -723,11 +798,15 @@ impl Zombie {
             self.enter(ZombieState::Idle);
             return;
         };
-        if sees && self.position.distance(player) <= self.attack_range(config) {
+        let target_feet = if sees { player_feet } else { self.last_known_feet };
+        if sees
+            && (self.feet - player_feet).abs() < 1.5
+            && self.position.distance(player) <= self.attack_range(config)
+        {
             self.enter(ZombieState::Attack);
             return;
         }
-        self.walk_to(target, config.chase_speed, config, arena, nav, dt);
+        self.walk_to(target, target_feet, config.chase_speed, config, arena, nav, dt);
         if !sees && (self.arrived_at(target) || self.since_seen > LOSE_TRAIL_AFTER) {
             self.enter(ZombieState::Search);
         }
@@ -750,10 +829,10 @@ impl Zombie {
         }
     }
 
-    fn attack(&mut self, player: Vec2, sees: bool, config: &ZombieConfig, arena: &Arena, dt: f32) {
+    fn attack(&mut self, player: Vec2, player_feet: f32, sees: bool, config: &ZombieConfig, arena: &Arena, dt: f32) {
         self.face(player, config, dt);
         let gap = self.position.distance(player);
-        if !sees || gap > self.attack_range(config) + 0.5 {
+        if !sees || (self.feet - player_feet).abs() >= 1.5 || gap > self.attack_range(config) + 0.5 {
             self.enter(ZombieState::Chase);
             return;
         }
@@ -762,9 +841,9 @@ impl Zombie {
         if short > 0.0 {
             let most = config.chase_speed * self.speed_scale * self.mobility() * dt;
             let step = (player - self.position).clamp_length_max(short.min(most));
-            let to = arena.resolve_circle(self.position + step, self.radius(config));
+            let to = arena.resolve_circle_between(self.position + step, self.radius(config), self.feet, self.feet + self.body_height());
             // Not after a swimmer: its routes keep it out of deep water, so this must too.
-            if arena.water_depth(to, arena.floor_at(to)) <= self.kind.max_water_depth() {
+            if arena.water_depth(to, self.feet) <= self.kind.max_water_depth() {
                 self.position = to;
             }
         }
@@ -785,10 +864,12 @@ impl Zombie {
         route_finished || self.position.distance(target) <= ARRIVE_RADIUS
     }
 
-    /// Follows a route to `target`, replanning on a timer or when the goal moves.
+    /// Follows a 3D route to `(target, target_feet)`, replanning on a timer or when the goal moves.
+    #[allow(clippy::too_many_arguments)]
     fn walk_to(
         &mut self,
         target: Vec2,
+        target_feet: f32,
         speed: f32,
         config: &ZombieConfig,
         arena: &Arena,
@@ -796,7 +877,7 @@ impl Zombie {
         dt: f32,
     ) {
         let depth = self.kind.max_water_depth();
-        let next = if nav.line_walkable(self.position, target, depth) {
+        let next = if nav.line_walkable_3d(self.position, self.feet, target, target_feet, depth, arena) {
             // Clear direct line: steer straight at the target every frame and drop any stale route.
             self.path.clear();
             self.path_goal = Some(target);
@@ -809,7 +890,7 @@ impl Zombie {
             if self.may_route && (self.repath_timer <= 0.0 || goal_moved) {
                 self.routed = true;
                 self.path = nav
-                    .find_path_within(self.position, target, depth)
+                    .find_path_3d(self.position, self.feet, target, target_feet, depth, arena)
                     .unwrap_or_default()
                     .into();
                 self.path_goal = Some(target);
@@ -818,11 +899,11 @@ impl Zombie {
             while self
                 .path
                 .front()
-                .is_some_and(|&w| self.position.distance(w) < WAYPOINT_RADIUS)
+                .is_some_and(|&(w, wy)| self.position.distance(w) < WAYPOINT_RADIUS && (self.feet - wy).abs() < 0.7)
             {
                 self.path.pop_front();
             }
-            let Some(&w) = self.path.front() else {
+            let Some(&(w, _)) = self.path.front() else {
                 return;
             };
             w
@@ -838,7 +919,12 @@ impl Zombie {
         let dist = (speed * self.speed_scale * self.mobility() * align * dt)
             .min(self.position.distance(next));
         let step = forward(self.yaw) * dist;
-        self.position = arena.resolve_circle(self.position + step, self.radius(config));
+        self.position = arena.resolve_circle_between(
+            self.position + step,
+            self.radius(config),
+            self.feet,
+            self.feet + self.body_height(),
+        );
     }
 }
 

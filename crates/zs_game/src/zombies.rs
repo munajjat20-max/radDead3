@@ -278,7 +278,7 @@ pub fn think_zombies(
     let mut routes = 0;
     for mut brain in &mut zombies {
         brain.0.allow_route(routes < ROUTES_PER_FRAME);
-        brain.0.think(stimuli, &config, &arena.0, &nav.0, dt);
+        brain.0.think_at(stimuli, player.body.height(), &config, &arena.0, &nav.0, dt);
         routes += usize::from(brain.0.routed());
     }
 }
@@ -417,8 +417,8 @@ pub fn place_zombies(
     for (brain, mut transform, corpse) in &mut zombies {
         let at = brain.0.position;
         let sunk = corpse.map_or(0.0, Corpse::sunk);
-        // Stand on the land, or on a floor or step built on it (0 in the test room).
-        transform.translation = Vec3::new(at.x, arena.0.floor_at(at) - sunk, at.y);
+        // Stand at the height tracked by the brain (supports stairs and upper floors).
+        transform.translation = Vec3::new(at.x, brain.0.feet - sunk, at.y);
         transform.rotation = Quat::from_rotation_y(brain.0.yaw);
     }
 }
