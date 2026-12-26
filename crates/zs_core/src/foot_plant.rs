@@ -168,8 +168,7 @@ impl Steps {
             let (sole, pitch) = ground(floor, body, body_floor, home(body, side, body.yaw, Vec2::ZERO), body.yaw);
             Foot { sole, yaw: body.yaw, pitch, step: None, aim: Vec2::new(sole.x, sole.z), aim_yaw: body.yaw, stepped: false }
         };
-        // A foot in the air has left its old spot, however far behind that is by now.
-        let moved = |foot: &Foot| foot.aim.distance(body.at) > TELEPORT;
+        let moved = |foot: &Foot| Vec2::new(foot.sole.x, foot.sole.z).distance(body.at) > TELEPORT;
         if self.feet.is_none_or(|feet| feet.iter().any(moved)) {
             self.feet = Some([fresh(0), fresh(1)]);
             self.cycle = body.cycle;
@@ -256,8 +255,10 @@ impl Steps {
             let splits = body.brace > 0.0 && foot.aim.distance(aim) > SPLITS * body.scale;
             foot.aim = if before == 0.0 { aim } else if t > COMMITTED && !splits { foot.aim } else { foot.aim + (aim - foot.aim).clamp_length_max(most + AIM_SPEED * dt) };
             // No further than a leg reaches from where the hips will be, or they would have to drop to it.
+            // Only the braced left foot reaches further forward, ramping in smoothly as the run slows.
+            let reach = REACH + if side == 0 { body.brace * (1.0 - body.run) } else { 0.0 };
             let hips = body.at + forward(body.yaw) * body.lean + body.velocity * lasts.min(1.0);
-            foot.aim = hips + (foot.aim - hips).clamp_length_max(REACH * body.scale);
+            foot.aim = hips + (foot.aim - hips).clamp_length_max(reach * body.scale);
             // Counted on from the way it pointed, and never wrapped: past half a turn it would flip to the other side.
             let (from, most_turn) = if before == 0.0 { (foot.yaw, PI) } else { (foot.aim_yaw, AIM_TURN * dt) };
             let yaw = from + wrap_angle(yaw - from).clamp(-most_turn, most_turn);
