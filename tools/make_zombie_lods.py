@@ -30,7 +30,8 @@ PEOPLE_TRIANGLES = 2130  # of the new bodies' light copies, without the eyes
 MOST_TRIANGLES = 2200  # of a light body; the oldest ones are a hair over
 # Furthest a surface may move, as a share of the body's size. Generous: it is seen from 14 m on.
 ERROR = 0.03
-ROUND, HELMETS = 3.0, ("zombie_riot",)  # a smooth helmet shows every corner that a head hides
+# A smooth helmet shows every corner that a head hides: its middle and half its size, for those who wear one.
+ROUND, HELMETS = 4.0, {"zombie_riot": ((0, 1.738, -0.012), (0.126, 0.138, 0.148))}
 # The bodies made light with no face turned inside out and the eyes brought out; the others stay as they were made.
 PEOPLE = ("zombie_walker", "zombie_brute", "zombie_sprinter", "zombie_limper", "zombie_listener", "zombie_bloater", "zombie_riot")
 # The bends in which no face may turn either, in degrees about the zombie's left-right line.
@@ -106,6 +107,7 @@ class Whole:
         if sized.mean() < 0.996:  # a few without any size do no harm; many use up the budget
             faces = faces[sized]
         self.faces, self.positions, self.looks, self.normals = faces, positions, looks, looks[:, :3]
+        self.weighed = looks  # what the lightening goes by
         self.own = {tuple(t) for t in np.sort(self.place[faces], 1).tolist()}
         # Which way round each point's piece of the picture lies.
         self.lies = np.zeros(len(positions))
@@ -228,10 +230,10 @@ class Whole:
                 total += int((nearest[1] > cover + 0.004).sum()) * (1 if n else 20)
         return total
 
-    def keep_round(self, head):
-        """Lets the shape of the points in `head` count for more, so that they keep more triangles."""
-        self.looks = self.looks.copy()
-        self.looks[head, :3] *= ROUND
+    def keep_round(self, points):
+        """Lets the shape and paint of `points` count for more, so that they keep more triangles."""
+        self.weighed = self.looks.copy()
+        self.weighed[points, :5] *= ROUND
 
     def light(self, most):
         """At most `most` triangles. What a turned one that cannot be mended stood for is kept as it
@@ -242,7 +244,7 @@ class Whole:
             kept, self.poses = np.zeros(len(self.faces), bool), bends
             for _ in range(5):
                 again = bool(kept.any())
-                light = thin(self.faces[~kept], self.positions, self.looks, aim - int(kept.sum()), ERROR * 5 if again else ERROR, again, joint)
+                light = thin(self.faces[~kept], self.positions, self.weighed, aim - int(kept.sum()), ERROR * 5 if again else ERROR, again, joint)
                 light = self.mended(np.concatenate([light, self.faces[kept]]))
                 area, rest = self.turned(light)
                 if not rest.any():
@@ -275,7 +277,7 @@ def bring_out(eyes, normals, skin, faces):
         eyes[side, 2] += max(0.004, cover + 0.001)
 
 
-def lighten(gltf, blob, primitive, person, skin, helmet=False):
+def lighten(gltf, blob, primitive, person, skin, helmet=None):
     kept = {name: read(gltf, blob, index) for name, index in primitive["attributes"].items()}
     indices = read(gltf, blob, primitive["indices"]).astype(np.uint32).reshape(-1, 3)
     eyes = primitive["material"] == 1
@@ -292,7 +294,8 @@ def lighten(gltf, blob, primitive, person, skin, helmet=False):
             looks = np.ascontiguousarray(np.hstack([looks, shares]), np.float32)
             whole = Whole(indices, positions, looks, poses)
             if helmet:
-                whole.keep_round(positions[:, 1] > 1.70)
+                away = np.linalg.norm((positions - helmet[0]) / helmet[1], axis=1)
+                whole.keep_round((away > 0.94) & (positions[:, 1] > 1.64) & (positions[:, 2] < 0.10))  # its outside
             light = whole.light(PEOPLE_TRIANGLES)
             skin[:] = positions, light
         else:
@@ -326,7 +329,7 @@ for path in [MODELS / f"{name}.glb" for name in names]:
         assert gltf["nodes"].pop()["mesh"] == 1
     [full] = gltf["meshes"]
     skin = []
-    far = {"name": full["name"] + "_far", "primitives": [lighten(gltf, blob, p, path.stem.startswith(PEOPLE), skin, path.stem in HELMETS) for p in full["primitives"]]}
+    far = {"name": full["name"] + "_far", "primitives": [lighten(gltf, blob, p, path.stem.startswith(PEOPLE), skin, HELMETS.get(path.stem)) for p in full["primitives"]]}
     gltf["meshes"].append(far)
     assert path.stem.startswith(("zombie_male", "zombie_female")) or triangles(gltf, far) <= MOST_TRIANGLES, f"{path.stem}: {triangles(gltf, far)} triangles"
     gltf["nodes"].append({"name": far["name"], "mesh": 1, "skin": 0})

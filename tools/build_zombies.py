@@ -2015,7 +2015,7 @@ def bloater(rng):
                    "more": both(lambda side, s: [Ball("Jaw", (s * 0.046, 1.613, 0.040), (0.036, 0.048, 0.050))]) + [Ball("Neck", (0, 1.557, 0.042), (0.074, 0.034, 0.056)), Ball("Neck", (0, 1.512, 0.038), (0.074, 0.034, 0.048))],
                    "wounds": (((0.058, 1.660, 0.064), (0.017, 0.022, 0.022)),)}
     return {
-        "arms": ((0.080, out), (0.080, out)), "turn": 0.35, "reach": 2.0, "bands": ((0.70, 0.87),), "bare": 1.35, "skin": (91, 87, 70), "hair": (40, 35, 27), "hand": (1.75, 0.008, 0.036, 0.038), "shoes": (None, None), "shaft": 0.13,
+        "arms": ((0.080, out), (0.080, out)), "turn": 0.35, "reach": 2.0, "bands": ((0.55, 0.87),), "bare": 1.35, "skin": (91, 87, 70), "hair": (40, 35, 27), "hand": (1.75, 0.008, 0.036, 0.038), "shoes": (None, None), "shaft": 0.13,
         "looks": {"trousers": ((50, 44, 38), "work"), "shirt": ((50, 54, 58), "heavy"), "shoe": ((0, 0, 0), "leather")},
         "layers": [Layer("skin", flesh + boils, [Ball("Spine", on_skin(flesh, k, (0, 1.020, 0.100), (0, 0.10, 1)), (0.013, 0.010, 0.016))], k=k), Layer("trousers", trousers, wrinkle=0.010, k=0.014),
                    Layer("shirt", shirt, [Opening(0.92, 0.215, 1.42, 0.050, -0.02), Ball("Trunk", (0, 1.500, 0.070), (0.080, 0.080, 0.080)), *holes], wrinkle=0.010, k=0.022),
@@ -2348,7 +2348,7 @@ def build_person(name):
 
     def field_part(sdf, shapes, triangles, voxel, tag, atlas_scale, reach=1.0, gaps=(), bands=()):
         lo, hi = box_of(shapes)
-        v, f = mesh_of(sdf, lo, hi, triangles - (640 if bands else 0), voxel, tag == LAYER_TAG)
+        v, f = mesh_of(sdf, lo, hi, triangles - (800 if bands else 0), voxel, tag == LAYER_TAG)
         if bands:
             v, f = split_long(v, f, triangles, bands)
         parts.append((v, f, np.full(len(f), tag), *even_weights(v, f, shapes, reach, gaps), np.full(len(v), atlas_scale)))
