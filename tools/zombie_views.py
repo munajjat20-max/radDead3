@@ -25,8 +25,8 @@ from mathutils.bvhtree import BVHTree
 
 MODELS = Path(__file__).resolve().parent.parent / "crates/zs_game/assets/models/zombies"
 PEOPLE = ["walker_male_a", "walker_male_b", "walker_female_a", "walker_female_b", "brute_male", "brute_female",
-          "sprinter_male", "sprinter_female", "limper_male", "limper_female", "listener_male", "listener_female"]
-ALL = PEOPLE + [f"{sex}_{n}" for sex in ("male", "female") for n in "abcde"] + ["crawler", "screamer", "bloater", "riot", "berserker"]
+          "sprinter_male", "sprinter_female", "limper_male", "limper_female", "listener_male", "listener_female", "berserker"]
+ALL = PEOPLE + [f"{sex}_{n}" for sex in ("male", "female") for n in "abcde"] + ["crawler", "screamer", "bloater", "riot"]
 SIZE = 400
 GREY = 0.42
 CLOTH = "cloth"
@@ -34,8 +34,6 @@ CLOTH = "cloth"
 BENDS = {"elbow": ("ForeArm", -90), "shoulder 60": ("Arm", -60), "shoulder": ("Arm", -90), "shoulder 150": ("Arm", -150), "arm up": ("Arm", -180),
          "wrist in": ("Hand", 21), "wrist out": ("Hand", -21), "hip 60": ("UpLeg", -60), "hip": ("UpLeg", -90), "knee": ("Leg", 90),
          "ankle up": ("Foot", -30), "ankle down": ("Foot", 30)}
-BERSERKER = {"Arm": "upper_arm", "ForeArm": "forearm", "Hand": "hand", "UpLeg": "thigh", "Leg": "shin", "Foot": "foot",
-             "Head": "head", "HandMiddle1": "finger_middle.01"}
 
 
 # --- loading ----------------------------------------------------------------------------------
@@ -71,8 +69,6 @@ def load(name):
 def bone_name(armature, side, joint):
     """The bone's name in this rig, or None."""
     name = f"mixamorig:{side}{joint}"
-    if name not in armature.data.bones:
-        name = BERSERKER[joint] + (f".{side[0]}" if side else "") + "_Armature"
     return name if name in armature.data.bones else None
 
 
@@ -84,11 +80,7 @@ def bone_at(armature, side, joint):
 def carried(armature, side, joint):
     """Every bone that turns with this one."""
     bone = armature.data.bones[bone_name(armature, side, joint)]
-    out = {bone.name} | {b.name for b in bone.children_recursive}
-    foot = armature.data.bones.get(f"lk_foot.{side[0]}_Armature")
-    if foot and joint in ("Leg", "UpLeg"):  # the berserker's feet hang from its root
-        out |= {foot.name} | {b.name for b in foot.children_recursive}
-    return out
+    return {bone.name} | {b.name for b in bone.children_recursive}
 
 
 # --- numbers ----------------------------------------------------------------------------------

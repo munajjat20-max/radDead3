@@ -24,15 +24,15 @@ use bevy::prelude::*;
 use bevy::pbr::NotShadowCaster;
 use bevy::render::primitives::Aabb;
 use bevy::transform::TransformSystem;
-use zs_core::attack::{attack_offset, swing_at};
+use zs_core::attack::attack_offset;
 use zs_core::hit::{Part, reaction_offset, root_flinch};
 use zs_core::math::forward;
 use zs_core::population::{Caps, Refill, crowd_for, next_kind};
 use zs_core::skeleton::{Side, bone_of, limit, personality_offset};
-use zs_core::variation::{CRAWLER_BODY, SPECIAL_BODY, TOTAL_BODIES};
+use zs_core::variation::{CRAWLER_BODY, TOTAL_BODIES};
 use zs_core::{
     Archetype, AttackMix, BoneId, Held, MotionMix, Posture, Ragdoll, Rng, Stimuli, Variant, Vec2 as Ground,
-    Zombie, ZombieState, Zone, crowd,
+    Zombie, ZombieState, crowd,
 };
 
 use crate::player::Player;
@@ -40,8 +40,8 @@ use crate::shared::{
     ArenaRes, CrowdConfigRes, JointShaping, MAX_STEP_SECONDS, NavRes, NoiseBus, ZombieConfigRes,
 };
 
-/// The bodies of the common kinds, in the order of `Archetype::bodies`.
-const BODY_FILES: [&str; 12] = [
+/// Every body, in the order of `Archetype::bodies`.
+const BODY_FILES: [&str; TOTAL_BODIES] = [
     "models/zombies/zombie_walker_male_a.glb", // walker
     "models/zombies/zombie_walker_male_b.glb", // walker
     "models/zombies/zombie_walker_female_a.glb", // walker
@@ -54,47 +54,7 @@ const BODY_FILES: [&str; 12] = [
     "models/zombies/zombie_listener_female.glb", // listener
     "models/zombies/zombie_brute_male.glb", // brute
     "models/zombies/zombie_brute_female.glb", // brute
-];
-
-/// The berserker's body: a lean low-poly zombie with its own skeleton and baked clips.
-const BERSERKER_FILE: &str = "models/zombies/zombie_berserker.glb";
-/// Which clips of that file are played (their order in the file).
-const CLIP_WALK: usize = 0;
-const CLIP_RUN: usize = 2;
-const CLIP_IDLE: usize = 3;
-const CLIP_ATTACK: usize = 14;
-const CLIP_HURT_RIGHT: usize = 7;
-const CLIP_HURT_LEFT: usize = 8;
-const CLIP_HURT: usize = 9;
-const CLIP_HURT_HEAD: usize = 11;
-/// Every one of these clips but the walk and run is this long, in seconds.
-const BERSERKER_CLIP_SECONDS: f32 = 1.67;
-/// The attack clip's arms reach furthest half way through; a blow lands a little earlier in a
-/// swing (`zs_core::attack::blow_lands`), so the clip runs this far ahead of it.
-const BERSERKER_STRIKE_LEAD: f32 = 0.05;
-/// How much the berserker's model is scaled, on top of the rolled size. The file is about
-/// 1.6 m tall as it comes, so 1.0 is right; change it if it looks too big or small.
-const BERSERKER_MODEL_SCALE: f32 = 1.0;
-/// Ground speeds, in m/s, that the walk and run clips were made for: how fast the planted foot
-/// slides back in them, measured in Blender.
-const BERSERKER_WALK_CLIP_SPEED: f32 = 0.54;
-const BERSERKER_RUN_CLIP_SPEED: f32 = 2.83;
-/// Above this ground speed it runs instead of walking.
-const BERSERKER_RUN_FROM: f32 = 1.2;
-/// How long one clip takes to fade into the next.
-const BERSERKER_FADE: Duration = Duration::from_millis(180);
-
-/// How much `body`'s model is scaled before the rolled size.
-fn model_scale(body: usize) -> f32 {
-    if body == SPECIAL_BODY {
-        BERSERKER_MODEL_SCALE
-    } else {
-        1.0
-    }
-}
-
-/// The bodies of the kinds that have their own, from `CRAWLER_BODY` up.
-const OWN_BODY_FILES: [&str; 4] = [
+    "models/zombies/zombie_berserker.glb",
     "models/zombies/zombie_crawler.glb",
     "models/zombies/zombie_screamer.glb",
     "models/zombies/zombie_bloater.glb",
@@ -103,8 +63,7 @@ const OWN_BODY_FILES: [&str; 4] = [
 
 /// The file that holds `body`.
 fn body_file(body: usize) -> &'static str {
-    let own = body.checked_sub(CRAWLER_BODY).and_then(|own| OWN_BODY_FILES.get(own));
-    BODY_FILES.get(body).or(own).copied().unwrap_or(BERSERKER_FILE)
+    BODY_FILES[body]
 }
 
 /// How much of the walk clip is looped, in seconds. The legs move for the first 5.83 s
@@ -173,9 +132,9 @@ pub struct HitCapsule {
 #[derive(Component)]
 pub struct HitSkeleton(pub Vec<HitCapsule>);
 
-/// Joins a walker's bones into hit parts.
+/// Joins a zombie's bones into hit parts.
 ///
-/// All ten bodies share one Mixamo-named skeleton (`tools/build_zombies.py`), so the bones are
+/// All bodies share one Mixamo-named skeleton (`tools/build_zombies.py`), so the bones are
 /// found by name. Each part's thickness comes from `zs_core::hit::part_radii`.
 fn build_hit_skeleton(
     animator: Entity,
@@ -220,44 +179,6 @@ fn build_hit_skeleton(
     parts
 }
 
-/// Joins the berserker's bones into hit parts. Its rig is not the walkers', so the bones are found
-/// by name anywhere under the animated model. The head is a ball round the head bone.
-fn build_berserker_hit_skeleton(
-    animator: Entity,
-    children: &Query<&Children>,
-    names: &Query<&Name>,
-) -> Vec<HitCapsule> {
-    let find = |bone: &str| {
-        children.iter_descendants(animator).find(|&e| {
-            names
-                .get(e)
-                .is_ok_and(|n| n.as_str().strip_suffix("_Armature") == Some(bone))
-        })
-    };
-    let mut parts = Vec::new();
-    let mut join = |a: &str, b: &str, part: Part, side: Side| {
-        if let (Some(a), Some(b)) = (find(a), find(b)) {
-            parts.push(HitCapsule { a, b, part, side });
-        }
-    };
-    join("hips", "spine", Part::Hips, Side::Centre);
-    join("spine", "ribs", Part::Belly, Side::Centre);
-    join("ribs", "neck", Part::Chest, Side::Centre);
-    join("neck", "head", Part::Neck, Side::Centre);
-    join("head", "head", Part::Head, Side::Centre);
-    for (tag, side) in [("L", Side::Left), ("R", Side::Right)] {
-        let bone = |name: &str| format!("{name}.{tag}");
-        join(&bone("shoulder"), &bone("upper_arm"), Part::Shoulder, side);
-        join(&bone("upper_arm"), &bone("forearm"), Part::UpperArm, side);
-        join(&bone("forearm"), &bone("hand"), Part::Forearm, side);
-        join(&bone("hand"), &bone("palm.01"), Part::Hand, side);
-        join(&bone("thigh"), &bone("shin"), Part::Thigh, side);
-        join(&bone("shin"), &bone("foot"), Part::Calf, side);
-        join(&bone("foot"), &bone("toe"), Part::Foot, side);
-    }
-    parts
-}
-
 /// On the entity that plays the clip: which zombie it belongs to.
 #[derive(Component)]
 pub struct ZombieAnimator {
@@ -281,37 +202,7 @@ pub struct JointShape {
     last_out: Quat,
 }
 
-/// The berserker's clips in one graph, and the node of each.
-#[derive(Resource)]
-pub struct BerserkerClips {
-    graph: Handle<AnimationGraph>,
-    idle: AnimationNodeIndex,
-    walk: AnimationNodeIndex,
-    run: AnimationNodeIndex,
-    attack: AnimationNodeIndex,
-    /// Flinches: hit on the left, on the right, in the body, in the head.
-    hurt: [AnimationNodeIndex; 4],
-}
-
-/// What a berserker's clip is showing.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stance {
-    Idle,
-    Walk,
-    Run,
-    Attack,
-    /// Reeling from a hit, with which of `BerserkerClips::hurt`.
-    Hurt(usize),
-}
-
-/// On the entity that plays a berserker's clips: which zombie it belongs to and what it is showing.
-#[derive(Component)]
-pub struct BerserkerAnimator {
-    root: Entity,
-    stance: Stance,
-}
-
-/// One animation graph per body, because the clip finds bones by name and each body names them differently.
+/// One animation graph per body, so each body drives its own idle clip independently.
 #[derive(Resource)]
 pub struct ZombieAnimations(Vec<(Handle<AnimationGraph>, AnimationNodeIndex)>);
 
@@ -572,7 +463,7 @@ pub fn fit_zombie_bounds(
         let reach = Vec3::splat(BODY_REACH * to_mesh.to_scale_rotation_translation().0.max_element());
         let far = assets.get_path(&mesh.0).and_then(|path| {
             let part = path.label()?.strip_prefix("Mesh0/")?;
-            let known = BODY_FILES.iter().chain(&OWN_BODY_FILES).any(|file| path.path() == std::path::Path::new(file));
+            let known = BODY_FILES.iter().any(|file| path.path() == std::path::Path::new(file));
             known.then(|| assets.load(path.clone_owned().with_label(format!("Mesh1/{part}"))))
         });
         commands.entity(entity).insert((
@@ -607,7 +498,6 @@ pub fn swap_far_bodies(
 pub fn attach_animation(
     mut commands: Commands,
     animations: Option<Res<ZombieAnimations>>,
-    berserker: Option<Res<BerserkerClips>>,
     mut players: Query<(Entity, &mut AnimationPlayer), Added<AnimationPlayer>>,
     parents: Query<&ChildOf>,
     children: Query<&Children>,
@@ -630,31 +520,6 @@ pub fn attach_animation(
         let Ok(variant) = variants.get(root) else {
             continue;
         };
-        if variant.0.body == SPECIAL_BODY {
-            // The berserker plays its own clips and is not posed bone by bone.
-            let Some(clips) = &berserker else {
-                continue;
-            };
-            let mut transitions = AnimationTransitions::new();
-            transitions
-                .play(&mut player, clips.idle, Duration::ZERO)
-                .seek_to(variant.0.phase)
-                .repeat();
-            commands.entity(entity).insert((
-                AnimationGraphHandle(clips.graph.clone()),
-                transitions,
-                BerserkerAnimator {
-                    root,
-                    stance: Stance::Idle,
-                },
-            ));
-            commands
-                .entity(root)
-                .insert(HitSkeleton(build_berserker_hit_skeleton(
-                    entity, &children, &names,
-                )));
-            continue;
-        }
         let (graph, node) = &animations.0[variant.0.body];
         let mut transitions = AnimationTransitions::new();
         transitions
@@ -749,76 +614,6 @@ pub fn drive_animation(
             if at >= CLIP_LOOP_SECONDS {
                 at %= CLIP_LOOP_SECONDS;
                 active.seek_to(at);
-            }
-        }
-    }
-}
-
-/// Picks the clip a berserker shows and how fast it plays: idle, walk, run or attack, with the
-/// feet kept in step with the real ground speed. A zombie that is falling or down holds its pose.
-pub fn drive_berserker(
-    clips: Option<Res<BerserkerClips>>,
-    zombies: Query<(&ZombieBrain, &ZombieVariant)>,
-    mut players: Query<(
-        &mut BerserkerAnimator,
-        &mut AnimationPlayer,
-        &mut AnimationTransitions,
-    )>,
-) {
-    let Some(clips) = clips else {
-        return;
-    };
-    for (mut animator, mut player, mut transitions) in &mut players {
-        let Ok((brain, variant)) = zombies.get(animator.root) else {
-            continue;
-        };
-        let zombie = &brain.0;
-        // A bigger body covers more ground with the same clip.
-        let speed = zombie.velocity.length() / variant.0.scale;
-        let upright = zombie.posture() == Posture::Upright;
-        let want = if !upright {
-            animator.stance
-        } else if let (true, Some(hit)) = (zombie.is_reeling(), zombie.reactions().last()) {
-            Stance::Hurt(match (hit.zone, hit.zone.side()) {
-                (Zone::Head, _) => 3,
-                (_, Side::Left) => 0,
-                (_, Side::Right) => 1,
-                _ => 2,
-            })
-        } else if zombie.state == ZombieState::Attack {
-            Stance::Attack
-        } else if speed > BERSERKER_RUN_FROM {
-            Stance::Run
-        } else if speed > 0.15 {
-            Stance::Walk
-        } else {
-            Stance::Idle
-        };
-        let node_of = |stance: Stance| match stance {
-            Stance::Idle => clips.idle,
-            Stance::Walk => clips.walk,
-            Stance::Run => clips.run,
-            Stance::Attack => clips.attack,
-            Stance::Hurt(which) => clips.hurt[which],
-        };
-        if want != animator.stance {
-            transitions
-                .play(&mut player, node_of(want), BERSERKER_FADE)
-                .repeat();
-            animator.stance = want;
-        }
-        let rate = match animator.stance {
-            Stance::Walk => speed / BERSERKER_WALK_CLIP_SPEED,
-            Stance::Run => speed / BERSERKER_RUN_CLIP_SPEED,
-            Stance::Idle | Stance::Attack | Stance::Hurt(_) => 1.0,
-        };
-        let rate = if upright { rate.clamp(0.0, 2.5) } else { 0.0 };
-        if let Some(active) = player.animation_mut(node_of(animator.stance)) {
-            active.set_speed(rate);
-            if animator.stance == Stance::Attack && upright {
-                // Held to the swing's own clock, so the arms arrive when the blow does.
-                let (_, phase) = swing_at(&variant.0, zombie.state_time());
-                active.seek_to((phase + BERSERKER_STRIKE_LEAD).fract() * BERSERKER_CLIP_SECONDS);
             }
         }
     }

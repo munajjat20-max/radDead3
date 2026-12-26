@@ -209,7 +209,6 @@ pub fn main() {
                 zombies::place_zombies,
                 zombies::attach_animation,
                 zombies::drive_animation,
-                zombies::drive_berserker,
                 zombies::update_attack_blend,
                 zombies::update_motion,
                 zombies::drive_ragdoll,

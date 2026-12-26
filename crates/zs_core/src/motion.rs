@@ -266,6 +266,8 @@ pub fn motion_offset(
 const FADE_RATE: f32 = 7.0;
 /// How fast the size of the stride follows the speed, per second.
 const STRIDE_RATE: f32 = 8.0;
+/// How fast the hips go over to where a walk carries them, per second. The pace itself is there within a frame or two.
+const CARRY_RATE: f32 = 5.0;
 /// How far from the middle of the body the feet stand, in metres: turning on the spot moves
 /// them round this circle, so it takes steps.
 const FOOT_CIRCLE: f32 = 0.22;
@@ -283,6 +285,8 @@ pub struct MotionMix {
     weights: [f32; 3],
     /// How fast the feet move over the ground, eased, in m/s at scale 1.
     pace: f32,
+    /// How far the hips have gone over to their walking place, from 0 to 1.
+    carried: f32,
     yaw: f32,
     turning: f32,
     /// How fast it turns, left positive, eased a little for the chest and more for the head.
@@ -340,6 +344,7 @@ impl MotionMix {
             time: variant.phase.fract() * 60.0,
             weights: [1.0, 0.0, 0.0],
             pace: 0.0,
+            carried: 0.0,
             yaw,
             turning: 0.0,
             turn_lag: [0.0; 2],
@@ -382,6 +387,8 @@ impl MotionMix {
         // A bigger body covers more ground with the same turn of its legs.
         let over_ground = speed.hypot(self.turning * FOOT_CIRCLE) / variant.scale.max(0.1);
         self.pace += (over_ground - self.pace) * ease(STRIDE_RATE);
+        let walking = (self.pace / FULL_STRIDE_SPEED).min(1.0);
+        self.carried += (walking - self.carried).clamp(-CARRY_RATE * dt, CARRY_RATE * dt);
         // The stride's size is eased, its rate is not: with the size there is now, the planted
         // foot keeps still. Knocked backward, it steps backward.
         let rate = cycles_per_second(self.pace) * over_ground / self.pace.max(1e-3) * self.cadence(variant);
@@ -428,7 +435,7 @@ impl MotionMix {
     /// Where the walk carries the hips, `[left, up, ahead]` in metres at scale 1: over the foot
     /// that bears the weight, and down onto a bad leg.
     pub fn hips(&self, variant: &Variant) -> [f32; 3] {
-        let walking = (self.pace / FULL_STRIDE_SPEED).min(1.0);
+        let walking = self.carried;
         // The left foot is in the middle of its stand half way through the cycle.
         let over = -self.cycle.cos();
         let wide = match variant.archetype {

@@ -30,7 +30,6 @@ pub fn spawn_zombies(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
 ) {
-    // One for every body; the berserker's own clips are below.
     let animations = (0..TOTAL_BODIES)
         .map(|body| {
             let clip = assets.load(GltfAssetLabel::Animation(0).from_asset(body_file(body)));
@@ -39,28 +38,6 @@ pub fn spawn_zombies(
         })
         .collect();
     commands.insert_resource(ZombieAnimations(animations));
-
-    let mut graph = AnimationGraph::new();
-    let root = graph.root;
-    let mut clip = |index: usize| {
-        let handle = assets.load(GltfAssetLabel::Animation(index).from_asset(BERSERKER_FILE));
-        graph.add_clip(handle, 1.0, root)
-    };
-    let (idle, walk, run, attack) = (
-        clip(CLIP_IDLE),
-        clip(CLIP_WALK),
-        clip(CLIP_RUN),
-        clip(CLIP_ATTACK),
-    );
-    let hurt = [CLIP_HURT_LEFT, CLIP_HURT_RIGHT, CLIP_HURT, CLIP_HURT_HEAD].map(clip);
-    commands.insert_resource(BerserkerClips {
-        graph: graphs.add(graph),
-        idle,
-        walk,
-        run,
-        attack,
-        hurt,
-    });
 
     let lamps = Lamps::new(&mut meshes, &mut materials);
     let mut rng = Rng::new(SEED);
@@ -129,7 +106,7 @@ fn spawn_zombie(
                     assets.load(GltfAssetLabel::Scene(0).from_asset(body_file(variant.body))),
                 ),
                 Transform::from_rotation(Quat::from_rotation_y(PI))
-                    .with_scale(Vec3::splat(variant.scale * model_scale(variant.body))),
+                    .with_scale(Vec3::splat(variant.scale)),
             ));
         })
         .add_child(lamp);

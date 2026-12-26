@@ -33,9 +33,12 @@ ERROR = 0.03
 # A smooth helmet shows every corner that a head hides: its middle and half its size, for those who wear one.
 ROUND, HELMETS = 2.5, {"zombie_riot": ((0, 1.738, -0.012), (0.126, 0.138, 0.148))}
 # The bodies made light with no face turned inside out and the eyes brought out; the others stay as they were made.
-PEOPLE = ("zombie_walker", "zombie_brute", "zombie_sprinter", "zombie_limper", "zombie_listener", "zombie_crawler", "zombie_screamer", "zombie_bloater", "zombie_riot")
+PEOPLE = ("zombie_walker", "zombie_brute", "zombie_sprinter", "zombie_limper", "zombie_listener", "zombie_crawler", "zombie_screamer", "zombie_bloater", "zombie_riot", "zombie_berserker")
 # A long gown is two thin sheets, which come through each other when made light: these keep theirs whole.
 GOWNS = ("zombie_screamer",)
+# How much a joint is worth against flatness, tried in turn. The berserker's claws, spine and hard muscle would
+# otherwise leave nothing for its elbows and knees.
+JOINTS = {"zombie_berserker": (0.5, 1.2, 2.2)}
 # The bends in which no face may turn either, in degrees about the zombie's left-right line.
 BENDS = (("ForeArm", -90), ("Arm", -90), ("Arm", -150), ("UpLeg", -60), ("UpLeg", -90), ("Leg", 90))
 TYPES = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
@@ -100,7 +103,7 @@ class Whole:
     """Makes a mesh light without turning any part of it inside out, which the plain way does to
     fingers and torn edges."""
 
-    def __init__(self, faces, positions, looks, poses, gown=False):
+    def __init__(self, faces, positions, looks, poses, gown=False, pin=None):
         self.poses, self.cloth = poses, faces[:0]
         # Points on one spot are one place: the picture's seams part them.
         self.place = np.unique(positions, axis=0, return_inverse=True)[1].reshape(-1)
@@ -108,6 +111,9 @@ class Whole:
         sized = (a != b) & (b != c) & (c != a)
         if gown or sized.mean() < 0.996:  # a few without any size do no harm; many use up the budget
             faces = faces[sized]
+            if pin is not None:
+                pin = pin[sized]
+        self.pin = pin
         if gown:
             piece = self.gown(faces, positions)
             self.cloth, faces = faces[piece], faces[~piece]
@@ -253,13 +259,13 @@ class Whole:
         self.weighed = self.looks.copy()
         self.weighed[points, :5] *= ROUND
 
-    def light(self, most):
+    def light(self, most, joints=(0.0, 0.1, 0.3)):
         """At most `most` triangles. What a turned one that cannot be mended stood for is kept as it
         was, and the rest made light again. No answer has a triangle turned at rest. It is made in
         many ways, and the one that shows least of its insides is taken."""
         found, poses, most = [], self.poses, most - len(self.cloth)
-        for joint, bends, aim in [(j, b, most - less) for j in (0.0, 0.1, 0.3) for b in ([], poses) for less in (0, 100, 200)]:
-            kept, self.poses = np.zeros(len(self.faces), bool), bends
+        for joint, bends, aim in [(j, b, most - less) for j in joints for b in ([], poses) for less in (0, 100, 200)]:
+            kept, self.poses = (self.pin.copy() if self.pin is not None else np.zeros(len(self.faces), bool)), bends
             for _ in range(5):
                 again = bool(kept.any())
                 light = thin(self.faces[~kept], self.positions, self.weighed, aim - int(kept.sum()), ERROR * 5 if again else ERROR, again, joint)
@@ -295,7 +301,7 @@ def bring_out(eyes, normals, skin, faces):
         eyes[side, 2] += max(0.004, cover + 0.001)
 
 
-def lighten(gltf, blob, primitive, person, skin, gown=False, helmet=None):
+def lighten(gltf, blob, primitive, person, skin, gown=False, helmet=None, **more):
     kept = {name: read(gltf, blob, index) for name, index in primitive["attributes"].items()}
     indices = read(gltf, blob, primitive["indices"]).astype(np.uint32).reshape(-1, 3)
     eyes = primitive["material"] == 1
@@ -310,11 +316,27 @@ def lighten(gltf, blob, primitive, person, skin, gown=False, helmet=None):
         if person:
             poses, shares = bent(gltf, blob, kept)
             looks = np.ascontiguousarray(np.hstack([looks, shares]), np.float32)
-            whole = Whole(indices, positions, looks, poses, gown)
+            pin = None
+            if "joints" in more:
+                nodes, [rig] = gltf["nodes"], gltf["skins"]
+                jnames = [nodes[j]["name"].split(":")[-1] for j in rig["joints"]]
+                w = kept["WEIGHTS_0"].astype(float)
+                w /= w.sum(1, keepdims=True)
+                piv = -read(gltf, blob, rig["inverseBindMatrices"]).reshape(-1, 4, 4)[:, 3, :3].astype(float)
+                pin = np.zeros(len(indices), bool)
+                for side in ("Left", "Right"):
+                    for up, dn in (("UpLeg", "Leg"), ("Arm", "ForeArm")):
+                        iu, id_ = jnames.index(side + up), jnames.index(side + dn)
+                        wu = (w * (kept["JOINTS_0"] == iu)).sum(1)
+                        wd = (w * (kept["JOINTS_0"] == id_)).sum(1)
+                        jy = piv[id_, 1]
+                        pin |= (wu[indices].max(1) > 0.2) & (wd[indices].max(1) > 0.2) & (np.abs(positions[indices, 1] - jy).max(1) < 0.03)
+                print(f"PINNED {int(pin.sum())} knee/elbow seam tris")
+            whole = Whole(indices, positions, looks, poses, gown, pin=pin)
             if helmet:
                 away = np.linalg.norm((positions - helmet[0]) / helmet[1], axis=1)
                 whole.keep_round((away > 0.94) & (positions[:, 1] > 1.64) & (positions[:, 2] < 0.10))  # its outside
-            light = whole.light(PEOPLE_TRIANGLES)
+            light = whole.light(PEOPLE_TRIANGLES, **more)
             skin[:] = positions, light
         else:
             light = thin(indices, positions, looks, int(indices.size * SHARE) // 3, ERROR)
@@ -331,7 +353,7 @@ def triangles(gltf, mesh):
     return sum(gltf["accessors"][p["indices"]]["count"] // 3 for p in mesh["primitives"])
 
 
-names = sys.argv[1:] or [p.stem for p in sorted(MODELS.glob("zombie_*.glb")) if p.stem != "zombie_berserker"]
+names = sys.argv[1:] or [p.stem for p in sorted(MODELS.glob("zombie_*.glb"))]
 for path in [MODELS / f"{name}.glb" for name in names]:
     raw = path.read_bytes()
     size = struct.unpack("<I", raw[12:16])[0]
@@ -347,7 +369,7 @@ for path in [MODELS / f"{name}.glb" for name in names]:
         assert gltf["nodes"].pop()["mesh"] == 1
     [full] = gltf["meshes"]
     skin = []
-    far = {"name": full["name"] + "_far", "primitives": [lighten(gltf, blob, p, path.stem.startswith(PEOPLE), skin, path.stem in GOWNS, HELMETS.get(path.stem)) for p in full["primitives"]]}
+    far = {"name": full["name"] + "_far", "primitives": [lighten(gltf, blob, p, path.stem.startswith(PEOPLE), skin, path.stem in GOWNS, HELMETS.get(path.stem), **({"joints": JOINTS[path.stem]} if path.stem in JOINTS else {})) for p in full["primitives"]]}
     gltf["meshes"].append(far)
     assert path.stem.startswith(("zombie_male", "zombie_female")) or triangles(gltf, far) <= MOST_TRIANGLES, f"{path.stem}: {triangles(gltf, far)} triangles"
     gltf["nodes"].append({"name": far["name"], "mesh": 1, "skin": 0})
