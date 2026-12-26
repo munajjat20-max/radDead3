@@ -11,7 +11,7 @@ use std::f32::consts::{PI, TAU};
 
 use crate::skeleton::{BoneId, Joint, Side, limit, limp_side};
 use crate::math::{Vec2, wrap_angle};
-use crate::variation::{Archetype, Variant};
+use crate::variation::{Archetype, Carriage, Variant};
 use crate::walk::{cycles_per_second, stride_share, walk_pose};
 use crate::zombie::ZombieState;
 
@@ -182,11 +182,53 @@ const RUN: [Style; STYLES] = [
     Style { hip_roll: 0.25, lean: 0.3, arm_swing: 0.4, knee: 0.15, head_roll: 0.15, ..Style::ZERO },
 ];
 
-fn table(motion: Motion) -> &'static [Style; STYLES] {
-    match motion {
-        Motion::Idle => &IDLE,
-        Motion::Walk => &WALK,
-        Motion::Run => &RUN,
+/// Eight upright ways to stand: breathing, shifting weight, looking around, resting hands,
+/// slight head tilt, arms slightly folded, alert watch, and relaxed sway.
+const UPRIGHT_IDLE: [Style; STYLES] = [
+    Style { lean: 0.01, head_pitch: 0.02, hip_roll: 0.03, elbow: 0.14, arm_up: 0.02, ..Style::ZERO },
+    Style { lean: 0.0, hip_roll: 0.07, twist: 0.08, arm_swing: 0.06, elbow: 0.10, ..Style::ZERO },
+    Style { lean: 0.02, head_turn: 0.45, twist: 0.10, elbow: 0.18, ..Style::ZERO },
+    Style { lean: -0.01, tremor: 0.03, elbow: 0.28, arm_up: 0.08, head_roll: 0.08, ..Style::ZERO },
+    Style { lean: 0.03, arm_up: 0.14, elbow: 0.24, hip_roll: 0.02, head_pitch: -0.02, ..Style::ZERO },
+    Style { lean: 0.01, head_roll: 0.25, head_pitch: -0.03, hip_roll: 0.04, elbow: 0.16, ..Style::ZERO },
+    Style { lean: 0.02, arm_up: 0.06, elbow: 0.30, head_pitch: 0.01, ..Style::ZERO },
+    Style { lean: -0.02, head_pitch: -0.05, head_turn: 0.18, elbow: 0.12, arm_up: -0.04, ..Style::ZERO },
+];
+
+/// Eight upright ways to walk: natural stride, brisk march, loose swing, hip sway,
+/// watchful walk, stiff-necked stride, uneven limp-ready walk, and relaxed wander.
+const UPRIGHT_WALK: [Style; STYLES] = [
+    Style { lean: 0.02, arm_swing: 0.48, elbow: 0.22, twist: 0.10, hip_roll: 0.05, ..Style::ZERO },
+    Style { lean: 0.01, arm_asym: 0.22, hip_roll: 0.09, twist: 0.12, arm_swing: 0.36, knee: 0.05, ..Style::ZERO },
+    Style { lean: 0.0, arm_swing: 0.62, elbow: 0.30, twist: 0.14, head_pitch: -0.02, ..Style::ZERO },
+    Style { lean: 0.03, arm_swing: 0.42, elbow: 0.18, head_turn: 0.20, hip_roll: 0.06, ..Style::ZERO },
+    Style { lean: 0.01, hip_roll: 0.10, twist: 0.18, arm_swing: 0.50, head_roll: 0.10, ..Style::ZERO },
+    Style { lean: 0.02, arm_swing: 0.38, elbow: 0.14, head_pitch: 0.02, arm_up: 0.08, ..Style::ZERO },
+    Style { lean: 0.0, arm_asym: 0.30, arm_swing: 0.44, twist: 0.14, head_roll: 0.08, ..Style::ZERO },
+    Style { lean: 0.02, arm_swing: 0.54, elbow: 0.26, head_turn: 0.16, head_pitch: -0.01, hip_roll: 0.04, ..Style::ZERO },
+];
+
+/// Eight upright ways to run: athletic sprint, wide-armed dash, driven charge, twisting run,
+/// pumping stride, quick jog, wide stance, and urgent lope.
+const UPRIGHT_RUN: [Style; STYLES] = [
+    Style { lean: 0.12, arm_swing: 0.95, elbow: 0.95, twist: 0.16, head_pitch: -0.06, ..Style::ZERO },
+    Style { lean: 0.08, arm_swing: 0.78, elbow: 0.70, arm_out: 0.30, twist: 0.18, ..Style::ZERO },
+    Style { lean: 0.14, arm_swing: 0.85, elbow: 0.88, twist: 0.14, head_pitch: -0.10, ..Style::ZERO },
+    Style { lean: 0.10, arm_swing: 0.90, elbow: 0.80, twist: 0.22, hip_roll: 0.08, arm_asym: 0.18, ..Style::ZERO },
+    Style { lean: 0.06, arm_swing: 1.02, elbow: 1.05, twist: 0.16, lurch: 0.06, ..Style::ZERO },
+    Style { lean: 0.08, arm_swing: 0.68, elbow: 0.60, head_pitch: -0.05, hip_roll: 0.05, ..Style::ZERO },
+    Style { lean: 0.11, arm_swing: 0.74, elbow: 0.72, arm_out: 0.40, hip_roll: 0.09, ..Style::ZERO },
+    Style { lean: 0.10, arm_swing: 0.82, elbow: 0.84, twist: 0.15, knee: 0.08, head_roll: 0.08, ..Style::ZERO },
+];
+
+fn table(motion: Motion, carriage: Carriage) -> &'static [Style; STYLES] {
+    match (carriage, motion) {
+        (Carriage::Hunched, Motion::Idle) => &IDLE,
+        (Carriage::Hunched, Motion::Walk) => &WALK,
+        (Carriage::Hunched, Motion::Run) => &RUN,
+        (Carriage::Upright, Motion::Idle) => &UPRIGHT_IDLE,
+        (Carriage::Upright, Motion::Walk) => &UPRIGHT_WALK,
+        (Carriage::Upright, Motion::Run) => &UPRIGHT_RUN,
     }
 }
 
@@ -215,7 +257,13 @@ pub fn motion_offset(
     time: f32,
     bone: BoneId,
 ) -> [f32; 3] {
-    let s = table(motion)[style_of(variant, motion)].plus(kind_style(variant.archetype, motion));
+    let mut kind = kind_style(variant.archetype, motion);
+    if variant.carriage == Carriage::Upright {
+        kind.lean *= 0.25;
+        kind.lurch *= 0.25;
+        kind.head_pitch *= 0.25;
+    }
+    let s = table(motion, variant.carriage)[style_of(variant, motion)].plus(kind);
     // Idle follows its slow clock, the rest follow the stride.
     let phase = if motion == Motion::Idle {
         time * IDLE_RATE

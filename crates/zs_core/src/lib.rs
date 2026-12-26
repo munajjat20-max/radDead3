@@ -78,7 +78,7 @@ pub use touch::{
     Button as TouchButton, Frame as TouchFrame, Layout as TouchLayout,
     SIZE_RANGE as TOUCH_SIZE_RANGE, SLOTS as WEAPON_SLOTS, Touchpad, Tweaks as TouchTweaks,
 };
-pub use variation::{Archetype, Variant};
+pub use variation::{Archetype, Carriage, UPRIGHT_SHARE, Variant};
 pub use viewmodel::{Hand, HandPose, HandSway, SwayInput};
 pub use water::{Breath, WaterConfig, WaterEffect, WaterField, Wetness};
 pub use weapon::{Armory, FireMode, Held, Shot, SprintPose, WeaponClass, WeaponKind, WeaponSpec};

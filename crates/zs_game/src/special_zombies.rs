@@ -243,6 +243,7 @@ fn crawl(
             grab: grabbing.then_some((now, leg)),
             reactions: zombie.reactions(),
             dead: zombie.is_dead().then(|| zombie.fall_direction()),
+            carriage: variant.0.carriage,
         };
         let floor = |at| drawn_floor(&arena.0, at);
         crawler.body.step(&input, &floor, dt);

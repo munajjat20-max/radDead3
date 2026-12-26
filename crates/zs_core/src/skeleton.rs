@@ -330,6 +330,23 @@ pub fn limp_side(variant: &Variant) -> Side {
 /// The result is already inside the joint's limit.
 pub fn personality_offset(variant: &Variant, bone: BoneId) -> [f32; 3] {
     let mut turn = [0.0_f32; 3];
+    if variant.carriage == crate::variation::Carriage::Upright {
+        match bone.joint {
+            Joint::Spine | Joint::Chest => turn[0] = variant.lean * 0.08,
+            Joint::Neck | Joint::Head => {
+                turn[2] = variant.head_tilt * 0.4;
+                turn[0] = 0.0;
+            }
+            Joint::UpperArm => turn[0] = -(variant.arm_raise - 0.5) * 0.25,
+            Joint::Forearm => turn[0] = -variant.arm_raise * 0.2,
+            Joint::Hips if variant.limp > 0.0 => {
+                let toward = if limp_side(variant) == Side::Left { 1.0 } else { -1.0 };
+                turn[2] = toward * variant.limp * 0.12;
+            }
+            _ => {}
+        }
+        return limit(bone).clamp(turn);
+    }
     match bone.joint {
         Joint::Spine | Joint::Chest => turn[0] = variant.lean * 0.5,
         Joint::Neck | Joint::Head => {

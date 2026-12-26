@@ -19,6 +19,19 @@ pub const SCREAMER_BODY: usize = 14;
 pub const BLOATER_BODY: usize = 15;
 pub const RIOT_BODY: usize = 16;
 
+/// Share of spawned zombies that stand and move upright instead of hunched.
+pub const UPRIGHT_SHARE: f32 = 0.5;
+
+/// How a zombie carries its spine and head, using the same body model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Carriage {
+    /// Bent forward in the classic zombie shamble.
+    #[default]
+    Hunched,
+    /// Standing straighter with looser, counter-swinging arms.
+    Upright,
+}
+
 /// Whether `body` is a woman: the second half of each common kind's bodies, and the screamer.
 pub fn is_female(body: usize) -> bool {
     matches!(body, 2 | 3 | 5 | 7 | 9 | 11 | SCREAMER_BODY)
@@ -208,6 +221,8 @@ pub struct Variant {
     pub tint: f32,
     /// Decides which attacks this zombie picks and in what order.
     pub attack_seed: u32,
+    /// Whether this zombie moves hunched or upright.
+    pub carriage: Carriage,
 }
 
 impl Variant {
@@ -234,6 +249,11 @@ impl Variant {
             phase: unit(rng),
             tint: rng.signed(),
             attack_seed: rng.next_u32(),
+            carriage: if unit(rng) < UPRIGHT_SHARE {
+                Carriage::Upright
+            } else {
+                Carriage::Hunched
+            },
         }
     }
 

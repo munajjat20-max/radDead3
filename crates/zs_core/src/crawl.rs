@@ -14,6 +14,7 @@ use crate::math::{Vec2, forward, wrap_angle, yaw_toward};
 use crate::math3::{Quat, Vec3};
 use crate::skeleton::Side;
 use crate::sway::Spring;
+use crate::variation::Carriage;
 
 // The skeleton's rest offsets, bone to bone, for the left side (`skeleton()` in the script).
 const HIPS_TO_SPINE: Vec3 = Vec3::new(0.0, 0.12, -0.005);
@@ -44,8 +45,9 @@ const GUT_STEP: f32 = 1.0 / 60.0;
 const GUT_PULL: f32 = 14.0;
 const GRAVITY: f32 = 9.8;
 
-/// Height of the shoulders' bone and of the stump over the floor, crawling and dead.
-const CHEST_UP: f32 = 0.215;
+/// Height of the shoulders' bone and of the stump over the floor, crawling (belly-flat / chest-up) and dead.
+const CHEST_UP_FLAT: f32 = 0.165;
+const CHEST_UP_HIGH: f32 = 0.255;
 const CHEST_DEAD: f32 = 0.125;
 const STUMP_UP: f32 = 0.095;
 /// How far ahead of the shoulder a hand lands, how far behind that it lets go, and how wide.
@@ -89,6 +91,8 @@ pub struct CrawlInput<'a> {
     pub reactions: &'a [Reaction],
     /// Dead, with the way the last shot pushed.
     pub dead: Option<Vec2>,
+    /// Whether it keeps its chest raised (`Upright`) or hugs the floor (`Hunched`).
+    pub carriage: Carriage,
 }
 
 /// Turns and shifts for the bones, each relative to its parent.
@@ -248,7 +252,7 @@ impl CrawlBody {
             scale,
             seed: mix,
             lie: ahead,
-            chest: Spring { position: floor(position) + CHEST_UP * scale, velocity: 0.0 },
+            chest: Spring { position: floor(position) + CHEST_UP_FLAT * scale, velocity: 0.0 },
             stump: floor(stump) + STUMP_UP * scale,
             surge: Spring::default(),
             roll: Spring::default(),
@@ -265,7 +269,7 @@ impl CrawlBody {
                 guts: [[(Quat::IDENTITY, Vec3::ZERO); GUT_POINTS]; STRANDS],
             },
         };
-        let still = CrawlInput { position, yaw, velocity: Vec2::ZERO, grab: None, reactions: &[], dead: None };
+        let still = CrawlInput { position, yaw, velocity: Vec2::ZERO, grab: None, reactions: &[], dead: None, carriage: Carriage::Hunched };
         body.step(&still, floor, 0.0);
         body
     }
@@ -330,7 +334,8 @@ impl CrawlBody {
         let stump_at = chest_at - self.lie * trail;
 
         // Heights, eased so a step in the floor does not jolt it. A dead one drops with a bounce.
-        let up = (CHEST_UP + 0.05 * rear + 0.6 * self.surge.position.max(0.0)) * (1.0 - limp) + CHEST_DEAD * limp;
+        let chest_base = if input.carriage == Carriage::Upright { CHEST_UP_HIGH } else { CHEST_UP_FLAT };
+        let up = (chest_base + 0.05 * rear + 0.6 * self.surge.position.max(0.0)) * (1.0 - limp) + CHEST_DEAD * limp;
         let chest_floor = floor(chest_at);
         self.chest.update(chest_floor + (up - flinch.drop) * k, 260.0, 20.0, dt);
         self.chest.position = self.chest.position.max(chest_floor + 0.10 * k);
@@ -671,7 +676,7 @@ mod tests {
             yaw += turning * DT;
             let velocity = forward(yaw) * speed;
             at = at + velocity * DT;
-            let input = CrawlInput { position: at, yaw, velocity, grab: None, reactions: &[], dead: None };
+            let input = CrawlInput { position: at, yaw, velocity, grab: None, reactions: &[], dead: None, carriage: Carriage::Hunched };
             body.step(&input, &floor, DT);
             see(body, &input);
         }
@@ -819,6 +824,7 @@ mod tests {
                     grab: (what == "grabbing").then(|| (time, leg_spot(at, player, 0.0))),
                     reactions: &reactions,
                     dead: (what == "dying").then_some(-forward(yaw)),
+                    carriage: Carriage::Hunched,
                 };
                 body.step(&input, &level, DT);
                 worst = worst_of(worst, jump(&last, body.pose()), what);
@@ -829,7 +835,7 @@ mod tests {
             assert!(body.chest.position < 0.2, "it lies flat in the end");
             // Dead still at the last.
             let dead = Some(-forward(yaw));
-            let still = CrawlInput { position: at, yaw, velocity: Vec2::ZERO, grab: None, reactions: &[], dead };
+            let still = CrawlInput { position: at, yaw, velocity: Vec2::ZERO, grab: None, reactions: &[], dead, carriage: Carriage::Hunched };
             body.step(&still, &level, DT);
             // An angle this small is mostly rounding.
             assert!(jump(&last, body.pose()) < 4e-3, "{}", jump(&last, body.pose()));
@@ -856,6 +862,7 @@ mod tests {
                     grab: Some((time, leg)),
                     reactions: &[],
                     dead: None,
+                    carriage: Carriage::Hunched,
                 };
                 body.step(&input, &level, DT);
                 if body.fingertips().iter().any(|tip| tip.distance(leg) < 0.03) {
@@ -878,7 +885,7 @@ mod tests {
         let leg = leg_spot(Vec2::ZERO, Vec2::new(0.0, -1.2), 0.0);
         for frame in 0..60 {
             let grab = Some((frame as f32 * DT, leg));
-            let input = CrawlInput { position: Vec2::ZERO, yaw: 0.0, velocity: Vec2::ZERO, grab, reactions: &[], dead: None };
+            let input = CrawlInput { position: Vec2::ZERO, yaw: 0.0, velocity: Vec2::ZERO, grab, reactions: &[], dead: None, carriage: Carriage::Hunched };
             body.step(&input, &level, DT);
             assert!(!body.has_hold_of(leg));
         }

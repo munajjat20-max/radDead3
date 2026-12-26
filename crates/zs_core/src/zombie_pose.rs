@@ -19,7 +19,7 @@ use crate::math3::{Pose, Quat, Vec3};
 use crate::motion::{AttackMix, MotionMix};
 use crate::ragdoll::{POINTS, Ragdoll};
 use crate::skeleton::{BoneId, Joint, Side, limit, limp_side, personality_offset};
-use crate::variation::Variant;
+use crate::variation::{Carriage, Variant};
 use crate::zombie::{Posture, Zombie, ZombieState};
 
 /// How many bones are posed. Fingers and jaw keep the clip's.
@@ -221,7 +221,7 @@ impl Shape {
 
 /// The slow shamble every walker does under everything else: the pack's one clip, as numbers
 /// (`tools/build_zombies.py` bakes the same curves).
-fn shamble(time: f32, bone: usize) -> [f32; 3] {
+fn shamble(time: f32, bone: usize, carriage: Carriage) -> [f32; 3] {
     let t = (time * SHAMBLE_RATE).rem_euclid(SHAMBLE_SECONDS);
     let p = TAU * t / SHAMBLE_SECONDS;
     let id = WALKER.bones[bone].id;
@@ -231,23 +231,44 @@ fn shamble(time: f32, bone: usize) -> [f32; 3] {
         let at = |when: f32, wide: f32| (-((t - when) / wide).powi(2)).exp();
         at(2.1, 0.09) - at(4.6, 0.07)
     };
-    let degrees = match bone {
-        1 => [11.0 + 1.5 * breathe, 0.0, 2.0 * p.sin()],
-        2 => [9.0, 3.0 * p.sin(), 0.0],
-        _ => match id.joint {
-            Joint::Hips => [6.0, 3.0 * p.sin(), 0.0],
-            Joint::Chest => [9.0 - 2.0 * breathe, 0.0, 0.0],
-            Joint::Neck => [10.0, -6.0 * jerk(), 5.0 + 3.0 * p.sin()],
-            Joint::Head => [-24.0 + 3.0 * jerk(), 16.0 * jerk() + 4.0 * p.sin(), 9.0 + 7.0 * jerk()],
-            Joint::Shoulder => [0.0, -7.0 * sign, 4.0 * sign],
-            Joint::UpperArm => [-31.0 - 4.0 * sway - if sign < 0.0 { 9.0 } else { 0.0 }, 0.0, -6.0 * sign],
-            Joint::Forearm => [-27.0 - 7.0 * sway, -12.0 * sign, 0.0],
-            Joint::Hand => [12.0 + 9.0 * sway, 0.0, 0.0],
-            Joint::Thigh => [-13.0, 0.0, 2.0 * sign],
-            Joint::Calf => [19.0, 0.0, 0.0],
-            Joint::Foot => [-12.0, 8.0 * sign, 0.0],
-            _ => [0.0; 3],
-        },
+    let degrees = if carriage == Carriage::Upright {
+        match bone {
+            1 => [1.5 + 1.0 * breathe, 0.0, 1.5 * p.sin()],
+            2 => [1.0, 2.0 * p.sin(), 0.0],
+            _ => match id.joint {
+                Joint::Hips => [1.0, 2.5 * p.sin(), 0.0],
+                Joint::Chest => [0.5 - 1.0 * breathe, 0.0, 0.0],
+                Joint::Neck => [1.0, -3.0 * jerk(), 2.0 * p.sin()],
+                Joint::Head => [-2.0 + 2.0 * jerk(), 8.0 * jerk() + 3.0 * p.sin(), 3.0 * jerk()],
+                Joint::Shoulder => [0.0, -3.0 * sign, 2.0 * sign],
+                Joint::UpperArm => [-5.0 - 3.0 * sway, 0.0, -4.0 * sign],
+                Joint::Forearm => [-10.0 - 4.0 * sway, -5.0 * sign, 0.0],
+                Joint::Hand => [5.0 + 4.0 * sway, 0.0, 0.0],
+                Joint::Thigh => [-6.0, 0.0, 2.0 * sign],
+                Joint::Calf => [10.0, 0.0, 0.0],
+                Joint::Foot => [-5.0, 4.0 * sign, 0.0],
+                _ => [0.0; 3],
+            },
+        }
+    } else {
+        match bone {
+            1 => [11.0 + 1.5 * breathe, 0.0, 2.0 * p.sin()],
+            2 => [9.0, 3.0 * p.sin(), 0.0],
+            _ => match id.joint {
+                Joint::Hips => [6.0, 3.0 * p.sin(), 0.0],
+                Joint::Chest => [9.0 - 2.0 * breathe, 0.0, 0.0],
+                Joint::Neck => [10.0, -6.0 * jerk(), 5.0 + 3.0 * p.sin()],
+                Joint::Head => [-24.0 + 3.0 * jerk(), 16.0 * jerk() + 4.0 * p.sin(), 9.0 + 7.0 * jerk()],
+                Joint::Shoulder => [0.0, -7.0 * sign, 4.0 * sign],
+                Joint::UpperArm => [-31.0 - 4.0 * sway - if sign < 0.0 { 9.0 } else { 0.0 }, 0.0, -6.0 * sign],
+                Joint::Forearm => [-27.0 - 7.0 * sway, -12.0 * sign, 0.0],
+                Joint::Hand => [12.0 + 9.0 * sway, 0.0, 0.0],
+                Joint::Thigh => [-13.0, 0.0, 2.0 * sign],
+                Joint::Calf => [19.0, 0.0, 0.0],
+                Joint::Foot => [-12.0, 8.0 * sign, 0.0],
+                _ => [0.0; 3],
+            },
+        }
     };
     degrees.map(f32::to_radians)
 }
@@ -259,7 +280,7 @@ fn strike(variant: &Variant, style: AttackStyle, phase: f32) -> Shape {
             return Quat::IDENTITY;
         }
         let id = WALKER.bones[i].id;
-        let (clip, own, swing) = (shamble(0.0, i), personality_offset(variant, id), swing_offset(variant, style, phase, id));
+        let (clip, own, swing) = (shamble(0.0, i, variant.carriage), personality_offset(variant, id), swing_offset(variant, style, phase, id));
         let add = limit(id).scaled(LOOSENESS).clamp(std::array::from_fn(|k| own[k] + swing[k]));
         euler(std::array::from_fn(|k| clip[k] + add[k]))
     });
@@ -539,9 +560,9 @@ impl Figure {
                 return Quat::IDENTITY;
             }
             let id = WALKER.bones[i].id;
-            let mut turn = shamble(self.motion.time(), i);
+            let mut turn = shamble(self.motion.time(), i, variant.carriage);
             // A blow is one clean movement: the swaying stops, so it lands when it should.
-            for (now, still) in turn.iter_mut().zip(shamble(0.0, i)) {
+            for (now, still) in turn.iter_mut().zip(shamble(0.0, i, variant.carriage)) {
                 *now += (still - *now) * on;
             }
             if let Some((walk, much)) = self.motion.leg(id) {
