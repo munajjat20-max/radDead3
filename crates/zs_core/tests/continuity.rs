@@ -475,14 +475,20 @@ mod zombies {
     }
 
     /// The worst slide of a standing foot in one step, its worst distance from the ground, both
-    /// in metres and measured on the posed leg, and the number of steps.
-    fn feet(variant: Variant, slope: Vec2, dt: f32, acts: &[(Act, f32)]) -> (f32, f32, usize) {
+    /// in metres and measured on the posed leg, the number of steps, and the fastest turn of a leg
+    /// joint in radians per second.
+    fn feet(variant: Variant, slope: Vec2, dt: f32, acts: &[(Act, f32)]) -> (f32, f32, usize, f32) {
         let mut actor = Actor::at_rate(variant, slope, dt);
         let (mut slide, mut off, mut steps) = (0.0_f32, 0.0_f32, 0);
         let mut stood: [Option<Vec3>; 2] = [None; 2];
+        let (mut last, mut fastest) = (None::<[Quat; BONES]>, 0.0_f32);
         for &(act, seconds) in acts {
             actor.play(act, seconds, &mut |a| {
-                let bones = a.figure.shape().expect("a pose").globals();
+                let shape = a.figure.shape().expect("a pose");
+                let bones = shape.globals();
+                if let Some(last) = last.replace(shape.turns) {
+                    fastest = (THIGH[0]..BONES).map(|i| last[i].angle_to(shape.turns[i]) / dt).fold(fastest, f32::max);
+                }
                 let goals = a.figure.goals().expect("feet on the ground");
                 let place = |p: Vec3| {
                     Quat::from_rotation_y(a.yaw + std::f32::consts::PI) * (p * a.variant.scale) + Vec3::new(a.at.x, a.figure.height().unwrap(), a.at.y)
@@ -505,7 +511,7 @@ mod zombies {
                 }
             });
         }
-        (slide, off, steps)
+        (slide, off, steps, fastest)
     }
 
     #[test]
@@ -548,9 +554,9 @@ mod zombies {
         }
         for slope in [Vec2::ZERO, Vec2::new(0.0, 0.3), Vec2::new(0.0, -0.3), Vec2::new(0.3, 0.1)] {
             for kind in walking_kinds() {
-                let worst = crowd.iter().filter(|v| v.archetype == kind).map(|&v| feet(v, slope, dt, &FEET_ACTS)).fold((0.0_f32, 0.0_f32, 0), |a, b| (a.0.max(b.0), a.1.max(b.1), a.2 + b.2));
-                println!("{rate} fps, {kind:?} on {slope:?}: slides {:.1} mm, {:.1} mm off the ground, {} steps", worst.0 * 1000.0, worst.1 * 1000.0, worst.2);
-                if worst.0 >= 0.02 || worst.1 >= 0.02 { wrong.push(format!("{kind:?} on {slope:?}: {worst:?}")); }
+                let worst = crowd.iter().filter(|v| v.archetype == kind).map(|&v| feet(v, slope, dt, &FEET_ACTS)).fold((0.0_f32, 0.0_f32, 0, 0.0_f32), |a, b| (a.0.max(b.0), a.1.max(b.1), a.2 + b.2, a.3.max(b.3)));
+                println!("{rate} fps, {kind:?} on {slope:?}: slides {:.1} mm, {:.1} mm off the ground, {} steps, legs turn {:.1} rad/s", worst.0 * 1000.0, worst.1 * 1000.0, worst.2, worst.3);
+                if worst.0 >= 0.02 || worst.1 >= 0.02 || worst.3 >= MOST_TURN / DT { wrong.push(format!("{kind:?} on {slope:?}: {worst:?}")); }
             }
         }
         assert!(wrong.is_empty(), "at {rate} fps: {wrong:#?}");
@@ -577,7 +583,7 @@ mod zombies {
             for kind in walking_kinds() {
                 let mut worst = (0.0_f32, 0.0_f32, 0);
                 for variant in cast(6, 11).into_iter().filter(|v| v.archetype == kind) {
-                    let (slide, off, steps) = feet(variant, slope, DT, &FEET_ACTS);
+                    let (slide, off, steps, _) = feet(variant, slope, DT, &FEET_ACTS);
                     worst = (worst.0.max(slide), worst.1.max(off), worst.2 + steps);
                 }
                 println!("{kind:?} on {slope:?}: slides {:.1} mm, {:.1} mm off the ground, {} steps", worst.0 * 1000.0, worst.1 * 1000.0, worst.2);
