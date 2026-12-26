@@ -25,7 +25,7 @@ const ISLAND_HALF: f32 = 3500.0;
 /// Half the side of the square of ground zombies can plan routes on, around the player.
 pub const NAV_HALF: f32 = 128.0;
 /// Land below this is shore, sand awash or sea: nothing spawns there.
-const DRY_LAND: f32 = 1.0;
+pub const DRY_LAND: f32 = 1.0;
 
 pub fn is_on() -> bool {
     std::env::var_os("RADDEAD_ROOM").is_none()
@@ -72,41 +72,6 @@ pub fn interiors() -> Interiors {
         .map(|(x, y, h)| Aabb::from_corners(Vec2::new(x - h, y - h), Vec2::new(x + h, y + h)))
         .collect();
     Interiors(zones)
-}
-
-/// A free dry spot for a new zombie that the player cannot see appear: 20 to 90 m from `you`
-/// and behind a wall, or well behind their back (`facing` is the way they look). Inside a house
-/// about two times in five when there is one in reach. `rand` gives numbers from 0 up to 1.
-pub fn hidden_spot(
-    arena: &Arena,
-    nav: &NavGrid,
-    rooms: &Interiors,
-    you: Vec2,
-    facing: Vec2,
-    mut rand: impl FnMut() -> f32,
-) -> Option<(f32, f32, f32)> {
-    let near: Vec<Vec2> = rooms
-        .0
-        .iter()
-        .map(|room| room.center())
-        .filter(|c| (20.0..90.0).contains(&c.distance(you)))
-        .collect();
-    let indoors = !near.is_empty() && rand() < 0.4;
-    (0..16).find_map(|_| {
-        let at = if indoors {
-            let room = near[(rand() * near.len() as f32) as usize % near.len()];
-            room + Vec2::new(rand() - 0.5, rand() - 0.5) * 3.0
-        } else {
-            let angle = rand() * std::f32::consts::TAU;
-            you + Vec2::new(angle.cos(), angle.sin()) * (20.0 + 70.0 * rand())
-        };
-        let away = at - you;
-        let unseen = !arena.sight_clear(you, at)
-            || (away.length() > 30.0 && away.normalized_or_zero().dot(facing) < -0.3);
-        let fine = unseen && arena.ground(at) > DRY_LAND && arena.is_walkable(at, 0.45) && nav.is_free(at);
-        // Facing the player, so it starts out looking their way.
-        fine.then(|| (at.x, at.y, (you - at).x.atan2(-(you - at).y)))
-    })
 }
 
 /// Every building on the map and how many people it stands for: a house 1, a block of flats 3,

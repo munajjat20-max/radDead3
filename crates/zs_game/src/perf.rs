@@ -5,6 +5,9 @@
 //! number and frame and quits. `tools/perf_report.py` turns the file into a table. Without the
 //! variable the trip does not run and [`span`] costs one load of a flag.
 //!
+//! `RADDEAD_LOAD=<live>,<dead>` as well: no trip, but that many zombies in view in the city, and
+//! some of them shot dead just before the measuring starts.
+//!
 //! On the phone, developer mode shows [`FrameStats::line`] and writes the same numbers to a file
 //! once a second ([`log_file`]), to send back after playing.
 
@@ -28,7 +31,8 @@ use bevy::render::sync_world::MainEntity;
 use bevy::render::view::RenderVisibleEntities;
 use bevy::render::{Render, RenderApp, RenderSet};
 use bevy::time::TimeUpdateStrategy;
-use zs_core::Vec2 as Ground;
+use zs_core::hit::Hit;
+use zs_core::{Vec2 as Ground, Zone};
 
 use crate::player::Player;
 use crate::player_health::PlayerHealthRes;
@@ -50,6 +54,20 @@ const TRIP: [(&str, Ground, Ground, f32); 6] = [
     ("port_sprint", Ground::new(-850.0, 50.0), Ground::new(-1050.0, 100.0), 6.0),
     ("port_car", Ground::new(-600.0, 40.0), Ground::new(-1300.0, 110.0), 22.0),
 ];
+
+/// Where the loaded frame is measured. The first leg gives everyone time to arrive.
+const LOADED: [(&str, Ground, Ground, f32); 2] = [
+    ("load_warm_up", Ground::new(120.0, -60.0), Ground::new(340.0, -110.0), 0.0),
+    ("load", Ground::new(120.0, -60.0), Ground::new(340.0, -110.0), 0.0),
+];
+
+/// How many live and dead zombies to measure with, if asked.
+pub static LOAD: LazyLock<Option<(usize, usize)>> = LazyLock::new(|| {
+    let asked = std::env::var("RADDEAD_LOAD").ok()?;
+    let (live, dead) = asked.split_once(',')?;
+    FILE.as_ref()?;
+    Some((live.trim().parse().ok()?, dead.trim().parse().ok()?))
+});
 
 static FILE: LazyLock<Option<std::path::PathBuf>> =
     LazyLock::new(|| if cfg!(target_os = "android") { None } else { std::env::var_os("RADDEAD_PERF").map(Into::into) });
@@ -252,7 +270,8 @@ fn lap(began: &mut Began, name: &'static str) {
 
 /// Where the traveller is at a step: the leg, the place and the way it looks.
 fn place(step: usize) -> Option<(&'static str, Ground, Ground, bool)> {
-    let (name, from, to, speed) = TRIP.get(step / (SETTLE + TRAVEL))?;
+    let legs: &[_] = if LOAD.is_some() { &LOADED } else { &TRIP };
+    let (name, from, to, speed) = legs.get(step / (SETTLE + TRAVEL))?;
     let moving = (step % (SETTLE + TRAVEL)).checked_sub(SETTLE);
     let along = (*to - *from).normalized_or_zero();
     let at = *from + along * (moving.unwrap_or(0) as f32 / STEPS * speed);
@@ -266,9 +285,20 @@ fn travel(
     mut health: ResMut<PlayerHealthRes>,
     mut exit: EventWriter<AppExit>,
     mut ended: Local<bool>,
+    mut brains: Query<&mut ZombieBrain>,
 ) {
     if *ended {
         return;
+    }
+    if let Some((_, dead)) = *LOAD
+        // A second before the measuring, so the bodies still tumble but their deaths are not in it.
+        && trip.step == 2 * SETTLE + TRAVEL - 30
+    {
+        for mut brain in brains.iter_mut().take(dead) {
+            let away = brain.0.position - player.body.position;
+            brain.0.health = 1.0;
+            brain.0.take_hit(Hit { zone: Zone::Chest, damage: 90.0, impact: 5.0, direction: away, shooter: player.body.position });
+        }
     }
     if *screen != Screen::Playing {
         *screen = Screen::Playing;

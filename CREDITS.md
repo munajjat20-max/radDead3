@@ -47,11 +47,11 @@
 
 - **Street props, rubble and plants** in the map: made for RadDead by `tools/replace_assets.py`.
 
-- **Walker zombies** (`zombie_male_a` to `e`, `zombie_female_a` to `e`), their idle clip and
-  their walk cycle: made for RadDead by `tools/build_zombies.py`.
-
-- **Crawler, screamer, bloater and riot zombie** (`zombie_crawler`, `zombie_screamer`,
-  `zombie_bloater`, `zombie_riot`): made for RadDead by `tools/build_zombies.py`.
+- **All 17 zombie bodies** (`zombie_walker_male_a` and `b`, `zombie_walker_female_a` and `b`,
+  `zombie_sprinter_male`, `zombie_sprinter_female`, `zombie_limper_male`, `zombie_limper_female`,
+  `zombie_listener_male`, `zombie_listener_female`, `zombie_brute_male`, `zombie_brute_female`,
+  `zombie_berserker`, `zombie_crawler`, `zombie_screamer`, `zombie_bloater`, `zombie_riot`), their
+  idle clip and their walk cycle: made for RadDead by `tools/build_zombies.py`.
 
 - **Free Military Soldier (rigged)** by BAMEN
   https://sketchfab.com/3d-models/free-military-soldier-rigged-e9c56308a67d4a3db62e914fafa4d198
@@ -62,13 +62,6 @@
   whole body: `assets/models/soldier/soldier_player.glb` is the same model with its head
   and neck triangles in their own nodes (`tools/build_soldier_rig.py`), so they only
   cast a shadow in first person.
-
-- **zombie** by rato biônico games
-  https://sketchfab.com/3d-models/zombie-c82e9d41565c4e1da7346629a77921b2
-  https://sketchfab.com/felip32pppp
-  Licence: **CC BY 4.0** (https://creativecommons.org/licenses/by/4.0/), so this
-  credit must also appear in the game's credits screen and on the store page.
-  Used for the rare berserker zombie (`assets/models/zombies/zombie_berserker.glb`).
 
 - **PSX/PS1 Rusty Cars** by domi
   https://sketchfab.com/3d-models/psxps1-rusty-cars-7e3ca54fb0bd40e9af69db7d719d8ad5

@@ -14,14 +14,14 @@ use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::transform::TransformSystem;
 use zs_core::motion::{MotionMix, out_of_step};
-use zs_core::zombie_pose::{BONES, Doing, Figure, HIPS, build_of};
+use zs_core::zombie_pose::{BONES, Doing, Figure, HIPS, WALKER};
 use zs_core::{Held, Vec2 as Ground};
 
 use crate::player::Player;
 use crate::settings::{self, Screen};
 use crate::shared::{ArenaRes, JointShaping, MAX_STEP_SECONDS};
 use crate::zombies::{
-    self, AttackBlend, BerserkerAnimator, HitSkeleton, JointShape, MotionState, RagdollBody, ZombieBrain, ZombieModel, ZombieVariant,
+    self, AttackBlend, HitSkeleton, JointShape, MotionState, RagdollBody, ZombieBrain, ZombieModel, ZombieVariant,
 };
 
 /// Beyond this many metres nobody sees a foot slide, so the legs take the plain stride. The scope
@@ -55,16 +55,8 @@ pub struct ZombieMotion {
 
 /// Which posed bone a node of a model is.
 fn index_of(name: &str) -> Option<usize> {
-    if let Some(name) = name.strip_prefix("mixamorig:") {
-        return zs_core::zombie_pose::WALKER.bones.iter().position(|bone| bone.name == name);
-    }
-    // The berserker's rig, in the order of the walkers' bones. It has no `Spine1`.
-    const BERSERKER: [&str; BONES] = [
-        "hips", "spine", "", "ribs", "neck", "head", "shoulder.L", "upper_arm.L", "forearm.L", "hand.L", "shoulder.R", "upper_arm.R",
-        "forearm.R", "hand.R", "thigh.L", "shin.L", "lk_foot.L", "thigh.R", "shin.R", "lk_foot.R",
-    ];
-    let name = name.strip_suffix("_Armature")?;
-    BERSERKER.iter().position(|&bone| bone == name)
+    let name = name.strip_prefix("mixamorig:")?;
+    WALKER.bones.iter().position(|bone| bone.name == name)
 }
 
 /// Takes over every new zombie whose bones are there. Runs right after `zombies::attach_animation`,
@@ -76,7 +68,7 @@ fn attach(
     children: Query<&Children>,
     parents: Query<&ChildOf>,
     nodes: Query<(&Name, &Transform)>,
-    old: Query<(Has<JointShape>, Has<BerserkerAnimator>)>,
+    shaped: Query<(), With<JointShape>>,
 ) {
     for (root, brain, variant, below) in &new {
         let Some(model) = below.iter().find(|&child| models.contains(child)) else {
@@ -84,14 +76,8 @@ fn attach(
         };
         let mut bones: [Option<Bone>; BONES] = std::array::from_fn(|_| None);
         for entity in children.iter_descendants(model) {
-            if let Ok((shaped, animated)) = old.get(entity) {
-                if shaped {
-                    commands.entity(entity).remove::<JointShape>();
-                }
-                if animated {
-                    // Its clip goes on idling, for the fingers.
-                    commands.entity(entity).remove::<BerserkerAnimator>();
-                }
+            if shaped.contains(entity) {
+                commands.entity(entity).remove::<JointShape>();
             }
             let Some((name, own)) = nodes.get(entity).ok() else {
                 continue;
@@ -117,7 +103,7 @@ fn attach(
                 place: (index == HIPS || above.is_none()).then(|| place.inverse()),
             });
             let at: Vec3 = place.transform_point3(own.translation);
-            let known = build_of(&variant.0).bones[index].at.to_array();
+            let known = WALKER.bones[index].at.to_array();
             if at.distance(Vec3::from_array(known)) > 0.06 {
                 warn!("{name} rests at {at}, not at {known:?}: the skeleton in zs_core::zombie_pose is out of date");
             }
@@ -139,11 +125,13 @@ pub fn pose(
     player: Single<&Player>,
     mut zombies: Query<(&ZombieBrain, &ZombieVariant, &Visibility, &mut ZombieMotion)>,
     mut transforms: Query<&mut Transform>,
+    mut frame: Local<u32>,
 ) {
     let _span = crate::perf::span("zombie_motion");
     if !shaping.0 {
         return;
     }
+    *frame = frame.wrapping_add(1);
     // A menu stops the game, but the clips still write their bones: the pose is shown over them.
     let dt = if settings::playing(screen) { time.delta_secs().min(MAX_STEP_SECONDS) } else { 0.0 };
     let scoped = player.aim.blend() > 0.02 && matches!(player.armory.equipped(), Held::Gun(kind) if kind.class().scoped());
@@ -151,28 +139,39 @@ pub fn pose(
     for ((brain, variant, visibility, mut motion), hurry) in zombies.iter_mut().zip(out_of_step(&strides)) {
         let motion = &mut *motion;
         let at = brain.0.position;
-        let doing = Doing { water: arena.0.water_depth(at, arena.0.floor_at(at)), ..Doing::from(&brain.0) };
+        let z_feet = brain.0.feet;
+        let doing = Doing { water: arena.0.water_depth(at, z_feet), ..Doing::from(&brain.0) };
         motion.figure.motion.hurry(hurry, dt);
         if *visibility == Visibility::Hidden {
             motion.figure.update_unseen(&doing, &variant.0, dt);
             continue;
         }
         let near = scoped || brain.0.position.distance(player.body.position) < NEAR;
-        let floor = |at: Ground| arena.0.floor_at(at);
+        // Task 8: beyond 26 m, update bone poses every second frame (when not scoped).
+        if !near && (*frame + (brain.0.position.x.to_bits() & 1)) & 1 == 1 {
+            continue;
+        }
+        let floor = |at: Ground| arena.0.top_under(at, z_feet);
         motion.figure.update(&doing, &variant.0, &floor, near, dt);
         let Some(shape) = motion.figure.shape() else {
             continue;
         };
         let globals = shape.globals().map(|bone| (Quat::from_array(bone.rotation.to_array()), Vec3::from_array(bone.position.to_array())));
-        for (bone, (turn, at)) in motion.bones.iter().zip(globals) {
+        let limbs = brain.0.limbs();
+        for (i, (bone, (turn, at))) in motion.bones.iter().zip(globals).enumerate() {
             let Some(bone) = bone else {
                 continue;
             };
             let Ok(mut transform) = transforms.get_mut(bone.entity) else {
                 continue;
             };
-            let above = bone.above.map_or(Quat::IDENTITY, |i| globals[i].0.inverse());
+            let above = bone.above.map_or(Quat::IDENTITY, |p| globals[p].0.inverse());
             transform.rotation = (bone.from_parent * above * turn * bone.rest).normalize();
+            transform.scale = if limbs.is_bone_hidden(WALKER.bones[i].name) {
+                Vec3::ZERO
+            } else {
+                Vec3::ONE
+            };
             if let Some(place) = &bone.place {
                 transform.translation = place.transform_point3(at);
             }

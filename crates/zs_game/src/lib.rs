@@ -65,26 +65,6 @@ const NAV_CELL_SIZE: f32 = 0.5;
 /// How far route cells stay from walls, in metres. A little more than a zombie's radius.
 const NAV_CLEARANCE: f32 = 0.45;
 
-/// Zombies move at the pace of the walk clip, so their feet stay on the ground:
-/// roaming plays it at 0.125 times, investigating at 0.175 (half the old pace), chasing at 0.6.
-fn zombie_config() -> ZombieConfigRes {
-    ZombieConfigRes(ZombieConfig {
-        walk_speed: 0.175 * zombies::CLIP_GROUND_SPEED,
-        roam_speed: 0.125 * zombies::CLIP_GROUND_SPEED,
-        chase_speed: 0.6 * zombies::CLIP_GROUND_SPEED,
-        ..ZombieConfig::default()
-    })
-}
-
-/// A hit has to give the other zombie almost a metre per second to knock it down: a sprinter or
-/// a brute does, an ordinary zombie bumping into another does not.
-fn crowd_config() -> CrowdConfigRes {
-    CrowdConfigRes(CrowdConfig {
-        knock_speed: 0.95,
-        ..CrowdConfig::default()
-    })
-}
-
 /// Starts the game. On Android the `bevy_main` attribute makes this the app's entry point.
 #[bevy_main]
 pub fn main() {
@@ -116,8 +96,8 @@ pub fn main() {
     .insert_resource(NavRes(nav.into()))
     .init_resource::<MoveConfigRes>()
     .init_resource::<player::StanceEyes>()
-    .insert_resource(zombie_config())
-    .insert_resource(crowd_config())
+    .insert_resource(ZombieConfigRes(ZombieConfig::in_game()))
+    .insert_resource(CrowdConfigRes(CrowdConfig::in_game()))
     .init_resource::<JointShaping>()
     .init_resource::<NoiseBus>()
     .init_resource::<zombies::CapsRes>()
@@ -230,7 +210,6 @@ pub fn main() {
                 zombies::place_zombies,
                 zombies::attach_animation,
                 zombies::drive_animation,
-                zombies::drive_berserker,
                 zombies::update_attack_blend,
                 zombies::update_motion,
                 zombies::drive_ragdoll,

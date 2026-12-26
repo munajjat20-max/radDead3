@@ -95,8 +95,30 @@ const DAMPING: f32 = 0.998;
 /// A body in water: how much of its weight is left, and how hard the water slows it, per second.
 const WATER_WEIGHT: f32 = 0.25;
 const WATER_DRAG: f32 = 4.0;
+/// Inverse mass per point (torso/pelvis heavier so limbs swing naturally around the core).
+const INV_MASS: [f32; POINTS] = [
+    0.45, // pelvis
+    0.50, // chest
+    0.95, // head
+    0.75, 0.75, // shoulders
+    1.15, 1.15, // elbows
+    1.40, 1.40, // hands
+    0.65, 0.65, // hips
+    1.05, 1.05, // knees
+    1.30, 1.30, // feet
+];
+/// Non-adjacent point pairs pushed apart to avoid overlapping limbs.
+const REPEL_PAIRS: [(usize, usize); 14] = [
+    (HAND[0], PELVIS), (HAND[1], PELVIS),
+    (HAND[0], CHEST), (HAND[1], CHEST),
+    (HAND[0], HEAD), (HAND[1], HEAD),
+    (ELBOW[0], PELVIS), (ELBOW[1], PELVIS),
+    (ELBOW[0], HIP[0]), (ELBOW[1], HIP[1]),
+    (KNEE[0], KNEE[1]), (FOOT[0], FOOT[1]),
+    (HAND[0], HAND[1]), (KNEE[0], FOOT[1]),
+];
 /// Share of the sideways slide kept each substep while on the floor.
-const FLOOR_FRICTION: f32 = 0.94;
+const FLOOR_FRICTION: f32 = 0.88;
 /// How high each point's centre must ride above the floor, in metres for a 1.0 body: the
 /// thickness of the flesh around it. The points are on the bones, so a point on the
 /// floor would sink the back of the torso, the head or the hips into the ground; the
@@ -364,7 +386,7 @@ impl Ragdoll {
 
     /// True once every point has stopped moving for a moment.
     pub fn is_still(&self) -> bool {
-        self.still_for > 0.4
+        self.still_for > 0.25
     }
 
     /// Seconds simulated so far.
@@ -377,25 +399,39 @@ impl Ragdoll {
         self.pos[index].0
     }
 
-    /// Lets `dt` seconds pass.
+    /// Lets `dt` seconds pass on a flat floor (`y = 0`).
     pub fn step(&mut self, dt: f32) {
-        let mut left = dt.clamp(0.0, 0.1);
+        self.step_on(dt, &|_, _| 0.0);
+    }
+
+    /// Lets `dt` seconds pass over an arbitrary floor height function `floor(x, z)`.
+    pub fn step_on(&mut self, dt: f32, floor: &dyn Fn(f32, f32) -> f32) {
+        let clamped = dt.clamp(0.0, 0.1);
+        if self.is_still() {
+            self.age += clamped;
+            return;
+        }
+        let mut left = clamped;
         while left > 1e-6 {
             let h = left.min(SUBSTEP);
             left -= h;
-            self.substep(h);
+            self.substep(h, floor);
         }
-        self.age += dt.clamp(0.0, 0.1);
+        self.age += clamped;
     }
 
-    fn substep(&mut self, h: f32) {
+    fn substep(&mut self, h: f32, floor: &dyn Fn(f32, f32) -> f32) {
         let mut fastest = 0.0_f32;
         for i in 0..POINTS {
             let velocity = self.pos[i].sub(self.prev[i]);
             fastest = fastest.max(velocity.length() / h);
             self.prev[i] = self.pos[i];
             let wet = self.pos[i].0[1] < self.water;
-            let (keep, weight) = if wet { (DAMPING - WATER_DRAG * h, WATER_WEIGHT) } else { (DAMPING, 1.0) };
+            let (mut keep, weight) = if wet { (DAMPING - WATER_DRAG * h, WATER_WEIGHT) } else { (DAMPING, 1.0) };
+            // Late-fall settling drag prevents tiny constraint micro-jitter from keeping corpses awake past 4 s.
+            if self.age > 1.8 {
+                keep *= 0.96;
+            }
             let mut next = self.pos[i].add(velocity.mul(keep));
             next.0[1] += GRAVITY * weight * h * h;
             self.pos[i] = next;
@@ -407,8 +443,9 @@ impl Ragdoll {
         };
         for _ in 0..ITERATIONS {
             self.solve_rods();
+            self.solve_repel();
             self.solve_joints();
-            self.solve_floor();
+            self.solve_floor(floor);
         }
     }
 
@@ -418,9 +455,12 @@ impl Ragdoll {
             let length = from + (length - from) * unfolded;
             let delta = self.pos[b].sub(self.pos[a]);
             let dist = delta.length().max(1e-6);
-            let push = delta.mul(0.5 * (dist - length) / dist);
-            self.pos[a] = self.pos[a].add(push);
-            self.pos[b] = self.pos[b].sub(push);
+            let wa = INV_MASS[a];
+            let wb = INV_MASS[b];
+            let inv_sum = 1.0 / (wa + wb);
+            let err = (dist - length) / dist;
+            self.pos[a] = self.pos[a].add(delta.mul(err * wa * inv_sum));
+            self.pos[b] = self.pos[b].sub(delta.mul(err * wb * inv_sum));
         }
         for (&(a, b), &min) in MIN_PAIRS.iter().zip(&self.min_lengths) {
             let delta = self.pos[b].sub(self.pos[a]);
@@ -429,6 +469,22 @@ impl Ragdoll {
                 let push = delta.mul(0.5 * (dist - min) / dist);
                 self.pos[a] = self.pos[a].add(push);
                 self.pos[b] = self.pos[b].sub(push);
+            }
+        }
+    }
+
+    fn solve_repel(&mut self) {
+        for &(a, b) in &REPEL_PAIRS {
+            let min = (self.radii[a] + self.radii[b]) * 0.85;
+            let delta = self.pos[b].sub(self.pos[a]);
+            let dist = delta.length().max(1e-6);
+            if dist < min {
+                let wa = INV_MASS[a];
+                let wb = INV_MASS[b];
+                let inv_sum = 1.0 / (wa + wb);
+                let corr = delta.mul((min - dist) / dist);
+                self.pos[a] = self.pos[a].sub(corr.mul(wa * inv_sum));
+                self.pos[b] = self.pos[b].add(corr.mul(wb * inv_sum));
             }
         }
     }
@@ -469,9 +525,9 @@ impl Ragdoll {
         }
     }
 
-    fn solve_floor(&mut self) {
+    fn solve_floor(&mut self, floor: &dyn Fn(f32, f32) -> f32) {
         for i in 0..POINTS {
-            let ride = self.radii[i];
+            let ride = floor(self.pos[i].0[0], self.pos[i].0[2]) + self.radii[i];
             if self.pos[i].0[1] < ride {
                 self.pos[i].0[1] = ride;
                 // Drag the slide: pull the previous point toward this one on the floor.

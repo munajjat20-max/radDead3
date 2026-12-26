@@ -1,27 +1,41 @@
 //! What makes one zombie different from the next.
 //!
-//! The pack has ten bodies and a single walk clip, so most of the variety is
-//! rolled here: which body, how big, how heavy, how fast, which way it leans
+//! Each kind has its own bodies and there is a single walk clip, so most of the
+//! variety is rolled here: which body, how big, how heavy, how fast, which way it leans
 //! and where in the walk it starts. Every roll comes from a seeded [`Rng`], so
 //! a map can recreate the same crowd every time.
 
+use std::ops::Range;
+
 use crate::rng::Rng;
 
-/// How many bodies the zombie pack ships with (five men and five women).
-pub const BODY_COUNT: usize = 10;
+/// Every body there is. The numbers are handed out in [`Archetype::bodies`].
+pub const TOTAL_BODIES: usize = 17;
 
-/// The extra body that only the rare [`Archetype::Berserker`] wears. It has its own skeleton
-/// and its own clips, and sits after the ten bodies of the pack.
-pub const SPECIAL_BODY: usize = BODY_COUNT;
+/// The bodies only one of the special kinds wears.
+pub const BERSERKER_BODY: usize = 12;
+pub const CRAWLER_BODY: usize = 13;
+pub const SCREAMER_BODY: usize = 14;
+pub const BLOATER_BODY: usize = 15;
+pub const RIOT_BODY: usize = 16;
 
-/// The bodies that only one of the special kinds wears, after the berserker's.
-pub const CRAWLER_BODY: usize = BODY_COUNT + 1;
-pub const SCREAMER_BODY: usize = BODY_COUNT + 2;
-pub const BLOATER_BODY: usize = BODY_COUNT + 3;
-pub const RIOT_BODY: usize = BODY_COUNT + 4;
+/// Share of spawned zombies that stand and move upright instead of hunched.
+pub const UPRIGHT_SHARE: f32 = 0.5;
 
-/// Every body there is: the pack's ten, the berserker's and the four special ones.
-pub const TOTAL_BODIES: usize = BODY_COUNT + 5;
+/// How a zombie carries its spine and head, using the same body model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Carriage {
+    /// Bent forward in the classic zombie shamble.
+    #[default]
+    Hunched,
+    /// Standing straighter with looser, counter-swinging arms.
+    Upright,
+}
+
+/// Whether `body` is a woman: the second half of each common kind's bodies, and the screamer.
+pub fn is_female(body: usize) -> bool {
+    matches!(body, 2 | 3 | 5 | 7 | 9 | 11 | SCREAMER_BODY)
+}
 
 /// A broad kind of zombie. Each shifts the rolled numbers in its own direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -37,7 +51,7 @@ pub enum Archetype {
     Limper,
     /// Nearly blind but hears far: a noise draws it from well beyond a walker's earshot.
     Listener,
-    /// Rare, lean and furious: faster than a sprinter and hits much harder. Hard to stagger.
+    /// Rare, tall and furious: faster than a sprinter and hits much harder. Hard to stagger.
     Berserker,
     /// Torn off at the waist: pulls itself along by its arms and grabs at the legs
     /// (see [`crate::crawl`]).
@@ -97,15 +111,19 @@ impl Archetype {
         Self::Walker
     }
 
-    /// The body only this kind wears, or `None` for one that takes any of the pack's ten.
-    pub fn own_body(self) -> Option<usize> {
+    /// The bodies this kind wears, and no other: men first, then women.
+    pub fn bodies(self) -> Range<usize> {
         match self {
-            Self::Berserker => Some(SPECIAL_BODY),
-            Self::Crawler => Some(CRAWLER_BODY),
-            Self::Screamer => Some(SCREAMER_BODY),
-            Self::Bloater => Some(BLOATER_BODY),
-            Self::Riot => Some(RIOT_BODY),
-            _ => None,
+            Self::Walker => 0..4,
+            Self::Sprinter => 4..6,
+            Self::Limper => 6..8,
+            Self::Listener => 8..10,
+            Self::Brute => 10..12,
+            Self::Berserker => BERSERKER_BODY..BERSERKER_BODY + 1,
+            Self::Crawler => CRAWLER_BODY..CRAWLER_BODY + 1,
+            Self::Screamer => SCREAMER_BODY..SCREAMER_BODY + 1,
+            Self::Bloater => BLOATER_BODY..BLOATER_BODY + 1,
+            Self::Riot => RIOT_BODY..RIOT_BODY + 1,
         }
     }
 
@@ -142,7 +160,7 @@ impl Archetype {
             Self::Sprinter => (0.8, 1.5, 0.97),
             Self::Limper => (0.9, 0.55, 1.0),
             Self::Listener => (1.0, 0.9, 1.0),
-            Self::Berserker => (2.0, 1.6, 1.0),
+            Self::Berserker => (2.0, 1.6, 1.12),
             Self::Crawler => (0.7, 0.5, 1.0),
             Self::Screamer => (0.7, 0.95, 1.0),
             Self::Bloater => (1.9, 0.6, 1.08),
@@ -203,32 +221,49 @@ pub struct Variant {
     pub tint: f32,
     /// Decides which attacks this zombie picks and in what order.
     pub attack_seed: u32,
+    /// Whether this zombie moves hunched or upright.
+    pub carriage: Carriage,
 }
 
 impl Variant {
     /// Rolls a zombie of the given kind.
     pub fn roll(archetype: Archetype, rng: &mut Rng) -> Self {
         let (mass, speed, scale) = archetype.base();
-        let body = (rng.next_u32() as usize) % BODY_COUNT;
-        let body = archetype.own_body().unwrap_or(body);
+        let bodies = archetype.bodies();
+        let body = bodies.start + (rng.next_u32() as usize) % bodies.len();
         let limp = match archetype {
             Archetype::Limper => 0.6 + unit(rng) * 0.4,
             Archetype::Berserker | Archetype::Crawler | Archetype::Riot => 0.0,
             _ => (unit(rng) - 0.75).max(0.0) * 1.2,
         };
+        let scale = scale * spread(rng, 0.05);
+        let mass = mass * spread(rng, 0.12);
+        let speed = speed * spread(rng, 0.12);
+        let lean = 0.04 + unit(rng) * 0.22;
+        let head_tilt = rng.signed() * 0.35;
+        let arm_raise = unit(rng);
+        let phase = unit(rng);
+        let tint = rng.signed();
+        let attack_seed = rng.next_u32();
+        let carriage = if (attack_seed as f64 / (u32::MAX as f64 + 1.0)) < UPRIGHT_SHARE as f64 {
+            Carriage::Upright
+        } else {
+            Carriage::Hunched
+        };
         Self {
             archetype,
             body,
-            scale: scale * spread(rng, 0.05),
-            mass: mass * spread(rng, 0.12),
-            speed: speed * spread(rng, 0.12),
-            lean: 0.04 + unit(rng) * 0.22,
-            head_tilt: rng.signed() * 0.35,
-            arm_raise: unit(rng),
+            scale,
+            mass,
+            speed,
+            lean,
+            head_tilt,
+            arm_raise,
             limp,
-            phase: unit(rng),
-            tint: rng.signed(),
-            attack_seed: rng.next_u32(),
+            phase,
+            tint,
+            attack_seed,
+            carriage,
         }
     }
 
@@ -308,6 +343,30 @@ mod tests {
     }
 
     #[test]
+    fn every_kind_has_its_own_bodies_men_and_women() {
+        let mut taken = [None; TOTAL_BODIES];
+        for kind in Archetype::ALL {
+            let mut rng = Rng::new(4);
+            let mut worn = std::collections::BTreeSet::new();
+            for _ in 0..200 {
+                worn.insert(Variant::roll(kind, &mut rng).body);
+            }
+            for &body in &worn {
+                assert_eq!(taken[body].replace(kind), None, "{kind:?} shares body {body}");
+            }
+            let women = worn.iter().filter(|&&body| is_female(body)).count();
+            match kind {
+                Archetype::Walker => assert_eq!((worn.len(), women), (4, 2)),
+                Archetype::Sprinter | Archetype::Limper | Archetype::Listener | Archetype::Brute => {
+                    assert_eq!((worn.len(), women), (2, 1), "{kind:?}");
+                }
+                _ => assert_eq!(worn.len(), 1, "{kind:?}"),
+            }
+        }
+        assert!(taken.iter().all(Option::is_some), "{taken:?}");
+    }
+
+    #[test]
     fn kinds_differ_the_way_their_names_say() {
         let mean = |kind: Archetype| {
             let mut rng = Rng::new(3);
@@ -339,8 +398,27 @@ mod tests {
             .collect();
         let share = found.len() as f32 / n as f32;
         assert!((0.02..0.09).contains(&share), "{share}");
-        assert!(found.iter().all(|v| v.body == SPECIAL_BODY && v.limp == 0.0));
+        assert!(found.iter().all(|v| v.body == BERSERKER_BODY && v.limp == 0.0));
         assert!(Archetype::Berserker.strength() > Archetype::Walker.strength());
+    }
+
+    #[test]
+    fn the_berserker_towers_over_all_but_the_brutes() {
+        // What a body measures from sole to crown at scale 1 (`tools/build_zombies.py`).
+        const BODY: f32 = 1.80;
+        let size = |kind: Archetype| {
+            let mut rng = Rng::new(8);
+            (0..400).map(|_| Variant::roll(kind, &mut rng).scale).sum::<f32>() / 400.0
+        };
+        let berserker = size(Archetype::Berserker);
+        assert!((2.00..=2.05).contains(&(berserker * BODY)), "{} m", berserker * BODY);
+        for kind in Archetype::ALL {
+            match kind {
+                Archetype::Berserker => {}
+                Archetype::Brute => assert!((size(kind) - berserker).abs() < 0.02, "{}", size(kind)),
+                _ => assert!(size(kind) < berserker - 0.02, "{kind:?} {}", size(kind)),
+            }
+        }
     }
 
     #[test]

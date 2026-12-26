@@ -24,6 +24,14 @@ pub struct CrowdConfig {
     pub passes: usize,
 }
 
+impl CrowdConfig {
+    /// The numbers the game runs with. A hit has to give the other zombie almost a metre per
+    /// second to knock it down: a sprinter or a brute does, an ordinary zombie does not.
+    pub fn in_game() -> Self {
+        Self { knock_speed: 0.95, ..Self::default() }
+    }
+}
+
 impl Default for CrowdConfig {
     fn default() -> Self {
         Self {
@@ -46,6 +54,8 @@ pub struct Body {
     pub mass: f32,
     /// A body on the floor is pushed around but cannot knock anyone over.
     pub down: bool,
+    /// Height of the body's feet in metres, so zombies on different floors do not push through ceilings.
+    pub feet: f32,
 }
 
 /// One body knocking another over.
@@ -85,6 +95,9 @@ pub fn resolve(bodies: &mut [Body], config: &CrowdConfig) -> Vec<Knockdown> {
 
 /// Unit vector from `a` to `b` when they overlap, `None` when they do not.
 fn overlap_normal(a: &Body, b: &Body, index_a: usize, index_b: usize) -> Option<Vec2> {
+    if (a.feet - b.feet).abs() > 1.5 {
+        return None;
+    }
     let apart = b.position - a.position;
     let distance = apart.length();
     if distance >= a.radius + b.radius {
@@ -169,11 +182,17 @@ pub fn step(
             mass: zombie.mass,
             // A crawler is on the floor for good: nobody trips over it and it trips nobody.
             down: zombie.is_down() || zombie.kind() == Archetype::Crawler,
+            feet: zombie.feet,
         })
         .collect();
     let hits = resolve(&mut bodies, crowd_config);
     for (zombie, body) in zombies.iter_mut().zip(&bodies) {
-        zombie.position = arena.resolve_circle(body.position, body.radius);
+        let h = if zombie.kind() == Archetype::Crawler { 0.6 } else { 1.85 * zombie.size };
+        zombie.position = arena.resolve_circle_between(body.position, body.radius, zombie.feet, zombie.feet + h);
+        let floor = arena.top_under_circle(zombie.position, body.radius * 0.5, zombie.feet);
+        if floor <= zombie.feet + crate::arena::STEP_UP && floor >= zombie.feet - 0.5 {
+            zombie.feet = floor;
+        }
     }
     for hit in &hits {
         zombies[hit.victim].knock_down(hit.direction, hit.speed);
@@ -192,6 +211,7 @@ mod tests {
             radius: 0.35,
             mass: 1.0,
             down: false,
+            feet: 0.0,
         }
     }
 

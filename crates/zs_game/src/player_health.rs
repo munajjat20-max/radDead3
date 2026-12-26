@@ -113,7 +113,7 @@ fn spawn_overlays(mut commands: Commands, mut materials: ResMut<Assets<DamageMat
 /// Lands each zombie's blows on the player.
 fn zombies_strike(
     config: Res<ZombieConfigRes>,
-    arena: Res<ArenaRes>,
+    _arena: Res<ArenaRes>,
     mut health: ResMut<PlayerHealthRes>,
     player: Single<&Player>,
     zombies: Query<(Entity, &ZombieBrain, &ZombieVariant)>,
@@ -142,7 +142,7 @@ fn zombies_strike(
         let reach = config.0.attack_range + REACH_SLACK;
         // Asked every frame, near or far: it keeps the time of the swing.
         let touched = clocks.entry(entity).or_default().land(&variant.0, zombie.state_time(), gap);
-        if touched && gap <= reach && (arena.0.floor_at(zombie.position) - player.body.height()).abs() < REACH_HEIGHT {
+        if touched && gap <= reach && (zombie.feet - player.body.height()).abs() < REACH_HEIGHT {
             health
                 .0
                 .take(swing_damage(&variant.0), zombie.position - player.body.position);

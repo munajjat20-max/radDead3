@@ -2,9 +2,9 @@
 
 use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
-use crate::arena::Arena;
+use crate::arena::{Arena, STEP_UP};
 use crate::math::Vec2;
 
 const STRAIGHT_COST: u32 = 10;
@@ -32,10 +32,20 @@ const FREE: u8 = 0;
 const WADE: u8 = 1;
 const BLOCKED: u8 = 2;
 
+/// A walkable surface above the ground grid (stair treads, landings, upper floors).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct UpperCell {
+    col: usize,
+    row: usize,
+    y: f32,
+    kind: u8,
+}
+
 /// A grid over the arena where each cell is free, under water or blocked.
 ///
 /// Cells within `clearance` of an obstacle or the room edge are blocked, so a
-/// body that follows a path never scrapes a wall.
+/// body that follows a path never scrapes a wall. Sparse upper-floor cells are
+/// kept in `extra` for stairs and upper storeys.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NavGrid {
     cell_size: f32,
@@ -46,6 +56,10 @@ pub struct NavGrid {
     /// For crawlers and for walkers: which patch of joined-up free ground each cell belongs to (0 for a blocked cell), so a goal
     /// that cannot be reached is known at once instead of after searching the whole grid.
     patch: [Vec<u32>; 2],
+    /// Walkable upper-floor/stair cells above the base ground layer.
+    extra: Vec<UpperCell>,
+    /// Maps base cell index -> indices into `extra`.
+    upper_at: HashMap<usize, Vec<usize>>,
 }
 
 /// What a route search notes down about one cell.
@@ -81,7 +95,9 @@ impl NavGrid {
     pub fn build_window(arena: &Arena, centre: Vec2, half: f32, cell_size: f32, clearance: f32) -> Self {
         let side = (half * 2.0 / cell_size).ceil() as usize;
         let origin = Vec2::new(centre.x - half, centre.y - half);
-        Self::fill(origin, side, cell_size, |_, _, at| Self::look(arena, at, clearance))
+        let mut grid = Self::fill(origin, side, cell_size, |_, _, at| Self::look(arena, at, clearance));
+        grid.build_upper_floors(arena, clearance);
+        grid
     }
 
     /// The same grid moved so its middle is within a cell of `centre`. Only the ground that was
@@ -91,12 +107,14 @@ impl NavGrid {
         let shift = (centre - self.centre()) * (1.0 / self.cell_size);
         let (right, down) = (shift.x.round() as isize, shift.y.round() as isize);
         let origin = self.origin + Vec2::new(right as f32, down as f32) * self.cell_size;
-        Self::fill(origin, self.columns, self.cell_size, |column, row, at| {
+        let mut grid = Self::fill(origin, self.columns, self.cell_size, |column, row, at| {
             match self.offset(column, row, right, down) {
                 Some((column, row)) => self.cells[self.index(column, row)],
                 None => Self::look(arena, at, clearance),
             }
-        })
+        });
+        grid.build_upper_floors(arena, clearance);
+        grid
     }
 
     fn look(arena: &Arena, at: Vec2, clearance: f32) -> u8 {
@@ -116,6 +134,8 @@ impl NavGrid {
             rows: side,
             cells: Vec::new(),
             patch: [Vec::new(), Vec::new()],
+            extra: Vec::new(),
+            upper_at: HashMap::new(),
         };
         grid.cells = (0..side * side)
             .map(|index| {
@@ -191,6 +211,323 @@ impl NavGrid {
     /// Whether a straight walk from `from` to `to` stays on free cells.
     pub fn line_free(&self, from: Vec2, to: Vec2) -> bool {
         self.line_open(from, to, WADE)
+    }
+
+    /// Whether a straight walk from `from` to `to` stays within water no deeper than `max_depth`.
+    pub fn line_walkable(&self, from: Vec2, to: Vec2, max_depth: f32) -> bool {
+        let most = if max_depth >= WADE_DEPTH { WADE } else { FREE };
+        self.is_open(from, most) && self.is_open(to, most) && self.line_open(from, to, most)
+    }
+
+    /// Whether any sparse upper-floor/stair cells were found inside this window.
+    pub fn upper_cell_count(&self) -> usize {
+        self.extra.len()
+    }
+
+    /// Scans `arena.solids()` overlapping this window to add sparse walkable upper-floor and stair cells.
+    fn build_upper_floors(&mut self, arena: &Arena, clearance: f32) {
+        self.extra.clear();
+        self.upper_at.clear();
+        let half_w = self.columns as f32 * self.cell_size;
+        let max_x = self.origin.x + half_w;
+        let max_y = self.origin.y + half_w;
+        let body_h = 1.85;
+        let probe = clearance.min(0.28);
+        for solid in arena.solids() {
+            let (sy, cy) = solid.yaw.sin_cos();
+            let ex = solid.half.x * cy.abs() + solid.half.y * sy.abs();
+            let ey = solid.half.x * sy.abs() + solid.half.y * cy.abs();
+            let (bmin_x, bmax_x) = (solid.centre.x - ex, solid.centre.x + ex);
+            let (bmin_y, bmax_y) = (solid.centre.y - ey, solid.centre.y + ey);
+            if bmax_x < self.origin.x || bmin_x > max_x || bmax_y < self.origin.y || bmin_y > max_y {
+                continue;
+            }
+            let h = solid.top();
+            // Skip tiny boxes/curbs below stair step height; stairs and upper floors start higher.
+            let c0 = (((bmin_x - self.origin.x) / self.cell_size).floor() as isize).max(0) as usize;
+            let c1 = (((bmax_x - self.origin.x) / self.cell_size).floor() as isize).min(self.columns as isize - 1).max(0) as usize;
+            let r0 = (((bmin_y - self.origin.y) / self.cell_size).floor() as isize).max(0) as usize;
+            let r1 = (((bmax_y - self.origin.y) / self.cell_size).floor() as isize).min(self.rows as isize - 1).max(0) as usize;
+            if c0 > c1 || r0 > r1 {
+                continue;
+            }
+            for row in r0..=r1 {
+                for col in c0..=c1 {
+                    let at = self.cell_centre(col, row);
+                    if !solid.contains(at) {
+                        continue;
+                    }
+                    let idx = self.index(col, row);
+                    let base_y = arena.floor_at(at);
+                    if h <= arena.ground(at) + 0.15 {
+                        continue;
+                    }
+                    if h <= base_y + STEP_UP && self.cells[idx] <= WADE {
+                        continue;
+                    }
+                    if arena.ceiling_above(at, h + 0.2) < h + body_h {
+                        continue;
+                    }
+                    if arena.resolve_circle_between(at, probe, h, h + body_h).distance(at) > 0.08 {
+                        continue;
+                    }
+                    let list = self.upper_at.entry(idx).or_default();
+                    if list.iter().any(|&ei| (self.extra[ei].y - h).abs() < 0.25) {
+                        continue;
+                    }
+                    let depth = arena.water_depth(at, h);
+                    let kind = if depth <= CRAWL_DEPTH { FREE } else if depth <= WADE_DEPTH { WADE } else { BLOCKED };
+                    if kind == BLOCKED {
+                        continue;
+                    }
+                    let ei = self.extra.len();
+                    self.extra.push(UpperCell { col, row, y: h, kind });
+                    list.push(ei);
+                }
+            }
+        }
+    }
+
+    /// True if a body can step cleanly between two adjacent positions/heights without climbing > STEP_UP
+    /// or hitting a wall between them.
+    fn can_step_3d(arena: &Arena, from: Vec2, from_y: f32, to: Vec2, to_y: f32) -> bool {
+        let mut y = from_y;
+        const STEPS: usize = 3;
+        for s in 1..=STEPS {
+            let t = s as f32 / STEPS as f32;
+            let p = from + (to - from) * t;
+            let next_y = arena.top_under(p, y);
+            if next_y > y + STEP_UP {
+                return false;
+            }
+            if arena.resolve_circle_between(p, 0.22, next_y, next_y + 1.8).distance(p) > 0.12 {
+                return false;
+            }
+            y = next_y;
+        }
+        (y - to_y).abs() <= STEP_UP + 0.15
+    }
+
+    /// Whether a straight 3D walk stays at roughly the same floor without hitting walls or drops > STEP_UP.
+    pub fn line_walkable_3d(
+        &self,
+        from: Vec2,
+        from_feet: f32,
+        to: Vec2,
+        to_feet: f32,
+        max_depth: f32,
+        arena: &Arena,
+    ) -> bool {
+        if (from_feet - to_feet).abs() > STEP_UP * 2.0 {
+            return false;
+        }
+        if arena.first_obstacle(from, to, from_feet + 0.6, to_feet + 0.6).is_some() {
+            return false;
+        }
+        if self.extra.is_empty() && (from_feet - arena.floor_at(from)).abs() < 0.6 {
+            return self.line_walkable(from, to, max_depth);
+        }
+        let dist = from.distance(to);
+        let samples = (dist / (self.cell_size * 0.5)).ceil().max(1.0) as usize;
+        let mut y = from_feet;
+        for s in 1..=samples {
+            let t = s as f32 / samples as f32;
+            let p = from + (to - from) * t;
+            let next_y = arena.top_under(p, y);
+            if next_y > y + STEP_UP || next_y < y - 0.8 {
+                return false;
+            }
+            if arena.water_depth(p, next_y) > max_depth {
+                return false;
+            }
+            if arena.resolve_circle_between(p, 0.28, next_y, next_y + 1.8).distance(p) > 0.12 {
+                return false;
+            }
+            y = next_y;
+        }
+        (y - to_feet).abs() <= STEP_UP * 2.0
+    }
+
+    /// Nearest 3D node (base cell index or `base_len + extra_idx`) to `(at, y)`.
+    fn nearest_node_3d(&self, at: Vec2, y: f32, most: u8, arena: &Arena) -> Option<usize> {
+        let base_len = self.cells.len();
+        let (c0, r0) = self.cell_of(at);
+        let mut best: Option<(f32, usize)> = None;
+        for ring in 0..=SNAP_RINGS {
+            let mut found_ring = false;
+            for dr in -ring..=ring {
+                for dc in -ring..=ring {
+                    if dc.abs() != ring && dr.abs() != ring {
+                        continue;
+                    }
+                    let Some((c, r)) = self.offset(c0, r0, dc, dr) else { continue };
+                    let idx = self.index(c, r);
+                    let pos = self.cell_centre(c, r);
+                    let horiz = pos.distance(at);
+                    if self.cells[idx] <= most {
+                        let by = arena.floor_at(pos);
+                        let score = horiz + (by - y).abs() * 2.5;
+                        if best.is_none_or(|(b, _)| score < b) {
+                            best = Some((score, idx));
+                            found_ring = true;
+                        }
+                    }
+                    if let Some(list) = self.upper_at.get(&idx) {
+                        for &ei in list {
+                            let uc = self.extra[ei];
+                            if uc.kind <= most {
+                                let score = horiz + (uc.y - y).abs() * 2.5;
+                                if best.is_none_or(|(b, _)| score < b) {
+                                    best = Some((score, base_len + ei));
+                                    found_ring = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if found_ring && ring >= 1 && best.is_some_and(|(s, _)| s < 1.2) {
+                break;
+            }
+        }
+        best.map(|(_, n)| n)
+    }
+
+    fn node_info(&self, node: usize, arena: &Arena) -> (usize, usize, Vec2, f32) {
+        let base_len = self.cells.len();
+        if node < base_len {
+            let (c, r) = (node % self.columns, node / self.columns);
+            let p = self.cell_centre(c, r);
+            (c, r, p, arena.floor_at(p))
+        } else {
+            let uc = self.extra[node - base_len];
+            (uc.col, uc.row, self.cell_centre(uc.col, uc.row), uc.y)
+        }
+    }
+
+    /// 3D pathfinding over the flat ground grid plus sparse upper-floor/stair cells.
+    /// If the exact goal is unreachable (e.g. a roof with no stairs), returns a path to the
+    /// closest reachable point in 3D instead of leaving the zombie looping.
+    pub fn find_path_3d(
+        &self,
+        from: Vec2,
+        from_feet: f32,
+        to: Vec2,
+        to_feet: f32,
+        max_depth: f32,
+        arena: &Arena,
+    ) -> Option<Vec<(Vec2, f32)>> {
+        if self.line_walkable_3d(from, from_feet, to, to_feet, max_depth, arena) {
+            return Some(vec![(to, to_feet)]);
+        }
+        let most = if max_depth >= WADE_DEPTH { WADE } else { FREE };
+        if self.extra.is_empty() && (from_feet - to_feet).abs() < 1.0 && (from_feet - arena.floor_at(from)).abs() < 0.8 {
+            return self.find_path_within(from, to, max_depth).map(|v| {
+                v.into_iter().map(|p| (p, arena.floor_at(p))).collect()
+            });
+        }
+        let start = self.nearest_node_3d(from, from_feet, most, arena)?;
+        let goal = self.nearest_node_3d(to, to_feet, most, arena)?;
+        if start == goal {
+            return Some(vec![(to, to_feet)]);
+        }
+        let base_len = self.cells.len();
+        let (_, _, goal_pos, goal_y) = self.node_info(goal, arena);
+        let heur = |pos: Vec2, y: f32| -> u32 {
+            let d = pos.distance(goal_pos) + (y - goal_y).abs();
+            (d / self.cell_size * STRAIGHT_COST as f32) as u32
+        };
+
+        let mut g_cost: HashMap<usize, u32> = HashMap::new();
+        let mut came_from: HashMap<usize, usize> = HashMap::new();
+        let mut open = BinaryHeap::new();
+        g_cost.insert(start, 0);
+        let (_, _, start_pos, start_y) = self.node_info(start, arena);
+        open.push(Reverse((heur(start_pos, start_y), 0u32, start)));
+        let mut best_fallback = (start_pos.distance(goal_pos) + (start_y - goal_y).abs() * 2.0, start);
+        let mut expanded = 0usize;
+        const MAX_EXPAND: usize = 6000;
+        let mut found_goal = false;
+
+        while let Some(Reverse((_, cost, current))) = open.pop() {
+            if cost > *g_cost.get(&current).unwrap_or(&u32::MAX) {
+                continue;
+            }
+            expanded += 1;
+            if current == goal {
+                found_goal = true;
+                break;
+            }
+            if expanded > MAX_EXPAND {
+                break;
+            }
+            let (col, row, cur_pos, cur_y) = self.node_info(current, arena);
+            let dist_to_goal = cur_pos.distance(goal_pos) + (cur_y - goal_y).abs() * 2.0;
+            if dist_to_goal < best_fallback.0 {
+                best_fallback = (dist_to_goal, current);
+            }
+            for (dx, dy) in NEIGHBOURS {
+                let Some((nc, nr)) = self.offset(col, row, dx, dy) else { continue };
+                let nidx = self.index(nc, nr);
+                let npos = self.cell_centre(nc, nr);
+                let diag = dx != 0 && dy != 0;
+                let step_base = if diag { DIAGONAL_COST } else { STRAIGHT_COST };
+
+                // Check base ground layer neighbor
+                if self.cells[nidx] <= most {
+                    let ny = arena.floor_at(npos);
+                    if (ny - cur_y).abs() <= STEP_UP + 0.35
+                        && Self::can_step_3d(arena, cur_pos, cur_y, npos, ny)
+                    {
+                        let next_cost = cost + step_base + ((ny - cur_y).abs() * 12.0) as u32;
+                        if next_cost < *g_cost.get(&nidx).unwrap_or(&u32::MAX) {
+                            g_cost.insert(nidx, next_cost);
+                            came_from.insert(nidx, current);
+                            open.push(Reverse((next_cost + heur(npos, ny), next_cost, nidx)));
+                        }
+                    }
+                }
+                // Check any sparse upper-floor neighbors in that column/row
+                if let Some(list) = self.upper_at.get(&nidx) {
+                    for &ei in list {
+                        let uc = self.extra[ei];
+                        if uc.kind > most {
+                            continue;
+                        }
+                        if (uc.y - cur_y).abs() <= STEP_UP + 0.35
+                            && Self::can_step_3d(arena, cur_pos, cur_y, npos, uc.y)
+                        {
+                            let node = base_len + ei;
+                            let next_cost = cost + step_base + ((uc.y - cur_y).abs() * 12.0) as u32;
+                            if next_cost < *g_cost.get(&node).unwrap_or(&u32::MAX) {
+                                g_cost.insert(node, next_cost);
+                                came_from.insert(node, current);
+                                open.push(Reverse((next_cost + heur(npos, uc.y), next_cost, node)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let end = if found_goal { goal } else { best_fallback.1 };
+        if end == start {
+            return None;
+        }
+        let mut route = Vec::new();
+        let mut at = end;
+        while at != start {
+            let (_, _, p, y) = self.node_info(at, arena);
+            route.push((p, y));
+            at = *came_from.get(&at)?;
+        }
+        route.reverse();
+        if found_goal {
+            if let Some(last) = route.last_mut() {
+                *last = (to, to_feet);
+            }
+        }
+        Some(route)
     }
 
     fn line_open(&self, from: Vec2, to: Vec2, most: u8) -> bool {

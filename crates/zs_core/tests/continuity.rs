@@ -251,10 +251,16 @@ mod zombies {
         wounds: [f32; Zone::COUNT],
         slope: Vec2,
         rng: Rng,
+        /// Seconds a frame takes.
+        dt: f32,
     }
 
     impl Actor {
         fn new(variant: Variant, slope: Vec2) -> Self {
+            Self::at_rate(variant, slope, DT)
+        }
+
+        fn at_rate(variant: Variant, slope: Vec2, dt: f32) -> Self {
             let mut actor = Self {
                 figure: Figure::new(&variant, 0.0),
                 variant,
@@ -269,6 +275,7 @@ mod zombies {
                 wounds: [0.0; Zone::COUNT],
                 slope,
                 rng: Rng::new(variant.attack_seed),
+                dt,
             };
             for _ in 0..30 {
                 actor.step();
@@ -331,7 +338,7 @@ mod zombies {
         }
 
         fn step(&mut self) {
-            self.at = self.at + self.velocity * DT;
+            self.at = self.at + self.velocity * self.dt;
             let (posture, progress) = self.posture();
             let doing = Doing {
                 at: self.at,
@@ -347,16 +354,16 @@ mod zombies {
                 water: 0.0,
             };
             let slope = self.slope;
-            self.figure.update(&doing, &self.variant, &|at| slope.dot(at), true, DT);
+            self.figure.update(&doing, &self.variant, &|at| slope.dot(at), true, self.dt);
             for r in &mut self.reactions {
-                r.age += DT;
+                r.age += self.dt;
             }
             self.reactions.retain(|r| r.age < 1.0);
             if let Some(t) = &mut self.attacking {
-                *t += DT;
+                *t += self.dt;
             }
             if let Some(t) = &mut self.down {
-                *t += DT;
+                *t += self.dt;
                 if !self.dead && *t >= FALL + LIE + RISE {
                     self.down = None;
                 }
@@ -383,11 +390,11 @@ mod zombies {
             }
             while left > 0.0 {
                 if act == Act::Turn {
-                    self.yaw += 3.0 * DT;
+                    self.yaw += 3.0 * self.dt;
                 }
                 self.step();
                 see(self);
-                left -= DT;
+                left -= self.dt;
             }
         }
     }
@@ -468,14 +475,20 @@ mod zombies {
     }
 
     /// The worst slide of a standing foot in one step, its worst distance from the ground, both
-    /// in metres and measured on the posed leg, and the number of steps.
-    fn feet(variant: Variant, slope: Vec2, acts: &[(Act, f32)]) -> (f32, f32, usize) {
-        let mut actor = Actor::new(variant, slope);
+    /// in metres and measured on the posed leg, the number of steps, and the fastest turn of a leg
+    /// joint in radians per second.
+    fn feet(variant: Variant, slope: Vec2, dt: f32, acts: &[(Act, f32)]) -> (f32, f32, usize, f32) {
+        let mut actor = Actor::at_rate(variant, slope, dt);
         let (mut slide, mut off, mut steps) = (0.0_f32, 0.0_f32, 0);
         let mut stood: [Option<Vec3>; 2] = [None; 2];
+        let (mut last, mut fastest) = (None::<[Quat; BONES]>, 0.0_f32);
         for &(act, seconds) in acts {
             actor.play(act, seconds, &mut |a| {
-                let bones = a.figure.shape().expect("a pose").globals();
+                let shape = a.figure.shape().expect("a pose");
+                let bones = shape.globals();
+                if let Some(last) = last.replace(shape.turns) {
+                    fastest = (THIGH[0]..BONES).map(|i| last[i].angle_to(shape.turns[i]) / dt).fold(fastest, f32::max);
+                }
                 let goals = a.figure.goals().expect("feet on the ground");
                 let place = |p: Vec3| {
                     Quat::from_rotation_y(a.yaw + std::f32::consts::PI) * (p * a.variant.scale) + Vec3::new(a.at.x, a.figure.height().unwrap(), a.at.y)
@@ -487,7 +500,7 @@ mod zombies {
                     }
                     let foot = bones[THIGH[side] + 2];
                     // Under the ankle and under the ball of the foot.
-                    let ankle = a.figure.shape().unwrap().build.bones[THIGH[side] + 2].at.y;
+                    let ankle = WALKER.bones[THIGH[side] + 2].at.y;
                     let soles = [Vec3::new(0.0, -ankle, 0.0), Vec3::new(0.0, -ankle, 0.11)].map(|p| place(foot.transform_point(p)));
                     for p in soles {
                         off = off.max((p.y - a.floor(Vec2::new(p.x, p.z))).abs());
@@ -498,17 +511,79 @@ mod zombies {
                 }
             });
         }
-        (slide, off, steps)
+        (slide, off, steps, fastest)
+    }
+
+    #[test]
+    fn every_kind_stands_on_the_same_bones() {
+        let bones = |kind: Archetype| {
+            let mut actor = Actor::new(Variant::roll(kind, &mut Rng::new(4)), Vec2::ZERO);
+            actor.play(Act::Idle, 0.2, &mut |_| {});
+            let at = actor.figure.shape().expect("a pose").globals().map(|p| p.position);
+            WALKER.bones.iter().enumerate().skip(1).map(|(i, rest)| at[i].distance(at[rest.parent])).collect::<Vec<_>>()
+        };
+        let walker = bones(Archetype::Walker);
+        for kind in Archetype::ALL {
+            for (i, (a, b)) in bones(kind).iter().zip(&walker).enumerate() {
+                assert!((a - b).abs() < 1e-4, "{kind:?} {}: {a} against {b}", WALKER.bones[i + 1].name);
+            }
+        }
+    }
+
+    const FEET_ACTS: [(Act, f32); 7] = [(Act::Idle, 0.5), (Act::Walk, 4.0), (Act::Stop, 1.0), (Act::Run, 4.0), (Act::Turn, 1.5), (Act::Attack, 2.0), (Act::Walk, 1.0)];
+
+    /// Many zombies of every kind at one frame rate: no leg turns faster than [`MOST_TURN`] allows
+    /// between any two movements on foot, and no planted foot slides or leaves the ground.
+    fn many_on_their_feet(rate: f32) {
+        let (dt, crowd) = (1.0 / rate, cast(24, 11));
+        let mut wrong = Vec::new();
+        let on_foot = [Act::Idle, Act::Walk, Act::Run, Act::Turn, Act::Stop, Act::Attack, Act::Reel];
+        for to in on_foot {
+            let mut most = (0.0_f32, 0, Act::Idle, Archetype::Walker);
+            for &variant in &crowd {
+                for from in on_foot.into_iter().filter(|&from| from != to) {
+                    let mut actor = Actor::at_rate(variant, Vec2::new(0.1, 0.2), dt);
+                    let mut last = None;
+                    jumps(&mut actor, from, 0.55, &mut last);
+                    let (turn, bone) = jumps(&mut actor, to, 0.8, &mut last).turn;
+                    if turn > most.0 { most = (turn, bone, from, variant.archetype); }
+                }
+            }
+            println!("{rate} fps, to {to:?}: {:.1} rad/s ({} from {:?}, {:?})", most.0 * rate, WALKER.bones[most.1].name, most.2, most.3);
+            if most.0 * rate >= MOST_TURN / DT { wrong.push(format!("to {to:?}: {most:?}")); }
+        }
+        for slope in [Vec2::ZERO, Vec2::new(0.0, 0.3), Vec2::new(0.0, -0.3), Vec2::new(0.3, 0.1)] {
+            for kind in walking_kinds() {
+                let worst = crowd.iter().filter(|v| v.archetype == kind).map(|&v| feet(v, slope, dt, &FEET_ACTS)).fold((0.0_f32, 0.0_f32, 0, 0.0_f32), |a, b| (a.0.max(b.0), a.1.max(b.1), a.2 + b.2, a.3.max(b.3)));
+                println!("{rate} fps, {kind:?} on {slope:?}: slides {:.1} mm, {:.1} mm off the ground, {} steps, legs turn {:.1} rad/s", worst.0 * 1000.0, worst.1 * 1000.0, worst.2, worst.3);
+                if worst.0 >= 0.02 || worst.1 >= 0.02 || worst.3 >= MOST_TURN / DT { wrong.push(format!("{kind:?} on {slope:?}: {worst:?}")); }
+            }
+        }
+        assert!(wrong.is_empty(), "at {rate} fps: {wrong:#?}");
+    }
+
+    #[test]
+    fn many_stay_on_their_feet_at_30_frames() {
+        many_on_their_feet(30.0);
+    }
+
+    #[test]
+    fn many_stay_on_their_feet_at_60_frames() {
+        many_on_their_feet(60.0);
+    }
+
+    #[test]
+    fn many_stay_on_their_feet_at_120_frames() {
+        many_on_their_feet(120.0);
     }
 
     #[test]
     fn planted_feet_stay_put_on_the_flat_and_on_slopes() {
-        let acts = [(Act::Idle, 0.5), (Act::Walk, 4.0), (Act::Stop, 1.0), (Act::Run, 4.0), (Act::Turn, 1.5), (Act::Attack, 2.0), (Act::Walk, 1.0)];
         for slope in [Vec2::ZERO, Vec2::new(0.0, 0.3), Vec2::new(0.0, -0.3), Vec2::new(0.3, 0.1)] {
             for kind in walking_kinds() {
                 let mut worst = (0.0_f32, 0.0_f32, 0);
                 for variant in cast(6, 11).into_iter().filter(|v| v.archetype == kind) {
-                    let (slide, off, steps) = feet(variant, slope, &acts);
+                    let (slide, off, steps, _) = feet(variant, slope, DT, &FEET_ACTS);
                     worst = (worst.0.max(slide), worst.1.max(off), worst.2 + steps);
                 }
                 println!("{kind:?} on {slope:?}: slides {:.1} mm, {:.1} mm off the ground, {} steps", worst.0 * 1000.0, worst.1 * 1000.0, worst.2);
@@ -663,7 +738,7 @@ mod zombies {
                     let (swing, phase) = swing_at(&variant, actor.attacking.unwrap());
                     actor.step();
                     let shape = actor.figure.shape().unwrap();
-                    lowest = lowest.min(shape.hips.y / shape.build.bones[0].at.y);
+                    lowest = lowest.min(shape.hips.y / WALKER.bones[0].at.y);
                     let style = style_for(&variant, swing);
                     if style == AttackStyle::Bite && (0.35..0.6).contains(&phase) && on_player(shape, &variant, style, actor.at.distance(player), 0.0) {
                         let teeth = strikers(shape, &variant, style)[0].y / variant.scale;

@@ -12,6 +12,10 @@
 //! * a knockdown turns the body into a ragdoll that falls, flops and gets back up;
 //! * the material is tinted a little differently per zombie.
 
+mod spawning;
+
+pub use spawning::*;
+
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::time::Duration;
 
@@ -20,15 +24,15 @@ use bevy::prelude::*;
 use bevy::pbr::NotShadowCaster;
 use bevy::render::primitives::Aabb;
 use bevy::transform::TransformSystem;
-use zs_core::attack::{attack_offset, swing_at};
+use zs_core::attack::attack_offset;
 use zs_core::hit::{Part, reaction_offset, root_flinch};
 use zs_core::math::forward;
 use zs_core::population::{Caps, Refill, crowd_for, next_kind};
 use zs_core::skeleton::{Side, bone_of, limit, personality_offset};
-use zs_core::variation::{CRAWLER_BODY, SPECIAL_BODY, TOTAL_BODIES};
+use zs_core::variation::{CRAWLER_BODY, TOTAL_BODIES};
 use zs_core::{
     Archetype, AttackMix, BoneId, Held, MotionMix, Posture, Ragdoll, Rng, Stimuli, Variant, Vec2 as Ground,
-    Zombie, ZombieState, Zone, crowd,
+    Zombie, ZombieState, crowd,
 };
 
 use crate::player::Player;
@@ -36,59 +40,21 @@ use crate::shared::{
     ArenaRes, CrowdConfigRes, JointShaping, MAX_STEP_SECONDS, NavRes, NoiseBus, ZombieConfigRes,
 };
 
-/// The ten bodies, in the order `Variant::body` picks them.
-const BODY_FILES: [&str; 10] = [
-    "models/zombies/zombie_male_a.glb",
-    "models/zombies/zombie_male_b.glb",
-    "models/zombies/zombie_male_c.glb",
-    "models/zombies/zombie_male_d.glb",
-    "models/zombies/zombie_male_e.glb",
-    "models/zombies/zombie_female_a.glb",
-    "models/zombies/zombie_female_b.glb",
-    "models/zombies/zombie_female_c.glb",
-    "models/zombies/zombie_female_d.glb",
-    "models/zombies/zombie_female_e.glb",
-];
-
-/// The berserker's body: a lean low-poly zombie with its own skeleton and baked clips.
-const BERSERKER_FILE: &str = "models/zombies/zombie_berserker.glb";
-/// Which clips of that file are played (their order in the file).
-const CLIP_WALK: usize = 0;
-const CLIP_RUN: usize = 2;
-const CLIP_IDLE: usize = 3;
-const CLIP_ATTACK: usize = 14;
-const CLIP_HURT_RIGHT: usize = 7;
-const CLIP_HURT_LEFT: usize = 8;
-const CLIP_HURT: usize = 9;
-const CLIP_HURT_HEAD: usize = 11;
-/// Every one of these clips but the walk and run is this long, in seconds.
-const BERSERKER_CLIP_SECONDS: f32 = 1.67;
-/// The attack clip's arms reach furthest half way through; a blow lands a little earlier in a
-/// swing (`zs_core::attack::blow_lands`), so the clip runs this far ahead of it.
-const BERSERKER_STRIKE_LEAD: f32 = 0.05;
-/// How much the berserker's model is scaled, on top of the rolled size. The file is about
-/// 1.6 m tall as it comes, so 1.0 is right; change it if it looks too big or small.
-const BERSERKER_MODEL_SCALE: f32 = 1.0;
-/// Ground speeds, in m/s, that the walk and run clips were made for: how fast the planted foot
-/// slides back in them, measured in Blender.
-const BERSERKER_WALK_CLIP_SPEED: f32 = 0.54;
-const BERSERKER_RUN_CLIP_SPEED: f32 = 2.83;
-/// Above this ground speed it runs instead of walking.
-const BERSERKER_RUN_FROM: f32 = 1.2;
-/// How long one clip takes to fade into the next.
-const BERSERKER_FADE: Duration = Duration::from_millis(180);
-
-/// How much `body`'s model is scaled before the rolled size.
-fn model_scale(body: usize) -> f32 {
-    if body == SPECIAL_BODY {
-        BERSERKER_MODEL_SCALE
-    } else {
-        1.0
-    }
-}
-
-/// The bodies of the kinds that have their own, from `CRAWLER_BODY` up.
-const OWN_BODY_FILES: [&str; 4] = [
+/// Every body, in the order of `Archetype::bodies`.
+const BODY_FILES: [&str; TOTAL_BODIES] = [
+    "models/zombies/zombie_walker_male_a.glb", // walker
+    "models/zombies/zombie_walker_male_b.glb", // walker
+    "models/zombies/zombie_walker_female_a.glb", // walker
+    "models/zombies/zombie_walker_female_b.glb", // walker
+    "models/zombies/zombie_sprinter_male.glb", // sprinter
+    "models/zombies/zombie_sprinter_female.glb", // sprinter
+    "models/zombies/zombie_limper_male.glb", // limper
+    "models/zombies/zombie_limper_female.glb", // limper
+    "models/zombies/zombie_listener_male.glb", // listener
+    "models/zombies/zombie_listener_female.glb", // listener
+    "models/zombies/zombie_brute_male.glb", // brute
+    "models/zombies/zombie_brute_female.glb", // brute
+    "models/zombies/zombie_berserker.glb",
     "models/zombies/zombie_crawler.glb",
     "models/zombies/zombie_screamer.glb",
     "models/zombies/zombie_bloater.glb",
@@ -97,26 +63,9 @@ const OWN_BODY_FILES: [&str; 4] = [
 
 /// The file that holds `body`.
 fn body_file(body: usize) -> &'static str {
-    let own = body.checked_sub(CRAWLER_BODY).and_then(|own| OWN_BODY_FILES.get(own));
-    BODY_FILES.get(body).or(own).copied().unwrap_or(BERSERKER_FILE)
+    BODY_FILES[body]
 }
 
-/// Where the test zombies start: x, z, yaw and kind. A mix, so a sprinter can run over a walker.
-const SPAWNS: [(f32, f32, f32, Archetype); 8] = [
-    (-15.0, -8.0, 0.0, Archetype::Walker),
-    (9.75, -9.0, 0.0, Archetype::Sprinter),
-    (-12.0, -15.0, 0.0, Archetype::Brute),
-    (-9.0, -9.0, 0.0, Archetype::Limper),
-    (-17.0, -13.0, 0.0, Archetype::Walker),
-    (-6.0, -16.0, 0.0, Archetype::Sprinter),
-    // Nearly blind, hears far: a thrown bottle draws it from across the room.
-    (6.0, 14.0, 0.0, Archetype::Listener),
-    // Inside the house (see `house.rs`), facing the doorway.
-    (10.5, 16.5, 3.14, Archetype::Walker),
-];
-
-/// Seed for the zombie rolls, so the same room always has the same zombies.
-const SEED: u32 = 2026;
 /// How much of the walk clip is looped, in seconds. The legs move for the first 5.83 s
 /// and then hold still to the end of the file, so the loop stops where they stop.
 const CLIP_LOOP_SECONDS: f32 = 5.83;
@@ -183,9 +132,9 @@ pub struct HitCapsule {
 #[derive(Component)]
 pub struct HitSkeleton(pub Vec<HitCapsule>);
 
-/// Joins a walker's bones into hit parts.
+/// Joins a zombie's bones into hit parts.
 ///
-/// All ten bodies share one Mixamo-named skeleton (`tools/build_zombies.py`), so the bones are
+/// All bodies share one Mixamo-named skeleton (`tools/build_zombies.py`), so the bones are
 /// found by name. Each part's thickness comes from `zs_core::hit::part_radii`.
 fn build_hit_skeleton(
     animator: Entity,
@@ -230,44 +179,6 @@ fn build_hit_skeleton(
     parts
 }
 
-/// Joins the berserker's bones into hit parts. Its rig is not the walkers', so the bones are found
-/// by name anywhere under the animated model. The head is a ball round the head bone.
-fn build_berserker_hit_skeleton(
-    animator: Entity,
-    children: &Query<&Children>,
-    names: &Query<&Name>,
-) -> Vec<HitCapsule> {
-    let find = |bone: &str| {
-        children.iter_descendants(animator).find(|&e| {
-            names
-                .get(e)
-                .is_ok_and(|n| n.as_str().strip_suffix("_Armature") == Some(bone))
-        })
-    };
-    let mut parts = Vec::new();
-    let mut join = |a: &str, b: &str, part: Part, side: Side| {
-        if let (Some(a), Some(b)) = (find(a), find(b)) {
-            parts.push(HitCapsule { a, b, part, side });
-        }
-    };
-    join("hips", "spine", Part::Hips, Side::Centre);
-    join("spine", "ribs", Part::Belly, Side::Centre);
-    join("ribs", "neck", Part::Chest, Side::Centre);
-    join("neck", "head", Part::Neck, Side::Centre);
-    join("head", "head", Part::Head, Side::Centre);
-    for (tag, side) in [("L", Side::Left), ("R", Side::Right)] {
-        let bone = |name: &str| format!("{name}.{tag}");
-        join(&bone("shoulder"), &bone("upper_arm"), Part::Shoulder, side);
-        join(&bone("upper_arm"), &bone("forearm"), Part::UpperArm, side);
-        join(&bone("forearm"), &bone("hand"), Part::Forearm, side);
-        join(&bone("hand"), &bone("palm.01"), Part::Hand, side);
-        join(&bone("thigh"), &bone("shin"), Part::Thigh, side);
-        join(&bone("shin"), &bone("foot"), Part::Calf, side);
-        join(&bone("foot"), &bone("toe"), Part::Foot, side);
-    }
-    parts
-}
-
 /// On the entity that plays the clip: which zombie it belongs to.
 #[derive(Component)]
 pub struct ZombieAnimator {
@@ -291,37 +202,7 @@ pub struct JointShape {
     last_out: Quat,
 }
 
-/// The berserker's clips in one graph, and the node of each.
-#[derive(Resource)]
-pub struct BerserkerClips {
-    graph: Handle<AnimationGraph>,
-    idle: AnimationNodeIndex,
-    walk: AnimationNodeIndex,
-    run: AnimationNodeIndex,
-    attack: AnimationNodeIndex,
-    /// Flinches: hit on the left, on the right, in the body, in the head.
-    hurt: [AnimationNodeIndex; 4],
-}
-
-/// What a berserker's clip is showing.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stance {
-    Idle,
-    Walk,
-    Run,
-    Attack,
-    /// Reeling from a hit, with which of `BerserkerClips::hurt`.
-    Hurt(usize),
-}
-
-/// On the entity that plays a berserker's clips: which zombie it belongs to and what it is showing.
-#[derive(Component)]
-pub struct BerserkerAnimator {
-    root: Entity,
-    stance: Stance,
-}
-
-/// One animation graph per body, because the clip finds bones by name and each body names them differently.
+/// One animation graph per body, so each body drives its own idle clip independently.
 #[derive(Resource)]
 pub struct ZombieAnimations(Vec<(Handle<AnimationGraph>, AnimationNodeIndex)>);
 
@@ -369,284 +250,6 @@ impl Lamps {
     }
 }
 
-/// Spawns the test zombies, each with its own body and personality.
-pub fn spawn_zombies(
-    mut commands: Commands,
-    assets: Res<AssetServer>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut graphs: ResMut<Assets<AnimationGraph>>,
-) {
-    // One for every body; the berserker's own clips are below.
-    let animations = (0..TOTAL_BODIES)
-        .map(|body| {
-            let clip = assets.load(GltfAssetLabel::Animation(0).from_asset(body_file(body)));
-            let (graph, node) = AnimationGraph::from_clip(clip);
-            (graphs.add(graph), node)
-        })
-        .collect();
-    commands.insert_resource(ZombieAnimations(animations));
-
-    let mut graph = AnimationGraph::new();
-    let root = graph.root;
-    let mut clip = |index: usize| {
-        let handle = assets.load(GltfAssetLabel::Animation(index).from_asset(BERSERKER_FILE));
-        graph.add_clip(handle, 1.0, root)
-    };
-    let (idle, walk, run, attack) = (
-        clip(CLIP_IDLE),
-        clip(CLIP_WALK),
-        clip(CLIP_RUN),
-        clip(CLIP_ATTACK),
-    );
-    let hurt = [CLIP_HURT_LEFT, CLIP_HURT_RIGHT, CLIP_HURT, CLIP_HURT_HEAD].map(clip);
-    commands.insert_resource(BerserkerClips {
-        graph: graphs.add(graph),
-        idle,
-        walk,
-        run,
-        attack,
-        hurt,
-    });
-
-    let lamps = Lamps::new(&mut meshes, &mut materials);
-    let mut rng = Rng::new(SEED);
-    // map: the island has no test spots; `refill_zombies` brings them in around the player.
-    let spawns: &[_] = if crate::map::is_on() { &[] } else { &SPAWNS };
-    for (index, &(x, z, yaw, kind)) in spawns.iter().enumerate() {
-        let variant = Variant::roll(kind, &mut rng);
-        spawn_zombie(
-            &mut commands,
-            &assets,
-            &lamps,
-            variant,
-            (x, z, yaw),
-            index + 1,
-        );
-    }
-    // Keep every body loaded for good. Without a handle held here, the file is unloaded when the
-    // last zombie wearing it goes, and the next one that spawns has to read and build it again.
-    let models: Vec<Handle<Scene>> = (0..TOTAL_BODIES)
-        .map(|body| assets.load(GltfAssetLabel::Scene(0).from_asset(body_file(body))))
-        .collect();
-    commands.insert_resource(ZombieSpawner {
-        _models: models,
-        rng,
-        next_number: SPAWNS.len() + 1,
-        refill: Refill::default(),
-    });
-    commands.insert_resource(lamps);
-}
-
-/// Makes one zombie of the rolled `variant` standing at `(x, z)` and facing `yaw`.
-fn spawn_zombie(
-    commands: &mut Commands,
-    assets: &AssetServer,
-    lamps: &Lamps,
-    variant: Variant,
-    (x, z, yaw): (f32, f32, f32),
-    number: usize,
-) {
-    let lamp = commands
-        .spawn((
-            Mesh3d(lamps.ball.clone()),
-            MeshMaterial3d(lamps.colour(ZombieState::Idle)),
-            Transform::from_xyz(0.0, if variant.body == CRAWLER_BODY { 0.6 } else { 2.15 } * variant.scale, 0.0),
-            NotShadowCaster,
-        ))
-        .id();
-    let zombie = Zombie::of(&variant, Ground::new(x, z), yaw);
-    commands
-        .spawn((
-            ZombieBrain(zombie),
-            ZombieVariant(variant),
-            AttackBlend::default(),
-            MotionState::default(),
-            RagdollBody::default(),
-            ZombieLook { lamp },
-            ZombieNumber(number),
-            Transform::from_xyz(x, 0.0, z).with_rotation(Quat::from_rotation_y(yaw)),
-            Visibility::default(),
-        ))
-        .with_children(|parent| {
-            // The models face +z; yaw 0 in the game faces -z, so turn them half a circle.
-            parent.spawn((
-                ZombieModel,
-                SceneRoot(
-                    assets.load(GltfAssetLabel::Scene(0).from_asset(body_file(variant.body))),
-                ),
-                Transform::from_rotation(Quat::from_rotation_y(PI))
-                    .with_scale(Vec3::splat(variant.scale * model_scale(variant.body))),
-            ));
-        })
-        .add_child(lamp);
-}
-
-/// What it takes to make more zombies later.
-#[derive(Resource)]
-pub struct ZombieSpawner {
-    _models: Vec<Handle<Scene>>,
-    rng: Rng,
-    next_number: usize,
-    refill: Refill,
-}
-
-/// How many zombies and corpses there may be (see `zs_core::population`).
-#[derive(Resource)]
-pub struct CapsRes(pub Caps);
-
-impl Default for CapsRes {
-    fn default() -> Self {
-        // A body is a full skinned model drawn in every shadow pass, which a phone feels quickly.
-        let max_corpses = if cfg!(target_os = "android") {
-            3
-        } else {
-            Caps::default().max_corpses
-        };
-        // map: how many live is set by the place (`size_crowd`); they arrive a few a second.
-        let island = if crate::map::is_on() {
-            Caps {
-                despawn_distance: 100.0,
-                respawn_distance: 20.0,
-                respawn_delay: 0.2,
-                ..Caps::default()
-            }
-        } else {
-            Caps::default()
-        };
-        Self(Caps { max_corpses, ..island })
-    }
-}
-
-/// Most zombies alive at once, however big the city.
-const MOST_ZOMBIES: usize = if cfg!(target_os = "android") { 48 } else { 64 };
-/// Buildings this near the player set how many zombies there are, in metres.
-const PLACE_RADIUS: f32 = 150.0;
-
-/// Sets the zombie cap from the buildings around the player: few in the wilds, a crowd in town.
-pub fn size_crowd(
-    mut caps: ResMut<CapsRes>,
-    player: Single<&Player>,
-    mut places: Local<Vec<(Ground, u32)>>,
-) {
-    let _span = crate::perf::span("size_crowd");
-    if !crate::map::is_on() {
-        return;
-    }
-    if places.is_empty() {
-        *places = crate::map::places();
-    }
-    let you = player.body.position;
-    let weight = places
-        .iter()
-        .filter(|(at, _)| at.distance(you) < PLACE_RADIUS)
-        .map(|(_, weight)| weight)
-        .sum();
-    caps.0.max_alive = crowd_for(weight, MOST_ZOMBIES);
-}
-
-/// Zombies well behind the camera are not drawn. Culling is off for their skinned meshes (see
-/// below), so without this a whole crowd is skinned and drawn while you look the other way.
-pub fn hide_unseen(
-    camera: Single<&GlobalTransform, With<crate::player::PlayerCamera>>,
-    mut zombies: Query<(&Transform, &mut Visibility), With<ZombieBrain>>,
-) {
-    let _span = crate::perf::span("hide_unseen");
-    let eye = camera.translation();
-    let ahead = camera.forward().as_vec3();
-    for (place, mut visibility) in &mut zombies {
-        let away = place.translation - eye;
-        let behind = away.length() > 12.0 && away.normalize_or_zero().dot(ahead) < -0.2;
-        visibility.set_if_neq(if behind { Visibility::Hidden } else { Visibility::Inherited });
-    }
-}
-
-/// Brings in a new zombie, out of the player's sight and far away, when too few are alive.
-/// It shows up at one of the starting spots, as a random kind.
-pub fn refill_zombies(
-    mut commands: Commands,
-    time: Res<Time>,
-    assets: Res<AssetServer>,
-    lamps: Res<Lamps>,
-    caps: Res<CapsRes>,
-    arena: Res<ArenaRes>,
-    nav: Res<NavRes>,
-    rooms: Res<crate::shared::Interiors>,
-    player: Single<&Player>,
-    mut spawner: ResMut<ZombieSpawner>,
-    zombies: Query<&ZombieBrain>,
-) {
-    let _span = crate::perf::span("refill_zombies");
-    let dt = time.delta_secs().min(MAX_STEP_SECONDS);
-    let alive = zombies.iter().filter(|brain| !brain.0.is_dead()).count();
-    if !spawner.refill.tick(dt, alive, &caps.0) {
-        return;
-    }
-    let you = player.body.position;
-    let start = spawner.rng.next_u32() as usize;
-    // map: on the island a new zombie comes out of sight on the ground around the player.
-    let spot = if crate::map::is_on() {
-        let rng = &mut spawner.rng;
-        let rand = || rng.next_u32() as f32 / u32::MAX as f32;
-        crate::map::hidden_spot(&arena.0, &nav.0, &rooms, you, forward(player.body.yaw), rand)
-            .map(|(x, z, yaw)| (x, z, yaw, Archetype::Walker))
-    } else {
-        (0..SPAWNS.len())
-            .map(|offset| SPAWNS[(start + offset) % SPAWNS.len()])
-            .find(|&(x, z, ..)| {
-                let at = Ground::new(x, z);
-                // Not on top of one that is already there.
-                caps.0
-                    .can_spawn_at(you.distance(at), arena.0.sight_clear(you, at))
-                    && zombies
-                        .iter()
-                        .all(|brain| brain.0.is_dead() || brain.0.position.distance(at) > 2.0)
-            })
-    };
-    let Some((x, z, yaw, _)) = spot else {
-        return;
-    };
-    // A rare kind that is already here in number gives way to another.
-    let here = |kind| zombies.iter().filter(|b| !b.0.is_dead() && b.0.kind() == kind).count();
-    let kind = next_kind(&mut spawner.rng, here);
-    let variant = Variant::roll(kind, &mut spawner.rng);
-    let number = spawner.next_number;
-    spawner.next_number += 1;
-    spawn_zombie(
-        &mut commands,
-        &assets,
-        &lamps,
-        variant,
-        (x, z, yaw),
-        number,
-    );
-}
-
-/// Lets go of zombies that are far away, out of sight and not after the player.
-pub fn remove_far_zombies(
-    mut commands: Commands,
-    caps: Res<CapsRes>,
-    arena: Res<ArenaRes>,
-    player: Single<&Player>,
-    zombies: Query<(Entity, &ZombieBrain)>,
-) {
-    let _span = crate::perf::span("remove_far_zombies");
-    let you = player.body.position;
-    for (entity, brain) in &zombies {
-        if brain.0.is_dead() {
-            continue;
-        }
-        let at = brain.0.position;
-        let distance = you.distance(at);
-        // The look for walls in between is the dear part, so it comes last.
-        if caps.0.should_remove(distance, brain.0.state, false)
-            && caps.0.should_remove(distance, brain.0.state, arena.0.sight_clear(you, at))
-        {
-            commands.entity(entity).despawn();
-        }
-    }
-}
-
 /// At most this many zombies plan a route in one frame. Each plans every half second, so at 30
 /// frames a second there is a turn for all of them, and a shot that wakes the whole crowd is
 /// spread over a few frames.
@@ -673,9 +276,21 @@ pub fn think_zombies(
     let mut config = config.0;
     config.sight_range *= player.stance.visibility();
     let mut routes = 0;
-    for mut brain in &mut zombies {
+    static FAR_TICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let tick = FAR_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    for (i, mut brain) in zombies.iter_mut().enumerate() {
+        // Task 8: beyond 40 m, think 5 times a second (every 5th frame) instead of every frame.
+        let far = brain.0.position.distance(player.body.position) > 40.0;
+        let step_dt = if far {
+            if (tick as usize + i) % 5 != 0 {
+                continue;
+            }
+            (dt * 5.0).min(0.2)
+        } else {
+            dt
+        };
         brain.0.allow_route(routes < ROUTES_PER_FRAME);
-        brain.0.think(stimuli, &config, &arena.0, &nav.0, dt);
+        brain.0.think_at(stimuli, player.body.height(), &config, &arena.0, &nav.0, step_dt);
         routes += usize::from(brain.0.routed());
     }
 }
@@ -807,15 +422,15 @@ pub fn clean_corpses(
 
 /// Moves each zombie's body to where its brain says it is.
 pub fn place_zombies(
-    arena: Res<ArenaRes>,
+    _arena: Res<ArenaRes>,
     mut zombies: Query<(&ZombieBrain, &mut Transform, Option<&Corpse>)>,
 ) {
     let _span = crate::perf::span("place_zombies");
     for (brain, mut transform, corpse) in &mut zombies {
         let at = brain.0.position;
         let sunk = corpse.map_or(0.0, Corpse::sunk);
-        // Stand on the land, or on a floor or step built on it (0 in the test room).
-        transform.translation = Vec3::new(at.x, arena.0.floor_at(at) - sunk, at.y);
+        // Stand at the height tracked by the brain (supports stairs and upper floors).
+        transform.translation = Vec3::new(at.x, brain.0.feet - sunk, at.y);
         transform.rotation = Quat::from_rotation_y(brain.0.yaw);
     }
 }
@@ -860,7 +475,7 @@ pub fn fit_zombie_bounds(
         let reach = Vec3::splat(BODY_REACH * to_mesh.to_scale_rotation_translation().0.max_element());
         let far = assets.get_path(&mesh.0).and_then(|path| {
             let part = path.label()?.strip_prefix("Mesh0/")?;
-            let known = BODY_FILES.iter().chain(&OWN_BODY_FILES).any(|file| path.path() == std::path::Path::new(file));
+            let known = BODY_FILES.iter().any(|file| path.path() == std::path::Path::new(file));
             known.then(|| assets.load(path.clone_owned().with_label(format!("Mesh1/{part}"))))
         });
         commands.entity(entity).insert((
@@ -895,7 +510,6 @@ pub fn swap_far_bodies(
 pub fn attach_animation(
     mut commands: Commands,
     animations: Option<Res<ZombieAnimations>>,
-    berserker: Option<Res<BerserkerClips>>,
     mut players: Query<(Entity, &mut AnimationPlayer), Added<AnimationPlayer>>,
     parents: Query<&ChildOf>,
     children: Query<&Children>,
@@ -918,31 +532,6 @@ pub fn attach_animation(
         let Ok(variant) = variants.get(root) else {
             continue;
         };
-        if variant.0.body == SPECIAL_BODY {
-            // The berserker plays its own clips and is not posed bone by bone.
-            let Some(clips) = &berserker else {
-                continue;
-            };
-            let mut transitions = AnimationTransitions::new();
-            transitions
-                .play(&mut player, clips.idle, Duration::ZERO)
-                .seek_to(variant.0.phase)
-                .repeat();
-            commands.entity(entity).insert((
-                AnimationGraphHandle(clips.graph.clone()),
-                transitions,
-                BerserkerAnimator {
-                    root,
-                    stance: Stance::Idle,
-                },
-            ));
-            commands
-                .entity(root)
-                .insert(HitSkeleton(build_berserker_hit_skeleton(
-                    entity, &children, &names,
-                )));
-            continue;
-        }
         let (graph, node) = &animations.0[variant.0.body];
         let mut transitions = AnimationTransitions::new();
         transitions
@@ -1037,76 +626,6 @@ pub fn drive_animation(
             if at >= CLIP_LOOP_SECONDS {
                 at %= CLIP_LOOP_SECONDS;
                 active.seek_to(at);
-            }
-        }
-    }
-}
-
-/// Picks the clip a berserker shows and how fast it plays: idle, walk, run or attack, with the
-/// feet kept in step with the real ground speed. A zombie that is falling or down holds its pose.
-pub fn drive_berserker(
-    clips: Option<Res<BerserkerClips>>,
-    zombies: Query<(&ZombieBrain, &ZombieVariant)>,
-    mut players: Query<(
-        &mut BerserkerAnimator,
-        &mut AnimationPlayer,
-        &mut AnimationTransitions,
-    )>,
-) {
-    let Some(clips) = clips else {
-        return;
-    };
-    for (mut animator, mut player, mut transitions) in &mut players {
-        let Ok((brain, variant)) = zombies.get(animator.root) else {
-            continue;
-        };
-        let zombie = &brain.0;
-        // A bigger body covers more ground with the same clip.
-        let speed = zombie.velocity.length() / variant.0.scale;
-        let upright = zombie.posture() == Posture::Upright;
-        let want = if !upright {
-            animator.stance
-        } else if let (true, Some(hit)) = (zombie.is_reeling(), zombie.reactions().last()) {
-            Stance::Hurt(match (hit.zone, hit.zone.side()) {
-                (Zone::Head, _) => 3,
-                (_, Side::Left) => 0,
-                (_, Side::Right) => 1,
-                _ => 2,
-            })
-        } else if zombie.state == ZombieState::Attack {
-            Stance::Attack
-        } else if speed > BERSERKER_RUN_FROM {
-            Stance::Run
-        } else if speed > 0.15 {
-            Stance::Walk
-        } else {
-            Stance::Idle
-        };
-        let node_of = |stance: Stance| match stance {
-            Stance::Idle => clips.idle,
-            Stance::Walk => clips.walk,
-            Stance::Run => clips.run,
-            Stance::Attack => clips.attack,
-            Stance::Hurt(which) => clips.hurt[which],
-        };
-        if want != animator.stance {
-            transitions
-                .play(&mut player, node_of(want), BERSERKER_FADE)
-                .repeat();
-            animator.stance = want;
-        }
-        let rate = match animator.stance {
-            Stance::Walk => speed / BERSERKER_WALK_CLIP_SPEED,
-            Stance::Run => speed / BERSERKER_RUN_CLIP_SPEED,
-            Stance::Idle | Stance::Attack | Stance::Hurt(_) => 1.0,
-        };
-        let rate = if upright { rate.clamp(0.0, 2.5) } else { 0.0 };
-        if let Some(active) = player.animation_mut(node_of(animator.stance)) {
-            active.set_speed(rate);
-            if animator.stance == Stance::Attack && upright {
-                // Held to the swing's own clock, so the arms arrive when the blow does.
-                let (_, phase) = swing_at(&variant.0, zombie.state_time());
-                active.seek_to((phase + BERSERKER_STRIKE_LEAD).fract() * BERSERKER_CLIP_SECONDS);
             }
         }
     }

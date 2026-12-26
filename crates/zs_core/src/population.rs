@@ -1,9 +1,68 @@
 //! How many zombies there are: how many may live at once, when a far one is let go, and when a
 //! new one may appear. The game does the spawning and removing; this decides when.
 
+use crate::arena::Arena;
+use crate::math::{Vec2, wrap_angle, yaw_toward};
 use crate::rng::Rng;
 use crate::variation::Archetype;
 use crate::zombie::ZombieState;
+
+/// Minimum spawn distance from player (metres), kill-free radius (metres), kill memory duration (s),
+/// and safe-spot (sleeping bag) clear radius (metres).
+pub const MIN_SPAWN_DISTANCE: f32 = 20.0;
+pub const KILL_CLEAR_RADIUS: f32 = 25.0;
+pub const KILL_MEMORY_SECONDS: f32 = 90.0;
+pub const SAFE_SPOT_RADIUS: f32 = 10.0;
+
+/// Remembers recent kills so new zombies do not respawn on top of where the player just cleared.
+#[derive(Debug, Clone, Default)]
+pub struct KillMemory {
+    kills: Vec<(Vec2, f32)>,
+}
+
+impl KillMemory {
+    pub fn record(&mut self, pos: Vec2, now: f32) {
+        self.kills.retain(|&(_, t)| now - t <= KILL_MEMORY_SECONDS);
+        self.kills.push((pos, now));
+    }
+
+    pub fn too_close(&self, pos: Vec2, now: f32) -> bool {
+        self.kills
+            .iter()
+            .any(|&(at, t)| now - t <= KILL_MEMORY_SECONDS && at.distance(pos) < KILL_CLEAR_RADIUS)
+    }
+}
+
+/// Fair spawn check: never within 20 m, never inside the player's real sight view with a clear line,
+/// never within 25 m of a kill from the last 90 s, and never within 10 m of any safe spot.
+#[allow(clippy::too_many_arguments)]
+pub fn can_spawn_fair(
+    pos: Vec2,
+    pos_feet: f32,
+    player: Vec2,
+    player_feet: f32,
+    player_yaw: f32,
+    fov_half: f32,
+    arena: &Arena,
+    kills: &KillMemory,
+    safe_spots: &[Vec2],
+    now: f32,
+) -> bool {
+    if pos.distance(player) < MIN_SPAWN_DISTANCE {
+        return false;
+    }
+    if kills.too_close(pos, now) {
+        return false;
+    }
+    if safe_spots.iter().any(|&s| s.distance(pos) < SAFE_SPOT_RADIUS) {
+        return false;
+    }
+    let off = wrap_angle(yaw_toward(player, pos) - player_yaw).abs();
+    if off <= fov_half && arena.first_obstacle(player, pos, player_feet + 1.6, pos_feet + 1.5).is_none() {
+        return false;
+    }
+    true
+}
 
 /// Limits on the zombies and corpses in the world.
 #[derive(Debug, Clone, Copy, PartialEq)]

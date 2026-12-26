@@ -48,39 +48,41 @@ Five types share the same ten bodies, so you cannot tell a Runner from a Walker 
 ### Hunch (forward lean from hips to head, 100 zombies per type)
 | Type | Idle | Walk | Chase |
 |---|---|---|---|
-| Walker | 38° | 41° | 50° |
+| Walker | 38° | 41° | 51° |
 | Sprinter | 43° | 49° | 64° |
-| Limper | 38° | 42° | 52° |
-| Listener | 38° | 41° | 52° |
-| Brute | 41° | 40° | 51° |
+| Limper | 38° | 41° | 43° |
+| Listener | 38° | 41° | 48° |
+| Brute | 41° | 41° | 43° |
 | Berserker | 35° | 39° | 47° |
-| Screamer | 38° | 41° | 52° |
-| Bloater | 38° | 41° | 51° |
-| Riot | 38° | 43° | 54° * |
+| Screamer | 38° | 41° | 50° |
+| Bloater | 38° | 41° | 42° |
+| Riot | 38° | 43° | 46° * |
 
 96 to 100% of all poses lean more than 25°. **Every type is hunched.** * Riot is partly straightened later in the drawing code, which this test does not include.
 
 ### What is broken now
 | Area | Measured or read in the code | Cause |
 |---|---|---|
-| Chasing | You stand still: walkers move straight at you. You strafe: up to 63% of frames are over 10° off (Listener worst). | Routes are redone only every 0.5 s, so they run to where you were. |
-| Moonwalking | Body and movement differ by up to 68° | It walks as soon as it faces within 69° of the way. |
-| Crawler | With you behind it, 41% of frames are off by over 10°; it crawls away first | It turns in a wide arc. |
-| Ragdoll | 93 to 96 of 100 bodies end with limbs over 2 cm inside each other, worst 13 to 17 cm | Only 4 distance rules, no body shapes. |
-| Ragdoll | 15 to 29% still move after 5 s; Berserker bones under the floor in 77% | Floor is a flat plane; no walls, slopes, steps or other bodies. |
+| Chasing | You stand still: 0% off once it has turned. You strafe: over 10° off in 23 to 29% of frames for the Listener, 13 to 18% Berserker and Sprinter, 0 to 6% the rest. | Routes are redone only every 0.5 s or later, so they run to where you were. |
+| Speed | Zombies chase at 1.4 m/s; Sprinter 2.1, Berserker 2.2. You walk at 2.2 and sprint at 4.6. | Speed is tied to the old walk clip. |
+| Moonwalking | It needs 0.4 s to turn to you from the side and 0.8 s from behind, and slides sideways for the last 0.3 s of that (body and movement up to 67° apart). | It walks as soon as it faces within 69° of the way. |
+| Crawler | Needs 1.2 s (side) to 2.5 s (behind) to come round, and crawls away from you first | It turns in a wide arc. |
+| Ragdoll | 92 to 98 of 100 bodies end with limbs over 2 cm inside each other, worst 13 to 17 cm | Only 4 distance rules, no body shapes. |
+| Ragdoll | 15 to 27% still move after 5 s; Berserker bones under the floor in 80% | Floor is a flat plane; no walls, slopes, steps or other bodies. |
 | Hits | 7 zones, 4 ready-made flinches each. A strong hit stops the zombie. | Neck counts as head, hand as arm, foot as leg. |
-| Groups | 10 chasers: 24 knock-downs in 20 s | No spreading or giving way. |
+| Groups | Of 10 chasers, 2 end up inside you (0.3 to 0.4 m) | No places around you, no body for the player. |
 | Spawning | Far spots behind your back can be in plain view if you turn; no memory of kills | "Behind you" counts as unseen. |
 
 The overlap test uses simple tube shapes for the limbs, so its numbers are close, not exact.
 
 ### Speed, memory and size (PC, RTX 4050 laptop, test build, zombies all in view)
-| In view | Frame (median) | Slowest 1% | Triangles seen + shadow | Zombie posing |
+| In view | Frame (median) | Worst frame of each run | Triangles seen + shadow | Zombie posing |
 |---|---|---|---|---|
-| none | 6.4 ms | 17.2 ms | 0.27 + 1.39 M | 0 |
-| 21 | 6.6 ms | 10.4 ms | 0.39 + 1.82 M | 0.27 ms |
-| 30 | 7.4 ms | 13.6 ms | 0.42 + 1.96 M | 0.40 ms |
-| 40 + 10 bodies | 8.5 ms | 40.1 ms | 0.53 + 2.40 M | 0.82 ms |
+| none | 6.5 ms | 15, 23, 21 ms | 0.27 + 1.39 M | 0 |
+| 30 | 7.2 ms | 13, 12, 17 ms | 0.46 + 2.11 M | 0.41 ms |
+| 30 + 10 bodies | 7.7 ms | 21, 20, 20 ms | 0.51 + 2.32 M | 0.65 ms |
+
+Three runs each with `RADDEAD_LOAD`, nothing else running, 75 frames a run.
 
 - Memory peak: 716 MB with none, 755 MB with the last case.
 - Thinking costs only 0.05 ms. The cost is bones, drawing and **shadows** (+1 M triangles). Slowing distant thinking alone saves almost nothing.
@@ -152,9 +154,9 @@ Order: **0 → 1 → (2, and 3 then 3b) → (4 and 8) → 5 → 7 → 6 → fini
 
 ### Task 0: Prepare (Lead)
 - Branch `zombies`; one worktree and build folder per coding agent.
-- Moves only, no behaviour change: hit code out of `zombie.rs` into `zombie_hits.rs`; spawning out of the game's `zombies.rs` into `zombie_spawning.rs`; `hidden_spot` out of `map.rs`.
-- Add the names from section 4 in new `zs_core/src/body_parts.rs`.
-- Turn my measuring programs into `zs_core/tests/zombie_baseline.rs` and a `RADDEAD_LOAD=30,10` speed run.
+- Moves only, no behaviour change: hit code out of `zombie.rs` into `zombie/hits.rs`; spawning out of the game's `zombies.rs` into `zombies/spawning.rs`; `hidden_spot` out of `map.rs`.
+- Add the names from section 4 as each task needs them; `BodyPart` now, in `hit.rs`.
+- Turn my measuring programs into the example `zombie_baseline` (prints tables) and a `RADDEAD_LOAD=30,10` speed run.
 - **Check:** all tests pass as before; pictures and speed unchanged.
 
 ### Task 1: Review and better designs (Animation, medium)
@@ -173,7 +175,7 @@ Order: **0 → 1 → (2, and 3 then 3b) → (4 and 8) → 5 → 7 → 6 → fini
 
 ### Task 3: Straight chasing (AI, low)
 - **Files:** `zombie.rs`, `nav.rs`, new `zs_core/tests/chase.rs`.
-- With a clear line, steer at the player every frame. Move only along the way it faces and slow down in sharp turns. Use the route only when blocked, and drop it once clear. Crawlers turn on the spot.
+- With a clear line, steer at the player every frame. Move only along the way it faces and slow down in sharp turns. Chase speeds rise in Task 7, once the run clips fit them. Use the route only when blocked, and drop it once clear. Crawlers turn on the spot.
 - **Check:** every type, from front, sides and behind, on flat ground, slopes and outdoor steps, with the player still and strafing. After the first turn, movement and facing are both under 10° off in 95% of frames. Table before and after.
 
 ### Task 3b: Upper floors (AI, medium)
@@ -185,7 +187,7 @@ Order: **0 → 1 → (2, and 3 then 3b) → (4 and 8) → 5 → 7 → 6 → fini
 - **Check:** in every building the player's stairs test covers, a walker, a runner and a crawler reach the player on each floor from outside and come back down; none attacks, pushes or sees through a floor; 30 chasers on stairs do not jam for over 5 s; building the route map stays on the worker thread and takes at most 1.5 times as long as today.
 
 ### Task 4: Hit reactions (Game code, low)
-- **Files:** `hit.rs`, `zombie_hits.rs`, `zombie_pose.rs`, `bullets.rs` (decision 2), new `zs_game/src/zombie_lab.rs`.
+- **Files:** `hit.rs`, `zombie/hits.rs`, `zombie_pose.rs`, `bullets.rs` (decision 2), new `zs_game/src/zombie_lab.rs`.
 - Replace the ready-made flinches with a spring on each joint. A hit pushes the struck bone in the shot direction, and less of it reaches each next bone. Repeated hits add up to the joint limit.
 - Strong hits become a stumble while walking, not a stop.
 - **Check:** for all 17 parts the struck bone moves most; a hand hit turns the chest under 2°; no joint passes its limit after 10 fast hits; walking speed never drops to zero from a light hit. Test room with a label showing the part hit.
@@ -198,7 +200,7 @@ Order: **0 → 1 → (2, and 3 then 3b) → (4 and 8) → 5 → 7 → 6 → fini
 - **Check:** 100 drops per model over poses, directions, slopes and steps: no overlap over 2 cm in at least 98%, none over 4 cm, nothing under the floor, all asleep within 4 s, no bone stretched over 3%.
 
 ### Task 6: Losing limbs (Animation, medium, for clips; Game code, medium, for rules)
-- **Files:** new `dismember.rs` (rules) and `zs_game/src/limbs.rs` (drawing), `zombie_hits.rs`, `crawl.rs`, `attack.rs`, clip file, `tools/make_sounds.py`.
+- **Files:** new `dismember.rs` (rules) and `zs_game/src/limbs.rs` (drawing), `zombie/hits.rs`, `crawl.rs`, `attack.rs`, clip file, `tools/make_sounds.py`.
 - The lost part's bone shrinks to nothing, a cap covers the stump, and the ready-made piece flies off with the blood and sound. No holes, and the same method works on the far model.
 - First thresholds, in damage to that part: hand 60, foot 75, forearm 100, shin 130, upper arm 150, thigh 190. The strongest weapon (160 damage) takes most limbs at once; the weakest needs many hits. To be tuned.
 - Lost leg: fall, then crawl, chase and grab from the ground. Lost arm: shorter reach, other balance and attack.
@@ -213,7 +215,7 @@ Order: **0 → 1 → (2, and 3 then 3b) → (4 and 8) → 5 → 7 → 6 → fini
 - **Check:** planted feet slide at most 2 cm; no joint jumps between states; no two of ten zombies in step; hands stay out of the body.
 
 ### Task 8: AI and spawning (AI, medium)
-- **Files:** `zombie.rs`, `perception.rs`, `crowd.rs`, `shot_alert.rs`, `population.rs`, new `director.rs`, `zombie_spawning.rs`, new `zs_game/src/zombie_dev.rs`.
+- **Files:** `zombie.rs`, `perception.rs`, `crowd.rs`, `shot_alert.rs`, `population.rs`, new `director.rs`, `zombies/spawning.rs`, new `zs_game/src/zombie_dev.rs`.
 - Search walks to the last known spot, checks 2 or 3 points nearby, then gives up.
 - Groups: each chaser takes a place around you; at most 3 attack at once; stuck for 1.5 s means a new route or place.
 - Spawning: never inside the real camera view with a clear line, never within 20 m, and not within 25 m of a kill for 90 s. More in town, few in the wild.

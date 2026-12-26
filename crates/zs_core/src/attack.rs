@@ -8,7 +8,7 @@
 
 use crate::skeleton::{BoneId, Joint, Side, limit, limp_side};
 use crate::variation::{Archetype, Variant};
-use crate::zombie_pose::{strike_touches, walker_scale};
+use crate::zombie_pose::strike_touches;
 
 /// Fraction of a swing spent winding up.
 const WIND_UP_END: f32 = 0.35;
@@ -259,7 +259,10 @@ pub(crate) fn swing_offset(variant: &Variant, style: AttackStyle, phase: f32, bo
             turn[2] = -side * 0.2 * back;
         }
         (AttackStyle::Smash, Joint::Forearm) => turn[0] = -0.7 * back - 0.2 * hit,
-        (AttackStyle::Smash, Joint::Spine | Joint::Chest) => turn[0] = -0.28 * back + 0.12 * hit,
+        (AttackStyle::Smash, Joint::Spine | Joint::Chest) => {
+            let lean_back = if variant.archetype == Archetype::Bloater { -0.08 } else { -0.28 };
+            turn[0] = lean_back * back + 0.12 * hit;
+        }
         (AttackStyle::Smash, Joint::Neck | Joint::Head) => turn[0] = -0.15 * back,
         (AttackStyle::Smash, Joint::Hips) => turn[0] = 0.18 * hit,
 
@@ -320,7 +323,10 @@ pub(crate) fn swing_offset(variant: &Variant, style: AttackStyle, phase: f32, bo
             turn[2] = -side * 0.35 * (back + hit).min(1.0);
         }
         (AttackStyle::Hammer, Joint::Forearm) => turn[0] = -1.0 * back - 0.3 * hit,
-        (AttackStyle::Hammer, Joint::Spine | Joint::Chest) => turn[0] = -0.3 * back + 0.12 * hit,
+        (AttackStyle::Hammer, Joint::Spine | Joint::Chest) => {
+            let lean_back = if variant.archetype == Archetype::Bloater { -0.08 } else { -0.3 };
+            turn[0] = lean_back * back + 0.12 * hit;
+        }
         (AttackStyle::Hammer, Joint::Neck | Joint::Head) => turn[0] = -0.1 * back,
         (AttackStyle::Hammer, Joint::Hips) => turn[0] = 0.2 * hit,
 
@@ -339,7 +345,7 @@ pub(crate) fn swing_offset(variant: &Variant, style: AttackStyle, phase: f32, bo
     }
     // It straightens up out of its stoop to strike, and keeps its eyes on you.
     let up = (back + hit).min(1.0);
-    let tall = walker_scale(variant) - 1.0;
+    let tall = variant.scale - 1.0;
     match bone.joint {
         Joint::Spine | Joint::Chest => turn[0] -= (STRAIGHTEN - STOOP * tall) * up,
         Joint::Neck | Joint::Head => turn[0] -= LOOK_UP * up,

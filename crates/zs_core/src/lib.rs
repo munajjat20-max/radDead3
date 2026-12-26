@@ -15,6 +15,8 @@ pub mod attack;
 pub mod bodycam;
 pub mod crawl;
 pub mod crowd;
+pub mod director;
+pub mod dismember;
 pub mod foot_plant;
 pub mod fp_rig;
 pub mod grip_data;
@@ -57,8 +59,10 @@ pub use aim::Aim;
 pub use arena::{Aabb, Arena, Obstacle};
 pub use bodycam::{Bodycam, BodycamInput, BodycamPose, EyeLevel};
 pub use crowd::{Body, CrowdConfig, Knockdown};
+pub use director::{Director, Phase};
+pub use dismember::{LIMB_PARTS, Limbs, LossCase};
 pub use health::PlayerHealth;
-pub use hit::{Hit, HitReport, Reaction, Zone};
+pub use hit::{BodyPart, Died, Hit, HitReport, HitSprings, HitTaken, KnockedDown, Limb, LimbLost, Reaction, Zone};
 pub use math::Vec2;
 pub use weather::{Front, Weather};
 pub use motion::{AttackMix, Motion, MotionMix, motion_offset, style_of};
@@ -78,7 +82,7 @@ pub use touch::{
     Button as TouchButton, Frame as TouchFrame, Layout as TouchLayout,
     SIZE_RANGE as TOUCH_SIZE_RANGE, SLOTS as WEAPON_SLOTS, Touchpad, Tweaks as TouchTweaks,
 };
-pub use variation::{Archetype, Variant};
+pub use variation::{Archetype, Carriage, UPRIGHT_SHARE, Variant};
 pub use viewmodel::{Hand, HandPose, HandSway, SwayInput};
 pub use water::{Breath, WaterConfig, WaterEffect, WaterField, Wetness};
 pub use weapon::{Armory, FireMode, Held, Shot, SprintPose, WeaponClass, WeaponKind, WeaponSpec};

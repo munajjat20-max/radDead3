@@ -547,42 +547,293 @@ impl Part {
     }
 }
 
+/// The seventeen places a hit can be felt, for reactions and lost limbs. Damage still goes by
+/// [`Zone`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BodyPart {
+    Head,
+    Neck,
+    Chest,
+    Stomach,
+    Pelvis,
+    UpperArm(Limb),
+    Forearm(Limb),
+    Hand(Limb),
+    Thigh(Limb),
+    Shin(Limb),
+    Foot(Limb),
+}
+
+/// Which arm or leg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Limb {
+    Left,
+    Right,
+}
+
+impl BodyPart {
+    /// Total number of distinct body parts.
+    pub const COUNT: usize = 17;
+
+    /// All 17 body parts in stable index order.
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::Head,
+        Self::Neck,
+        Self::Chest,
+        Self::Stomach,
+        Self::Pelvis,
+        Self::UpperArm(Limb::Left),
+        Self::UpperArm(Limb::Right),
+        Self::Forearm(Limb::Left),
+        Self::Forearm(Limb::Right),
+        Self::Hand(Limb::Left),
+        Self::Hand(Limb::Right),
+        Self::Thigh(Limb::Left),
+        Self::Thigh(Limb::Right),
+        Self::Shin(Limb::Left),
+        Self::Shin(Limb::Right),
+        Self::Foot(Limb::Left),
+        Self::Foot(Limb::Right),
+    ];
+
+    /// Index in [`BodyPart::ALL`].
+    pub fn index(self) -> usize {
+        match self {
+            Self::Head => 0,
+            Self::Neck => 1,
+            Self::Chest => 2,
+            Self::Stomach => 3,
+            Self::Pelvis => 4,
+            Self::UpperArm(Limb::Left) => 5,
+            Self::UpperArm(Limb::Right) => 6,
+            Self::Forearm(Limb::Left) => 7,
+            Self::Forearm(Limb::Right) => 8,
+            Self::Hand(Limb::Left) => 9,
+            Self::Hand(Limb::Right) => 10,
+            Self::Thigh(Limb::Left) => 11,
+            Self::Thigh(Limb::Right) => 12,
+            Self::Shin(Limb::Left) => 13,
+            Self::Shin(Limb::Right) => 14,
+            Self::Foot(Limb::Left) => 15,
+            Self::Foot(Limb::Right) => 16,
+        }
+    }
+
+    /// Maps a body part to its damage [`Zone`].
+    pub fn zone(self) -> Zone {
+        match self {
+            Self::Head | Self::Neck => Zone::Head,
+            Self::Chest => Zone::Chest,
+            Self::Stomach | Self::Pelvis => Zone::Belly,
+            Self::UpperArm(Limb::Left) | Self::Forearm(Limb::Left) | Self::Hand(Limb::Left) => Zone::ArmLeft,
+            Self::UpperArm(Limb::Right) | Self::Forearm(Limb::Right) | Self::Hand(Limb::Right) => Zone::ArmRight,
+            Self::Thigh(Limb::Left) | Self::Shin(Limb::Left) | Self::Foot(Limb::Left) => Zone::LegLeft,
+            Self::Thigh(Limb::Right) | Self::Shin(Limb::Right) | Self::Foot(Limb::Right) => Zone::LegRight,
+        }
+    }
+
+    /// The place that feels a hit on `part` of `side`. The shoulder moves with the upper arm.
+    pub fn of(part: Part, side: Side) -> Self {
+        let limb = if side == Side::Left { Limb::Left } else { Limb::Right };
+        match part {
+            Part::Head => Self::Head,
+            Part::Neck => Self::Neck,
+            Part::Chest => Self::Chest,
+            Part::Belly => Self::Stomach,
+            Part::Hips => Self::Pelvis,
+            Part::Shoulder | Part::UpperArm => Self::UpperArm(limb),
+            Part::Forearm => Self::Forearm(limb),
+            Part::Hand => Self::Hand(limb),
+            Part::Thigh => Self::Thigh(limb),
+            Part::Calf => Self::Shin(limb),
+            Part::Foot => Self::Foot(limb),
+        }
+    }
+
+    /// Bone index in `WALKER.bones` (0..20) that corresponds directly to this body part.
+    pub fn bone_index(self) -> usize {
+        match self {
+            Self::Pelvis => 0,
+            Self::Stomach => 1,
+            Self::Chest => 3,
+            Self::Neck => 4,
+            Self::Head => 5,
+            Self::UpperArm(Limb::Left) => 7,
+            Self::Forearm(Limb::Left) => 8,
+            Self::Hand(Limb::Left) => 9,
+            Self::UpperArm(Limb::Right) => 11,
+            Self::Forearm(Limb::Right) => 12,
+            Self::Hand(Limb::Right) => 13,
+            Self::Thigh(Limb::Left) => 14,
+            Self::Shin(Limb::Left) => 15,
+            Self::Foot(Limb::Left) => 16,
+            Self::Thigh(Limb::Right) => 17,
+            Self::Shin(Limb::Right) => 18,
+            Self::Foot(Limb::Right) => 19,
+        }
+    }
+}
+
+/// Event emitted when a bullet hits one of the 17 body parts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitTaken {
+    pub part: BodyPart,
+    pub point: [f32; 3],
+    pub direction: [f32; 3],
+    pub impact: f32,
+    pub damage: f32,
+}
+
+/// Event emitted when a limb or extremity is shot off.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LimbLost {
+    pub part: BodyPart,
+    pub direction: [f32; 3],
+    pub impact: f32,
+}
+
+/// Event emitted when a zombie is knocked to the ground.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KnockedDown {
+    pub direction: [f32; 3],
+    pub impact: f32,
+}
+
+/// Event emitted when a zombie dies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Died {
+    pub part: BodyPart,
+    pub direction: [f32; 3],
+    pub impact: f32,
+}
+
+/// Critically damped angular spring per body bone (20 bones x 3 axes, zero heap allocations).
+/// A hit pushes the struck bone strongest and attenuates cleanly to adjacent bones.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitSprings {
+    angle: [[f32; 3]; 20],
+    vel: [[f32; 3]; 20],
+}
+
+impl Default for HitSprings {
+    fn default() -> Self {
+        Self {
+            angle: [[0.0; 3]; 20],
+            vel: [[0.0; 3]; 20],
+        }
+    }
+}
+
+impl HitSprings {
+    /// Applies a directional hit impulse to `part`, with gentle falloff into connected bones.
+    pub fn impulse(&mut self, part: BodyPart, yaw: f32, direction: Vec2, strength: f32) {
+        let dir = direction.normalized_or_zero();
+        let ahead = forward(yaw);
+        let left = right(yaw) * -1.0;
+        let along = dir.dot(ahead);
+        let across = dir.dot(left);
+        let s = strength.clamp(0.1, 2.5);
+        let primary = part.bone_index();
+        let kick = [1.0 * s * along.max(0.25) * if along < 0.0 { -1.0 } else { 1.0 }, 0.35 * s * across, -0.5 * s * across];
+        for (idx, scale) in self.chain_for(primary, part) {
+            for k in 0..3 {
+                self.vel[idx][k] += kick[k] * 10.0 * scale;
+            }
+        }
+    }
+
+    fn chain_for(&self, primary: usize, part: BodyPart) -> [(usize, f32); 3] {
+        // Hand hits barely move the chest (< 2°).
+        match part {
+            BodyPart::Hand(Limb::Left) => [(primary, 1.0), (8, 0.35), (3, 0.02)],
+            BodyPart::Hand(Limb::Right) => [(primary, 1.0), (12, 0.35), (3, 0.02)],
+            BodyPart::Forearm(Limb::Left) => [(primary, 1.0), (7, 0.35), (3, 0.08)],
+            BodyPart::Forearm(Limb::Right) => [(primary, 1.0), (11, 0.35), (3, 0.08)],
+            BodyPart::UpperArm(Limb::Left) => [(primary, 1.0), (6, 0.35), (3, 0.14)],
+            BodyPart::UpperArm(Limb::Right) => [(primary, 1.0), (10, 0.35), (3, 0.14)],
+            BodyPart::Head => [(primary, 1.0), (4, 0.35), (3, 0.12)],
+            BodyPart::Neck => [(primary, 1.0), (5, 0.35), (3, 0.12)],
+            BodyPart::Chest => [(primary, 1.0), (2, 0.35), (4, 0.12)],
+            BodyPart::Stomach => [(primary, 1.0), (2, 0.35), (0, 0.12)],
+            BodyPart::Pelvis => [(primary, 1.0), (1, 0.35), (14, 0.12)],
+            BodyPart::Thigh(Limb::Left) => [(primary, 1.0), (15, 0.35), (0, 0.12)],
+            BodyPart::Shin(Limb::Left) => [(primary, 1.0), (14, 0.35), (16, 0.12)],
+            BodyPart::Foot(Limb::Left) => [(primary, 1.0), (15, 0.35), (14, 0.08)],
+            BodyPart::Thigh(Limb::Right) => [(primary, 1.0), (18, 0.35), (0, 0.12)],
+            BodyPart::Shin(Limb::Right) => [(primary, 1.0), (17, 0.35), (19, 0.12)],
+            BodyPart::Foot(Limb::Right) => [(primary, 1.0), (18, 0.35), (17, 0.08)],
+        }
+    }
+
+    /// Advances all bone springs by `dt` seconds and clamps angles to anatomical limits.
+    pub fn tick(&mut self, dt: f32) {
+        const STIFF: f32 = 85.0;
+        const DAMP: f32 = 16.0;
+        const MAX_RAD: f32 = 0.85;
+        let h = dt.clamp(0.0, 0.05);
+        for i in 0..20 {
+            for k in 0..3 {
+                let acc = -STIFF * self.angle[i][k] - DAMP * self.vel[i][k];
+                self.vel[i][k] += acc * h;
+                self.angle[i][k] = (self.angle[i][k] + self.vel[i][k] * h).clamp(-MAX_RAD, MAX_RAD);
+                if self.angle[i][k].abs() < 1e-4 && self.vel[i][k].abs() < 1e-3 {
+                    self.angle[i][k] = 0.0;
+                    self.vel[i][k] = 0.0;
+                }
+            }
+        }
+    }
+
+    /// Current angular offset `[pitch, yaw, roll]` in radians for bone `index` (0..20).
+    pub fn offset(&self, index: usize) -> [f32; 3] {
+        if index < 20 { self.angle[index] } else { [0.0; 3] }
+    }
+}
+
 /// How thick each part of body `body` is, in metres at scale 1, in the order of [`Part::ALL`].
 ///
 /// The walkers' rows are printed by `tools/build_zombies.py`: the radius holding 90 per cent of
-/// the skin round each bone, with the thin parts padded so a thumb can still hit them. Bodies are in the order of the game's body list: male A to E, then female A to E, then the berserker.
+/// the skin round each bone, with the thin parts padded so a thumb can still hit them.
+/// The rows follow the game's body numbers: `BODY_FILES` in `zombies.rs` (four walkers, two sprinters,
+/// two limpers, two listeners, two brutes), then the berserker, crawler, screamer, bloater and riot.
 pub fn part_radii(body: usize) -> [f32; Part::COUNT] {
-    const RADII: [[f32; Part::COUNT]; 15] = [
-    // zombie_male_a
-    [0.118, 0.123, 0.170, 0.070, 0.110, 0.063, 0.065, 0.060, 0.070, 0.080, 0.070, 0.072],
-    // zombie_male_b
-    [0.114, 0.118, 0.158, 0.070, 0.110, 0.058, 0.065, 0.060, 0.070, 0.072, 0.070, 0.071],
-    // zombie_male_c
-    [0.140, 0.140, 0.183, 0.070, 0.110, 0.089, 0.065, 0.060, 0.070, 0.090, 0.070, 0.072],
-    // zombie_male_d
-    [0.114, 0.121, 0.160, 0.070, 0.110, 0.059, 0.065, 0.060, 0.070, 0.075, 0.070, 0.071],
-    // zombie_male_e
-    [0.148, 0.152, 0.190, 0.070, 0.110, 0.089, 0.065, 0.060, 0.070, 0.098, 0.070, 0.071],
-    // zombie_female_a
-    [0.117, 0.105, 0.145, 0.070, 0.110, 0.057, 0.065, 0.060, 0.070, 0.070, 0.070, 0.072],
-    // zombie_female_b
-    [0.113, 0.095, 0.142, 0.070, 0.110, 0.055, 0.065, 0.060, 0.070, 0.067, 0.070, 0.071],
-    // zombie_female_c
-    [0.116, 0.101, 0.147, 0.070, 0.110, 0.059, 0.065, 0.060, 0.070, 0.074, 0.070, 0.072],
-    // zombie_female_d
-    [0.115, 0.098, 0.145, 0.070, 0.110, 0.057, 0.065, 0.060, 0.070, 0.069, 0.070, 0.070],
-    // zombie_female_e
-    [0.116, 0.104, 0.146, 0.070, 0.110, 0.056, 0.065, 0.060, 0.070, 0.072, 0.070, 0.075],
-    // zombie_berserker: measured by hand. The head is a ball round the head bone.
-    [0.160, 0.150, 0.170, 0.070, 0.160, 0.080, 0.070, 0.060, 0.060, 0.100, 0.080, 0.070],
+    const RADII: [[f32; Part::COUNT]; 17] = [
+    // zombie_walker_male_a
+    [0.182, 0.170, 0.149, 0.091, 0.110, 0.078, 0.068, 0.060, 0.070, 0.079, 0.072, 0.104],
+    // zombie_walker_male_b
+    [0.181, 0.169, 0.152, 0.080, 0.110, 0.087, 0.077, 0.060, 0.070, 0.066, 0.070, 0.091],
+    // zombie_walker_female_a
+    [0.183, 0.168, 0.162, 0.078, 0.110, 0.077, 0.065, 0.060, 0.070, 0.067, 0.070, 0.099],
+    // zombie_walker_female_b
+    [0.157, 0.135, 0.145, 0.077, 0.110, 0.068, 0.065, 0.060, 0.070, 0.067, 0.070, 0.087],
+    // zombie_sprinter_male
+    [0.133, 0.114, 0.134, 0.076, 0.110, 0.050, 0.065, 0.060, 0.070, 0.065, 0.070, 0.101],
+    // zombie_sprinter_female
+    [0.140, 0.101, 0.136, 0.072, 0.110, 0.050, 0.065, 0.060, 0.070, 0.065, 0.070, 0.088],
+    // zombie_limper_male
+    [0.208, 0.203, 0.150, 0.089, 0.110, 0.086, 0.080, 0.060, 0.070, 0.089, 0.097, 0.099],
+    // zombie_limper_female
+    [0.259, 0.205, 0.155, 0.079, 0.110, 0.083, 0.073, 0.071, 0.070, 0.080, 0.092, 0.097],
+    // zombie_listener_male
+    [0.158, 0.140, 0.141, 0.082, 0.110, 0.050, 0.070, 0.060, 0.070, 0.065, 0.070, 0.077],
+    // zombie_listener_female
+    [0.186, 0.157, 0.143, 0.080, 0.110, 0.050, 0.076, 0.060, 0.070, 0.085, 0.092, 0.077],
+    // zombie_brute_male
+    [0.205, 0.207, 0.213, 0.106, 0.110, 0.074, 0.129, 0.121, 0.070, 0.131, 0.115, 0.089],
+    // zombie_brute_female
+    [0.243, 0.234, 0.220, 0.095, 0.110, 0.116, 0.121, 0.110, 0.070, 0.137, 0.120, 0.084],
+    // zombie_berserker
+    [0.143, 0.167, 0.176, 0.097, 0.110, 0.133, 0.108, 0.078, 0.070, 0.082, 0.074, 0.070],
     // zombie_crawler
-    [0.112, 0.137, 0.161, 0.070, 0.110, 0.058, 0.065, 0.060, 0.070, 0.000, 0.070, 0.070],
+    [0.135, 0.153, 0.176, 0.092, 0.110, 0.094, 0.082, 0.073, 0.070, 0.065, 0.070, 0.070],
     // zombie_screamer
-    [0.112, 0.101, 0.149, 0.070, 0.110, 0.050, 0.065, 0.060, 0.070, 0.059, 0.070, 0.072],
-    // zombie_bloater
-    [0.221, 0.358, 0.201, 0.078, 0.110, 0.071, 0.067, 0.060, 0.070, 0.094, 0.070, 0.075],
-    // zombie_riot
-    [0.124, 0.143, 0.183, 0.070, 0.110, 0.063, 0.065, 0.060, 0.070, 0.089, 0.070, 0.070],
+    [0.145, 0.121, 0.125, 0.070, 0.110, 0.050, 0.073, 0.087, 0.070, 0.065, 0.070, 0.073],
+    // zombie_bloater: the belly (0.33) is set by hand, do not paste the printed 0.455 back. That wide, its
+    // tube round the spine swallows the head, and hardly any shot at the head counts.
+    [0.227, 0.330, 0.217, 0.119, 0.110, 0.134, 0.134, 0.112, 0.070, 0.118, 0.109, 0.085],
+    // zombie_riot: the hips (0.154) are set by hand, do not paste the printed 0.210 back. That wide, they
+    // cover the top of the thighs, and bare legs stop light bullets like armour.
+    [0.154, 0.200, 0.192, 0.090, 0.145, 0.050, 0.091, 0.065, 0.070, 0.091, 0.088, 0.081],
     ];
     RADII[body.min(RADII.len() - 1)]
 }
@@ -675,6 +926,14 @@ mod tests {
             style: 0,
             twist: 1.0,
         }
+    }
+
+    #[test]
+    fn every_part_is_felt_in_one_of_seventeen_places() {
+        let places: std::collections::HashSet<_> =
+            Part::ALL.iter().flat_map(|&p| [BodyPart::of(p, Side::Left), BodyPart::of(p, Side::Right)]).collect();
+        assert_eq!(places.len(), 17);
+        assert_eq!(BodyPart::of(Part::Shoulder, Side::Right), BodyPart::UpperArm(Limb::Right));
     }
 
     #[test]
@@ -913,7 +1172,7 @@ mod tests {
 
     #[test]
     fn every_body_has_sensible_part_sizes() {
-        for body in 0..=10 {
+        for body in 0..=12 {
             let radii = part_radii(body);
             for (part, radius) in Part::ALL.iter().zip(radii) {
                 assert!((0.05..0.3).contains(&radius), "body {body} {part:?} {radius}");
@@ -922,7 +1181,7 @@ mod tests {
             assert!(radii[Part::Chest.index()] > radii[Part::UpperArm.index()]);
             assert!(radii[Part::Head.index()] > radii[Part::Neck.index()]);
         }
-        assert_eq!(part_radii(99), part_radii(14));
+        assert_eq!(part_radii(99), part_radii(16));
     }
 
     #[test]
