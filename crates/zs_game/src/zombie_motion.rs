@@ -123,7 +123,7 @@ pub fn pose(
     shaping: Res<JointShaping>,
     arena: Res<ArenaRes>,
     player: Single<&Player>,
-    mut zombies: Query<(&ZombieBrain, &ZombieVariant, &Visibility, &mut ZombieMotion)>,
+    mut zombies: Query<(Entity, &ZombieBrain, &ZombieVariant, &Visibility, &mut ZombieMotion)>,
     mut transforms: Query<&mut Transform>,
     mut frame: Local<u32>,
 ) {
@@ -135,8 +135,8 @@ pub fn pose(
     // A menu stops the game, but the clips still write their bones: the pose is shown over them.
     let dt = if settings::playing(screen) { time.delta_secs().min(MAX_STEP_SECONDS) } else { 0.0 };
     let scoped = player.aim.blend() > 0.02 && matches!(player.armory.equipped(), Held::Gun(kind) if kind.class().scoped());
-    let strides: Vec<_> = zombies.iter().map(|(brain, variant, _, motion)| (brain.0.position, motion.figure.motion.cycle, MotionMix::tempo(&variant.0))).collect();
-    for ((brain, variant, visibility, mut motion), hurry) in zombies.iter_mut().zip(out_of_step(&strides)) {
+    let strides: Vec<_> = zombies.iter().map(|(_, brain, variant, _, motion)| (brain.0.position, motion.figure.motion.cycle, MotionMix::tempo(&variant.0))).collect();
+    for ((entity, brain, variant, visibility, mut motion), hurry) in zombies.iter_mut().zip(out_of_step(&strides)) {
         let motion = &mut *motion;
         let at = brain.0.position;
         let z_feet = brain.0.feet;
@@ -148,11 +148,12 @@ pub fn pose(
         }
         let near = scoped || brain.0.position.distance(player.body.position) < NEAR;
         // Task 8: beyond 26 m, update bone poses every second frame (when not scoped).
-        if !near && (*frame + (brain.0.position.x.to_bits() & 1)) & 1 == 1 {
+        if !near && (*frame + (entity.index() & 1)) & 1 == 1 {
             continue;
         }
+        let step_dt = if near { dt } else { (dt * 2.0).min(MAX_STEP_SECONDS * 2.0) };
         let floor = |at: Ground| arena.0.top_under(at, z_feet);
-        motion.figure.update(&doing, &variant.0, &floor, near, dt);
+        motion.figure.update(&doing, &variant.0, &floor, near, step_dt);
         let Some(shape) = motion.figure.shape() else {
             continue;
         };

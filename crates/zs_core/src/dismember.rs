@@ -8,13 +8,13 @@ use crate::hit::{BodyPart, Limb};
 /// Seconds a zombie with all four limbs lost takes to bleed out.
 pub const BLEED_OUT_SECONDS: f32 = 20.0;
 
-/// Damage thresholds per severable body part (Task 6 initial balance table).
-pub const HAND_LIMIT: f32 = 60.0;
-pub const FOOT_LIMIT: f32 = 75.0;
-pub const FOREARM_LIMIT: f32 = 100.0;
-pub const SHIN_LIMIT: f32 = 130.0;
-pub const UPPER_ARM_LIMIT: f32 = 150.0;
-pub const THIGH_LIMIT: f32 = 190.0;
+/// Damage thresholds per severable body part (rebalanced so limbs sever before a 100-HP Walker dies).
+pub const HAND_LIMIT: f32 = 22.0;
+pub const FOOT_LIMIT: f32 = 25.0;
+pub const FOREARM_LIMIT: f32 = 35.0;
+pub const SHIN_LIMIT: f32 = 40.0;
+pub const UPPER_ARM_LIMIT: f32 = 50.0;
+pub const THIGH_LIMIT: f32 = 55.0;
 
 /// The 12 severable parts, indexed 0..12 in the `Limbs` bitmask.
 pub const LIMB_PARTS: [BodyPart; 12] = [

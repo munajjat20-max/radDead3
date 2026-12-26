@@ -352,6 +352,7 @@ mod zombies {
                 reactions: &self.reactions,
                 wounds: &self.wounds,
                 water: 0.0,
+                crawling: false,
             };
             let slope = self.slope;
             self.figure.update(&doing, &self.variant, &|at| slope.dot(at), true, self.dt);

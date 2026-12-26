@@ -132,6 +132,8 @@ pub struct Doing<'a> {
     pub wounds: &'a [f32; Zone::COUNT],
     /// Metres of water over the floor it stands or lies on.
     pub water: f32,
+    /// True once one or both legs have been severed and the zombie drags itself along the ground.
+    pub crawling: bool,
 }
 
 /// Holds a flinch, or a pile of them, to what the joint can take, without a hard stop.
@@ -161,6 +163,7 @@ impl<'a> From<&'a Zombie> for Doing<'a> {
             wounds: zombie.wounds(),
             // The brain does not know: whoever has the map fills it in.
             water: 0.0,
+            crawling: zombie.limbs().crawls(),
         }
     }
 }
@@ -356,6 +359,8 @@ pub struct Figure {
     carry: Option<Carry>,
     /// The turns of a loose body's limbs against its trunk: arms then legs, upper then lower.
     limbs: Option<[[Quat; 2]; 4]>,
+    /// Crawling rig used once one or both legs are severed.
+    crawl: Option<crate::crawl::CrawlBody>,
 }
 
 impl Figure {
@@ -375,6 +380,7 @@ impl Figure {
             before: None,
             carry: None,
             limbs: None,
+            crawl: None,
         }
     }
 
@@ -426,6 +432,13 @@ impl Figure {
         let mut cut = self.attack.seconds < swung && self.attack.blend > 0.05;
         self.fall(doing, variant, dt);
         let mut shape = match &self.fallen {
+            None if doing.crawling => {
+                self.tilt = Quat::IDENTITY;
+                self.steps.lift();
+                self.goals = None;
+                self.drop = 0.0;
+                self.crawling(doing, variant, floor, dt)
+            }
             None => {
                 self.tilt = Quat::IDENTITY;
                 let mut shape = self.standing(doing, variant);
@@ -443,6 +456,16 @@ impl Figure {
                 self.goals = None;
                 self.drop = 0.0;
                 lying
+            }
+            Some(sim) if doing.crawling => {
+                let rise = smooth((doing.progress - 0.5) / 0.5);
+                let upright = self.tilt.slerp(Quat::IDENTITY, smooth(doing.progress / 0.5));
+                let getting_up = loose(sim, Some(doing.progress), variant, upright);
+                let crawling = self.crawling(doing, variant, floor, dt);
+                self.steps.lift();
+                self.goals = None;
+                self.drop = 0.0;
+                getting_up.blend(&crawling, rise)
             }
             Some(sim) => {
                 // It gathers itself, crouches over its feet and stands up into whatever it does next.
@@ -503,6 +526,32 @@ impl Figure {
         }
         self.before = self.shown.map(|shape| (shape, dt));
         self.shown = Some(shape);
+    }
+
+    fn crawling(&mut self, doing: &Doing, variant: &Variant, floor: &dyn Fn(Vec2) -> f32, dt: f32) -> Shape {
+        let ground = |p: Vec2| floor(p);
+        let crawl = self.crawl.get_or_insert_with(|| {
+            crate::crawl::CrawlBody::new(doing.at, doing.yaw, variant.scale, variant.attack_seed, &ground)
+        });
+        crawl.step(
+            &crate::crawl::CrawlInput {
+                position: doing.at,
+                yaw: doing.yaw,
+                velocity: doing.velocity,
+                grab: None,
+                reactions: doing.reactions,
+                dead: None,
+                carriage: variant.carriage,
+            },
+            &ground,
+            dt,
+        );
+        let pose = crawl.pose();
+        let mut turns = [Quat::IDENTITY; BONES];
+        turns[..6].copy_from_slice(&pose.turns[..6]);
+        turns[7..10].copy_from_slice(&pose.turns[6..9]);
+        turns[11..14].copy_from_slice(&pose.turns[9..12]);
+        Shape { hips: pose.hips, turns }
     }
 
     fn live(&mut self, doing: &Doing, variant: &Variant, dt: f32) {

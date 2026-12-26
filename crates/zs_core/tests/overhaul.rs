@@ -63,6 +63,36 @@ fn task6_all_4096_limb_combinations_and_bleed_out() {
     z.take_part_hit(hit(BodyPart::Thigh(Limb::Left).zone(), THIGH_LIMIT * 2.0), BodyPart::Thigh(Limb::Left));
     assert!(z.limbs().crawls() && z.mobility() < 0.6);
     assert!(z.attack_range(&ZombieConfig::in_game()) < ZombieConfig::in_game().attack_range);
+
+    // Realistic 100-HP Walker: 2 rifle-like shin shots sever the leg before death and switch to crawling pose.
+    let mut walker = Zombie::new(Vec2::ZERO, 0.0);
+    let mut rng = zs_core::Rng::new(42);
+    let variant = zs_core::Variant::roll(zs_core::Archetype::Walker, &mut rng);
+    let mut fig = zs_core::zombie_pose::Figure::new(&variant, 0.0);
+    let shin = BodyPart::Shin(Limb::Left);
+    walker.take_part_hit(hit(shin.zone(), 40.0), shin);
+    assert!(!walker.is_dead() && !walker.limbs().crawls());
+    let second = walker.take_part_hit(hit(shin.zone(), 40.0), shin);
+    assert!(!walker.is_dead(), "walker died before losing its leg (hp={})", walker.health);
+    assert!(walker.limbs().crawls(), "walker did not switch to crawling after 2 shin hits");
+    assert!(second.knocked_down, "losing first leg should knock the walker down");
+    let arena = Arena::new(50.0, vec![]);
+    let nav = zs_core::NavGrid::build(&arena, 0.5, 0.45);
+    let cfg = ZombieConfig::in_game();
+    for _ in 0..240 {
+        walker.think(
+            zs_core::Stimuli { player: Vec2::new(0.0, -5.0), noises: &[] },
+            &cfg,
+            &arena,
+            &nav,
+            1.0 / 60.0,
+        );
+        let doing = zs_core::zombie_pose::Doing::from(&walker);
+        fig.update(&doing, &variant, &|_| 0.0, true, 1.0 / 60.0);
+    }
+    let hips_y = fig.shape().expect("pose computed").hips.y;
+    assert!(hips_y < 0.45, "legged walker should crawl low on the ground, got hips.y={hips_y}");
+
     let mut all = Limbs::default();
     for p in [BodyPart::Thigh(Limb::Left), BodyPart::Thigh(Limb::Right), BodyPart::UpperArm(Limb::Left), BodyPart::UpperArm(Limb::Right)] {
         all.sever(p);

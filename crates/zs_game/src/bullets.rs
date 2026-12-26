@@ -317,6 +317,10 @@ pub fn move_bullets(
             // Then every part of the skeleton, wherever the animation has put it.
             let radii = part_radii(variant.0.body);
             for part in &skeleton.0 {
+                let body_part = zs_core::BodyPart::of(part.part, part.side);
+                if brain.0.limbs().is_lost(body_part) {
+                    continue;
+                }
                 let (Ok(a), Ok(b)) = (bones.get(part.a), bones.get(part.b)) else {
                     continue;
                 };
@@ -327,7 +331,7 @@ pub fn move_bullets(
                     b.translation().to_array(),
                     radii[part.part.index()] * scale,
                 ) {
-                    consider(t, Stop::Zombie(zombie, part.part.zone(part.side), zs_core::BodyPart::of(part.part, part.side)));
+                    consider(t, Stop::Zombie(zombie, part.part.zone(part.side), body_part));
                 }
             }
         }
@@ -386,7 +390,9 @@ pub fn move_bullets(
                         direction: heading.normalized_or_zero(),
                         shooter: bullet.shooter,
                     };
+                    let before_limbs = brain.0.limbs().mask();
                     let (report, stopped) = brain.0.take_part_shot(hit, body_part, bullet.class);
+                    let severed = brain.0.limbs().mask() != before_limbs;
                     commands.entity(zombie).insert(crate::shot_alert::JustShot);
                     if stopped {
                         // It held: sparks and a clank, no blood.
@@ -410,6 +416,11 @@ pub fn move_bullets(
                     bursts.write(Burst::new(Stuff::Blood, at, -ahead, drops / 3, 1.2));
                     let chunks = 2 + usize::from(report.killed) * 5 + usize::from(zone == Zone::Head) * 3;
                     bursts.write(Burst::new(Stuff::Flesh, at, ahead, chunks, 2.0));
+                    if severed {
+                        bursts.write(Burst::new(Stuff::Blood, at, ahead, 12, 3.0));
+                        bursts.write(Burst::new(Stuff::Flesh, at, ahead, 6, 2.6));
+                        bursts.write(Burst::new(Stuff::Gib, at, ahead, 2, 2.8));
+                    }
                 }
                 commands.entity(entity).despawn();
             }

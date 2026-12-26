@@ -321,14 +321,15 @@ impl NavGrid {
         if (from_feet - to_feet).abs() > STEP_UP * 2.0 {
             return false;
         }
+        if (from_feet - arena.floor_at(from)).abs() < 0.6 && (to_feet - arena.floor_at(to)).abs() < 0.6 {
+            return self.line_walkable(from, to, max_depth)
+                && arena.first_obstacle(from, to, from_feet + 0.6, to_feet + 0.6).is_none();
+        }
         if arena.first_obstacle(from, to, from_feet + 0.6, to_feet + 0.6).is_some() {
             return false;
         }
-        if self.extra.is_empty() && (from_feet - arena.floor_at(from)).abs() < 0.6 {
-            return self.line_walkable(from, to, max_depth);
-        }
         let dist = from.distance(to);
-        let samples = (dist / (self.cell_size * 0.5)).ceil().max(1.0) as usize;
+        let samples = (dist / self.cell_size).ceil().max(1.0) as usize;
         let mut y = from_feet;
         for s in 1..=samples {
             let t = s as f32 / samples as f32;
@@ -421,7 +422,7 @@ impl NavGrid {
             return Some(vec![(to, to_feet)]);
         }
         let most = if max_depth >= WADE_DEPTH { WADE } else { FREE };
-        if self.extra.is_empty() && (from_feet - to_feet).abs() < 1.0 && (from_feet - arena.floor_at(from)).abs() < 0.8 {
+        if (from_feet - arena.floor_at(from)).abs() < 0.8 && (to_feet - arena.floor_at(to)).abs() < 0.8 {
             return self.find_path_within(from, to, max_depth).map(|v| {
                 v.into_iter().map(|p| (p, arena.floor_at(p))).collect()
             });
@@ -446,7 +447,7 @@ impl NavGrid {
         open.push(Reverse((heur(start_pos, start_y), 0u32, start)));
         let mut best_fallback = (start_pos.distance(goal_pos) + (start_y - goal_y).abs() * 2.0, start);
         let mut expanded = 0usize;
-        const MAX_EXPAND: usize = 6000;
+        const MAX_EXPAND: usize = 2000;
         let mut found_goal = false;
 
         while let Some(Reverse((_, cost, current))) = open.pop() {
@@ -476,8 +477,10 @@ impl NavGrid {
                 // Check base ground layer neighbor
                 if self.cells[nidx] <= most {
                     let ny = arena.floor_at(npos);
-                    if (ny - cur_y).abs() <= STEP_UP + 0.35
-                        && Self::can_step_3d(arena, cur_pos, cur_y, npos, ny)
+                    let dy_abs = (ny - cur_y).abs();
+                    if dy_abs <= STEP_UP + 0.35
+                        && ((current < base_len && dy_abs <= STEP_UP)
+                            || Self::can_step_3d(arena, cur_pos, cur_y, npos, ny))
                     {
                         let next_cost = cost + step_base + ((ny - cur_y).abs() * 12.0) as u32;
                         if next_cost < *g_cost.get(&nidx).unwrap_or(&u32::MAX) {

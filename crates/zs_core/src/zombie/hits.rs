@@ -107,7 +107,7 @@ impl Zombie {
         if self.is_down() || self.swelling.is_some() {
             return;
         }
-        if self.kind == Archetype::Crawler && !self.dead {
+        if (self.kind == Archetype::Crawler || self.limbs.crawls()) && !self.dead {
             // Already on the floor, with no legs to get up on: it is shoved along instead.
             self.reel = self.reel.max(0.4);
             self.stumble = direction.normalized_or_zero() * speed;
@@ -203,15 +203,24 @@ impl Zombie {
         }
         let push = hit.direction.normalized_or_zero();
         self.hit_springs.impulse(part, self.yaw, push, (hit.impact * 0.4).clamp(0.2, 2.0));
-        // Task 6: sever limb once part damage reaches its threshold.
-        if let Some(limit) = crate::dismember::threshold(part)
-            && self.part_damage[part.index()] >= limit
-            && !self.limbs.is_lost(part)
-        {
-            let before_crawl = self.limbs.crawls();
-            if self.limbs.sever(part) && self.limbs.crawls() && !before_crawl && standing {
-                self.knock_down(push, (hit.impact * 0.5).clamp(0.8, 3.0));
-                report.knocked_down = true;
+        // Task 6: sever limb once part damage (or leg-zone damage across thigh/shin) reaches threshold.
+        if let Some(limit) = crate::dismember::threshold(part) {
+            let leg_zone_hit = matches!(part, BodyPart::Foot(_) | BodyPart::Shin(_) | BodyPart::Thigh(_))
+                && self.wounds[zone.index()] >= crate::dismember::SHIN_LIMIT;
+            if (self.part_damage[part.index()] >= limit || leg_zone_hit) && !self.limbs.is_lost(part) {
+                let before_crawl = self.limbs.crawls();
+                if self.limbs.sever(part) && self.limbs.crawls() && !before_crawl && standing {
+                    let speed = (hit.impact * 0.5).clamp(0.8, 3.0);
+                    self.scream.cut();
+                    self.down_time = Some(0.0);
+                    self.lie_for = 1.0;
+                    self.fall_dir = push;
+                    self.shove = push * (speed * SHOVE_CARRY);
+                    self.velocity = Vec2::new(0.0, 0.0);
+                    self.path.clear();
+                    self.path_goal = None;
+                    report.knocked_down = true;
+                }
             }
         }
         if self.health <= 0.0 {

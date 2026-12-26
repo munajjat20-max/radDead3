@@ -12,9 +12,9 @@ use crate::shared::{ArenaRes, MAX_STEP_SECONDS};
 
 /// Most pieces in the air or on the floor at once.
 #[cfg(target_os = "android")]
-const MAX_PIECES: usize = 220;
+const MAX_PIECES: usize = 150;
 #[cfg(not(target_os = "android"))]
-const MAX_PIECES: usize = 700;
+const MAX_PIECES: usize = 300;
 /// The last share of a piece's life, spent shrinking away.
 const SHRINK: f32 = 0.25;
 /// The road surface lies this far over the land (`LIFT` in `tools/rebuild_roads.py`).
