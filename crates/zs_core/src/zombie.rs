@@ -48,10 +48,8 @@ const ROAM_GIVE_UP: f32 = 14.0;
 /// Seconds of a pause during which the zombie slowly turns on the spot, looking about.
 const ROAM_LOOK_SECONDS: f32 = 2.0;
 
-/// Fastest a crawler comes round, in radians per second, and the metres it has to drag itself for
-/// each radian: it turns in an arc, never on the spot.
-const CRAWL_TURN: f32 = 1.2;
-const CRAWL_TURN_METRES: f32 = 0.3;
+/// Fastest a crawler comes round, in radians per second: it turns on the spot.
+const CRAWL_TURN: f32 = 2.4;
 
 /// What a zombie is doing right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -576,16 +574,11 @@ impl Zombie {
         self.velocity = (self.position - before) * (1.0 / dt.max(1e-4));
     }
 
-    /// Keeps a crawler's turn to what its arms can do: slow, and only while it drags itself along.
-    fn drag_round(&mut self, before: Vec2, yaw_before: f32, config: &ZombieConfig, arena: &Arena, dt: f32) {
+    /// Keeps a crawler's turn to what its arms can do; crawlers can pivot in place.
+    fn drag_round(&mut self, _before: Vec2, yaw_before: f32, _config: &ZombieConfig, _arena: &Arena, dt: f32) {
         let most = CRAWL_TURN * dt;
         let turn = wrap_angle(self.yaw - yaw_before).clamp(-most, most);
         self.yaw = wrap_angle(yaw_before + turn);
-        let short = turn.abs() * CRAWL_TURN_METRES - self.position.distance(before);
-        if short > 0.0 {
-            let on = self.position + forward(self.yaw) * short;
-            self.position = arena.resolve_circle(on, self.radius(config));
-        }
     }
 
     /// Adds the awareness from every audible noise. Returns the position of the loudest one.
@@ -802,35 +795,49 @@ impl Zombie {
         nav: &NavGrid,
         dt: f32,
     ) {
-        self.repath_timer -= dt;
-        let goal_moved = self
-            .path_goal
-            .is_none_or(|goal| goal.distance(target) > REPATH_GOAL_DRIFT);
-        if self.may_route && (self.repath_timer <= 0.0 || goal_moved) {
-            self.routed = true;
-            self.path = nav
-                .find_path_within(self.position, target, self.kind.max_water_depth())
-                .unwrap_or_default()
-                .into();
+        let depth = self.kind.max_water_depth();
+        let next = if nav.line_walkable(self.position, target, depth) {
+            // Clear direct line: steer straight at the target every frame and drop any stale route.
+            self.path.clear();
             self.path_goal = Some(target);
-            self.repath_timer = config.repath_interval;
-        }
-        while self
-            .path
-            .front()
-            .is_some_and(|&next| self.position.distance(next) < WAYPOINT_RADIUS)
-        {
-            self.path.pop_front();
-        }
-        let Some(&next) = self.path.front() else {
-            return;
+            target
+        } else {
+            self.repath_timer -= dt;
+            let goal_moved = self
+                .path_goal
+                .is_none_or(|goal| goal.distance(target) > REPATH_GOAL_DRIFT);
+            if self.may_route && (self.repath_timer <= 0.0 || goal_moved) {
+                self.routed = true;
+                self.path = nav
+                    .find_path_within(self.position, target, depth)
+                    .unwrap_or_default()
+                    .into();
+                self.path_goal = Some(target);
+                self.repath_timer = config.repath_interval;
+            }
+            while self
+                .path
+                .front()
+                .is_some_and(|&w| self.position.distance(w) < WAYPOINT_RADIUS)
+            {
+                self.path.pop_front();
+            }
+            let Some(&w) = self.path.front() else {
+                return;
+            };
+            w
         };
         let wanted_yaw = yaw_toward(self.position, next);
         self.yaw = approach_angle(self.yaw, wanted_yaw, config.turn_rate * dt);
-        if wrap_angle(wanted_yaw - self.yaw).abs() > MAX_WALK_TURN_ERROR {
+        let turn_err = wrap_angle(wanted_yaw - self.yaw).abs();
+        if turn_err > MAX_WALK_TURN_ERROR {
             return;
         }
-        let step = (next - self.position).clamp_length_max(speed * self.speed_scale * self.mobility() * dt);
+        // Move strictly along the facing direction and slow down in sharp turns (no moonwalking).
+        let align = turn_err.cos().max(0.0).powi(2);
+        let dist = (speed * self.speed_scale * self.mobility() * align * dt)
+            .min(self.position.distance(next));
+        let step = forward(self.yaw) * dist;
         self.position = arena.resolve_circle(self.position + step, self.radius(config));
     }
 }

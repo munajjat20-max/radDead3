@@ -193,6 +193,12 @@ impl NavGrid {
         self.line_open(from, to, WADE)
     }
 
+    /// Whether a straight walk from `from` to `to` stays within water no deeper than `max_depth`.
+    pub fn line_walkable(&self, from: Vec2, to: Vec2, max_depth: f32) -> bool {
+        let most = if max_depth >= WADE_DEPTH { WADE } else { FREE };
+        self.is_open(from, most) && self.is_open(to, most) && self.line_open(from, to, most)
+    }
+
     fn line_open(&self, from: Vec2, to: Vec2, most: u8) -> bool {
         let distance = from.distance(to);
         let samples = (distance / (self.cell_size * 0.5)).ceil().max(1.0) as usize;
