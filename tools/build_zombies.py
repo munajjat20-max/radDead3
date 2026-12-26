@@ -1951,8 +1951,8 @@ def listener_male(rng):
         "looks": {"pants": ((60, 62, 60), "plain"), "gown": ((74, 82, 80), "dots"), "bandage": ((112, 104, 88), "bandage"), "shoe": ((0, 0, 0), "leather")},
         "layers": [Layer("skin", flesh, k=0.020), Layer("pants", pants), Layer("gown", gown, [Ball("Trunk", (0, 1.470, 0.060), (0.062, 0.060, 0.070))], wrinkle=0.007), Layer("skin", neck, k=0.010)],
         "wounds": Wounds([Ball("Trunk", (0.060, 1.215, 0.095), (0.044, 0.056, 0.044)), Ball("RightForeArm", (-0.322, 1.060, 0.012), (0.022, 0.056, 0.024))], [Layer("gut", entrails((0.060, 1.215, 0.078), (0.024, 0.030, 0.008), 7, rng, 0.012), k=0.004)]),
-        "drape": ("gown", dict(rings=[(1.090, 0.130, 0.098, -0.004), (1.000, 0.162, 0.130, -0.014), (0.860, 0.172, 0.145, -0.008), (0.680, 0.167, 0.148, 0.002), (0.455, 0.163, 0.149, 0.010)],
-                               around=26, thick=0.020, ragged=0.020, tears=((1.2, 0.10, 0.24),), flutes=0.045, gap=0.30, behind=True, legs=(0.28, 1.09, 0.20))),
+        "drape": ("gown", dict(rings=[(1.090, 0.130, 0.098, -0.004), (1.000, 0.154, 0.124, -0.012), (0.860, 0.160, 0.134, -0.008), (0.730, 0.158, 0.136, 0.000), (0.600, 0.154, 0.136, 0.006)],
+                               around=26, thick=0.020, ragged=0.020, tears=((1.2, 0.07, 0.24),), flutes=0.045, gap=0.22, behind=True, legs=(0.32, 1.02, 0.16))),
         "face": face, "wrap": ("bandage", bandage, 420), "locks": None,
     }
 
