@@ -2,6 +2,7 @@
 
 Newest first. One or two lines each.
 
+- 2026-12-26: All 17 zombie bodies are now our own (`PEOPLE` in `tools/build_zombies.py`, explicit `SEEDS`): Walkers (4), Brutes (2), Sprinters (2), Limpers (2), Listeners (2), Crawler, Screamer, Bloater, Riot and rebuilt Berserker (on the shared 56 bones). Removed the ten old `zombie_male_a..e` / `zombie_female_a..e` models and the outside Berserker credit.
 - 2026-12-25: New sprinter, limper and listener bodies, a man and a woman each (`PEOPLE` in `tools/build_zombies.py`). Both limpers have the bad LEFT leg, and a limper now always drags that one (`skeleton::limp_side`); other kinds still limp on either side.
 - 2026-12-25: Fixed the joints of the new Walkers and Brutes: round shoulders with the arm up, no stub at the wrist, joined heels, one low shoulder, heavier Brutes. The far bodies are now chosen by how little of their inside shows in any bend (`Whole` in `tools/make_zombie_lods.py`). A shoe must reach over the ankle, or the shin stands on top of it: `shoe()` checks this.
 - 2026-12-24: Six new bodies for the Walker (4) and the Brute (2), with real clothes, shoes, hair and faces. Made by the `PEOPLE` part of `tools/build_zombies.py`; the old bodies stay for the other kinds.

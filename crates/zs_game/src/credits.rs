@@ -70,22 +70,10 @@ pub const CREDITS: &[Credit] = &[
         used_for: "House furniture",
     },
     Credit {
-        name: "Walker, sprinter, limper, listener and brute zombies",
+        name: "All 17 zombie bodies",
         author: "RadDead",
         license: "Own work",
-        used_for: "The common zombies, male and female, and their walk",
-    },
-    Credit {
-        name: "Crawler, screamer, bloater and riot zombie",
-        author: "RadDead",
-        license: "Own work",
-        used_for: "The four special zombies and their sounds",
-    },
-    Credit {
-        name: "zombie",
-        author: "rato bi\u{f4}nico games",
-        license: CC_BY,
-        used_for: "The rare berserker zombie",
+        used_for: "Walkers, sprinters, limpers, listeners, brutes, berserker, crawler, screamer, bloater and riot zombies, and their walk",
     },
     Credit {
         name: "PSX/PS1 Rusty Cars",
