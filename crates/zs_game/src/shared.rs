@@ -96,6 +96,13 @@ pub struct SurfaceShot {
     pub floor: bool,
 }
 
+/// One footstep by the player on dry land, for the sound system to play.
+#[derive(Event, Clone, Copy)]
+pub struct PlayerStep {
+    pub sprint: bool,
+    pub quiet: f32,
+}
+
 /// Longest frame time the simulation will take in one step, in seconds.
 ///
 /// A long hitch (window drag, first shader compile) would otherwise let the

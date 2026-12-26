@@ -33,6 +33,7 @@ enum Kind {
     Ocean,
     Rain,
     RoofRain,
+    HorrorDrone,
 }
 
 /// One looping clip, heard indoors or outdoors.
@@ -47,7 +48,7 @@ struct Layer {
 }
 
 /// (kind, file, heard indoors, loudness)
-const LAYERS: [(Kind, &str, bool, f32); 11] = [
+const LAYERS: [(Kind, &str, bool, f32); 12] = [
     (Kind::Birds, "audio/ambience/birds.ogg", false, 0.16),
     (Kind::Birds, "audio/ambience/birds_indoor.ogg", true, 0.12),
     (Kind::Crickets, "audio/ambience/crickets_night.ogg", false, 0.30),
@@ -59,16 +60,19 @@ const LAYERS: [(Kind, &str, bool, f32); 11] = [
     (Kind::Rain, "audio/ambience/rain.ogg", false, 0.50),
     (Kind::Rain, "audio/ambience/rain_indoor.ogg", true, 0.40),
     (Kind::RoofRain, "audio/ambience/rain_on_roof.ogg", true, 0.45),
+    (Kind::HorrorDrone, "audio/ambience/horror_tension_drone.ogg", false, 0.20),
 ];
 
 /// (file outdoors, file indoors, loudness) of the sounds that come now and then.
 const CROW: (&str, &str, f32) = ("audio/ambience/crow_night.ogg", "audio/ambience/crow_night_indoor.ogg", 0.5);
 const WOLF: (&str, &str, f32) = ("audio/ambience/wolf_howl.ogg", "audio/ambience/wolf_howl_indoor.ogg", 0.45);
 const THUNDER: (&str, &str, f32) = ("audio/ambience/thunder.ogg", "audio/ambience/thunder_indoor.ogg", 0.8);
+const DREAD_STING: (&str, f32) = ("audio/ambience/night_dread_sting.ogg", 0.38);
 
 /// Seconds between occurrences, (shortest, longest).
 const CROW_GAP: (f32, f32) = (40.0, 110.0);
 const WOLF_GAP: (f32, f32) = (90.0, 240.0);
+const DREAD_GAP: (f32, f32) = (120.0, 260.0);
 #[derive(Resource)]
 struct Sky {
     rng: Rng,
@@ -77,6 +81,7 @@ struct Sky {
     rain: f32,
     crow_in: f32,
     wolf_in: f32,
+    dread_in: f32,
     coast: f32,
     coast_in: f32,
 }
@@ -108,11 +113,13 @@ fn start_layers(mut commands: Commands, assets: Res<AssetServer>) {
         rain: 0.0,
         crow_in: 0.0,
         wolf_in: 0.0,
+        dread_in: 0.0,
         coast: 0.0,
         coast_in: 0.0,
     };
     sky.crow_in = sky.between(CROW_GAP);
     sky.wolf_in = sky.between(WOLF_GAP);
+    sky.dread_in = sky.between(DREAD_GAP);
     commands.insert_resource(sky);
     for (kind, path, indoor, loudness) in LAYERS {
         commands.spawn((
@@ -167,10 +174,17 @@ fn fade_layers(
             Kind::Ocean => sky.coast,
             Kind::Rain => sky.rain,
             Kind::RoofRain => sky.rain,
+            Kind::HorrorDrone => (0.20 + 0.80 * night).max(sky.inside * 0.70),
         };
         let step = LAYER_FADE * dt;
         layer.level += (want - layer.level).clamp(-step, step);
-        let mix = if layer.indoor { sky.inside } else { 1.0 - sky.inside };
+        let mix = if layer.kind == Kind::HorrorDrone {
+            1.0
+        } else if layer.indoor {
+            sky.inside
+        } else {
+            1.0 - sky.inside
+        };
         sink.set_volume(Volume::Linear(layer.level * mix * layer.loudness * master));
     }
 }
@@ -188,6 +202,7 @@ fn play_now_and_then(
     let dt = time.delta_secs();
     sky.crow_in -= dt;
     sky.wolf_in -= dt;
+    sky.dread_in -= dt;
     let master = settings.master * settings.effects;
     let indoors = sky.inside > 0.5;
     let play = |commands: &mut Commands, (out, inside, loudness): (&str, &str, f32)| {
@@ -208,6 +223,15 @@ fn play_now_and_then(
         // Only after dark.
         if clock.daylight() < 0.3 {
             play(&mut commands, WOLF);
+        }
+    }
+    if sky.dread_in <= 0.0 {
+        sky.dread_in = sky.between(DREAD_GAP);
+        if indoors || clock.daylight() < 0.35 {
+            commands.spawn((
+                AudioPlayer::new(assets.load(DREAD_STING.0)),
+                PlaybackSettings::DESPAWN.with_volume(Volume::Linear(DREAD_STING.1 * master)),
+            ));
         }
     }
     // A moment after each flash of lightning.

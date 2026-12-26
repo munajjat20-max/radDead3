@@ -1,6 +1,7 @@
 //! The bodycam look: dark chunky grain, scanlines and dark corners over the whole picture.
 //! F turns it off and on.
 
+use bevy::audio::Volume;
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderRef};
 use bevy::ui::{MaterialNode, UiMaterial, UiMaterialPlugin};
@@ -79,12 +80,21 @@ fn advance_film(
     }
 }
 
-fn toggle_film(keys: Res<ButtonInput<KeyCode>>, mut film: Single<&mut Visibility, With<Film>>) {
+fn toggle_film(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut film: Single<&mut Visibility, With<Film>>,
+) {
     if keys.just_pressed(KeyCode::KeyF) {
         **film = if **film == Visibility::Hidden {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
+        commands.spawn((
+            AudioPlayer::new(assets.load("audio/player/bodycam_beep_record.ogg")),
+            PlaybackSettings::DESPAWN.with_volume(Volume::Linear(0.45)),
+        ));
     }
 }

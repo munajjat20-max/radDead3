@@ -421,6 +421,7 @@ pub fn drive_player(
     touch_walk: Res<TouchWalk>,
     mut noise: ResMut<NoiseBus>,
     mut splashes: EventWriter<Splash>,
+    mut steps: EventWriter<crate::shared::PlayerStep>,
     mut eye: Local<Option<EyeLevel>>,
     mut player: Single<(&mut Player, &mut Transform), Without<PlayerCamera>>,
     mut camera: Single<&mut Transform, With<PlayerCamera>>,
@@ -545,6 +546,11 @@ pub fn drive_player(
             let fell_in = was.depth <= 0.0 && depth > 0.5;
             let size = if fell_in { Splash::BODY } else { Splash::FOOT };
             splashes.write(Splash { at: Vec3::new(at.x, level, at.y), size });
+        } else {
+            steps.write(crate::shared::PlayerStep {
+                sprint: gait == Gait::Sprint,
+                quiet: stance.quietness(),
+            });
         }
         footstep.radius *= stance.quietness();
         noise.0.push(footstep);

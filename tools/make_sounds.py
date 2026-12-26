@@ -119,6 +119,88 @@ def behind_wall(rng, x):
     return echo(rng, band(x, None, 750), 0.5, 900, 0.4)
 
 
+def modal_ring(rng, base, modes, seconds=0.25):
+    """Inharmonic metallic modes: (ratio, amp, decay_s)."""
+    t = clock(seconds)
+    out = np.zeros_like(t)
+    for ratio, amp, decay in modes:
+        f = base * ratio * rng.uniform(0.985, 1.015)
+        if f >= RATE * 0.45:
+            continue
+        out += amp * np.sin(2.0 * np.pi * f * t + rng.uniform(0.0, 2.0 * np.pi)) * np.exp(-t / max(decay, 1e-4))
+    return out
+
+
+def modal_click(rng, base=2400.0, weight=0.5, decay=0.016):
+    """Crisp metallic click with inharmonic overtones and mechanical thump."""
+    modes = [(1.0, 1.0, decay), (1.58, 0.55, decay * 0.65), (2.71, 0.32, decay * 0.45), (4.12, 0.16, decay * 0.3)]
+    out = modal_ring(rng, base, modes, max(0.08, decay * 8))
+    add(out, burst(rng, out.size / RATE, decay * 0.35, 1400, 9500, 0.0002), 0.0, 0.45)
+    add(out, burst(rng, out.size / RATE, decay * 0.9, 120, 900, 0.0004), 0.0, weight)
+    return peak(out, 1.0)
+
+
+def brass_bounces(rng, out, start, bounces=3, pitch=5200.0, gain=0.10):
+    """Tiny metallic brass shell casing clinks bouncing on concrete."""
+    t = start
+    amp = gain
+    for _ in range(bounces):
+        modes = [
+            (1.0, 1.0, rng.uniform(0.014, 0.026)),
+            (1.63, 0.65, rng.uniform(0.010, 0.018)),
+            (2.41, 0.40, rng.uniform(0.007, 0.013)),
+            (3.29, 0.22, rng.uniform(0.004, 0.008)),
+        ]
+        clink = modal_ring(rng, pitch * rng.uniform(0.95, 1.08), modes, 0.11)
+        tick = burst(rng, 0.012, 0.0012, 3000, 13000, 0.0001)
+        clink[: tick.size] += 0.35 * tick
+        add(out, peak(clink, 1.0), t, amp)
+        t += rng.uniform(0.075, 0.16)
+        amp *= rng.uniform(0.52, 0.68)
+
+
+def room_ir(rng, seconds, high=4800.0, decay=0.28, early_end=0.048, early_count=26, stereo=False):
+    """Synthetic concrete-room impulse response with dense early reflections."""
+    n = int(round(seconds * RATE))
+    channels = 2 if stereo else 1
+    ir = np.zeros((channels, n), dtype=np.float64)
+    t = np.arange(n) / RATE
+    for c in range(channels):
+        for _ in range(early_count):
+            delay = rng.uniform(0.004, early_end)
+            idx = int(round(delay * RATE))
+            if idx < n:
+                sign = 1.0 if rng.random() > 0.45 else -1.0
+                ir[c, idx] += sign * rng.uniform(0.18, 0.72) * np.exp(-delay / (decay * 0.65))
+        tail = rng.normal(0.0, 1.0, n) * np.exp(-t / decay) * np.minimum(t / 0.012, 1.0)
+        tail = band(tail, 120.0, high, order=2)
+        ir[c] += tail * 0.22
+        ir[c] = peak(ir[c], 1.0)
+    return ir if stereo else ir[0]
+
+
+def convolve_room(rng, x, seconds, high=4800.0, decay=0.28, wet=0.90):
+    ir = room_ir(rng, seconds, high=high, decay=decay, stereo=False)
+    wet_sig = fftconvolve(x, ir, mode="full")[: x.size + int(round(seconds * RATE))]
+    wet_sig = level(wet_sig, np.sqrt(np.mean(x**2)) + 1e-12) * wet
+    out = np.zeros_like(wet_sig)
+    out[: x.size] += x
+    out += wet_sig
+    return out
+
+
+def convolve_stereo_hall(rng, x_stereo, seconds=1.6, decay=0.72, high=3200.0, wet=0.65):
+    ir = room_ir(rng, seconds, high=high, decay=decay, early_end=0.075, early_count=32, stereo=True)
+    out_len = x_stereo.shape[1] + ir.shape[1] - 1
+    out = np.zeros((2, out_len), dtype=np.float64)
+    out[:, : x_stereo.shape[1]] += x_stereo
+    for c in range(2):
+        w = fftconvolve(x_stereo[c], ir[c], mode="full")
+        w = level(w, np.sqrt(np.mean(x_stereo[c] ** 2)) + 1e-12) * wet
+        out[c] += w
+    return out
+
+
 def ring(rng, base, modes, decay, seconds=0.25):
     """Struck metal: a handful of clashing tones, the high ones dying first."""
     t = clock(seconds)
@@ -183,34 +265,44 @@ def save(name, x, top=0.9, rms=None, fade=0.02):
 # crack: the sharp front. boom: (start, end hertz, decay) of the thump. body: (low, high hertz, decay)
 # of the blast. tail: seconds the open land carries it. drive: how hard it is squashed.
 GUNS = {
-    "pistol": dict(crack=0.9, boom=(210, 62, 0.055), body=(180, 3800, 0.040), tail=0.8, drive=2.6, action=2300),
-    "glock": dict(crack=1.1, boom=(250, 80, 0.040), body=(260, 5200, 0.030), tail=0.7, drive=2.4, action=2900),
-    "rifle": dict(crack=1.3, boom=(190, 50, 0.080), body=(130, 4200, 0.060), tail=1.3, drive=3.4, action=1700),
-    "m4": dict(crack=1.5, boom=(230, 66, 0.060), body=(220, 6200, 0.045), tail=1.2, drive=3.0, action=2500),
-    "shotgun": dict(crack=0.9, boom=(170, 38, 0.130), body=(80, 3000, 0.095), tail=1.5, drive=3.8, action=None),
-    "sniper": dict(crack=1.8, boom=(180, 34, 0.160), body=(90, 5000, 0.100), tail=2.4, drive=4.0, action=None),
-    "smg": dict(crack=1.0, boom=(260, 90, 0.032), body=(320, 5600, 0.026), tail=0.6, drive=2.2, action=3200),
-    "ump9": dict(crack=0.8, boom=(220, 72, 0.045), body=(220, 3900, 0.036), tail=0.7, drive=2.5, action=2100),
+    "pistol": dict(crack=1.05, boom=(245, 72, 0.052), body=(210, 4400, 0.036), tail=1.1, drive=2.6, action=2550, shell=6000),
+    "glock": dict(crack=1.18, boom=(295, 92, 0.042), body=(260, 5600, 0.028), tail=0.95, drive=2.7, action=3450, shell=6100),
+    "rifle": dict(crack=1.35, boom=(195, 48, 0.088), body=(135, 4300, 0.062), tail=1.55, drive=3.4, action=1850, shell=5000),
+    "m4": dict(crack=1.35, boom=(215, 58, 0.072), body=(180, 4600, 0.048), tail=1.45, drive=3.0, action=2550, shell=5400),
+    "shotgun": dict(crack=1.15, boom=(165, 36, 0.145), body=(70, 3200, 0.105), tail=1.65, drive=3.8, action=None, shell=None),
+    "sniper": dict(crack=1.75, boom=(175, 32, 0.165), body=(85, 4800, 0.105), tail=2.45, drive=4.0, action=None, shell=4200),
+    "smg": dict(crack=1.08, boom=(270, 88, 0.034), body=(300, 5600, 0.026), tail=0.85, drive=2.4, action=3250, shell=6300),
+    "ump9": dict(crack=0.95, boom=(225, 68, 0.048), body=(210, 4100, 0.036), tail=0.95, drive=2.6, action=2250, shell=5800),
 }
 
 
 def blast(rng, gun):
-    out = silence(0.7)
+    out = silence(0.75)
     f0, f1, decay = gun["boom"]
     low, high, hold = gun["body"]
-    add(out, burst(rng, 0.03, 0.0022, 2200, 14000, 0.0001), 0, 0.55 * gun["crack"])
-    add(out, burst(rng, 0.6, hold, low, high), 0.0004, 0.60)
-    add(out, burst(rng, 0.6, hold * 2.4, 60, 420), 0.002, 0.45)
-    add(out, sweep(0.6, f0, f1, 0.016, decay), 0.0006, 1.3)
-    return np.tanh(out * gun["drive"] / 1.6)
+    # Supersonic whip / muzzle snap (first 8ms)
+    add(out, burst(rng, 0.025, 0.0018, 2800, 15200, 0.00008), 0.0, 0.72 * gun["crack"])
+    add(out, burst(rng, 0.045, 0.0045, 1100, 6200, 0.00015), 0.0003, 0.55 * gun["crack"])
+    # Explosive gas burst (body) + chest punch / sub thump
+    add(out, burst(rng, 0.45, hold, low, high, 0.00035), 0.0005, 0.78)
+    add(out, sweep(0.42, f0, f1, 0.016, decay), 0.0005, 1.35)
+    add(out, burst(rng, 0.38, decay * 1.9, 42, 260, 0.0012), 0.001, 0.62)
+    # Bodycam mic capsule saturation / soft limiting + slight transient bite
+    drive = gun["drive"]
+    compressed = np.tanh(out * drive) / np.tanh(drive * 0.85)
+    add(compressed, burst(rng, 0.008, 0.0009, 3200, 12500, 0.00005), 0.0, 0.24 * gun["crack"])
+    return compressed
 
 
 def pump(rng, out, back, forward):
     """The shotgun's pump, stopping at `back` and `forward`."""
-    add(out, slide(rng, 0.13, 600, 4200), back - 0.12, 0.10)
-    add(out, click(rng, 1250, 0.8, 0.022), back, 0.30)
-    add(out, slide(rng, 0.14, 700, 4600), forward - 0.13, 0.11)
-    add(out, click(rng, 1500, 0.9, 0.020), forward, 0.36)
+    add(out, slide(rng, 0.13, 450, 3800), back - 0.125, 0.16)
+    add(out, modal_click(rng, 1080, 0.95, 0.024), back, 0.42)
+    add(out, sweep(0.08, 260, 95, 0.012, 0.020), back, 0.25)
+    add(out, modal_click(rng, 2150, 0.2, 0.008), back + 0.03, 0.14)
+    add(out, slide(rng, 0.13, 550, 4400), forward - 0.12, 0.19)
+    add(out, modal_click(rng, 1380, 1.0, 0.022), forward, 0.50)
+    add(out, sweep(0.09, 340, 120, 0.010, 0.018), forward, 0.30)
 
 
 def gun_shots():
@@ -220,30 +312,50 @@ def gun_shots():
         works = silence(1.5)
         if gun["action"]:
             # The action comes home 0.08 s after the shot (`gun_action::after_shot`).
-            add(works, click(rng, gun["action"], 0.3), 0.035, 0.06)
-            add(works, click(rng, gun["action"] * 1.2, 0.3), 0.080, 0.07)
+            add(works, slide(rng, 0.038, 1600, 7400), 0.028, 0.10)
+            add(works, modal_click(rng, gun["action"], 0.32, 0.011), 0.038, 0.18)
+            add(works, modal_click(rng, gun["action"] * 1.2, 0.42, 0.012), 0.078, 0.22)
+            if name in ("m4", "rifle"):
+                spring = modal_ring(rng, 1450, [(1.0, 0.6, 0.06), (1.92, 0.25, 0.04)], 0.16)
+                add(works, band(spring, 900, 4200), 0.042, 0.045)
         elif name == "shotgun":
             pump(rng, works, 0.42, 0.64)
+            for dt, g in [(0.82, 0.11), (0.94, 0.065), (1.03, 0.035)]:
+                hull = 0.45 * modal_ring(rng, rng.uniform(2100, 2500), [(1.0, 0.8, 0.014), (1.85, 0.4, 0.009)], 0.06)
+                tap = burst(rng, 0.018, 0.0025, 1100, 4200, 0.0002)
+                hull[: tap.size] += 0.55 * tap
+                add(works, peak(hull, 1.0), dt, g)
         else:
             for at, base in [(0.52, 2300), (0.68, 1500), (0.88, 1700), (1.00, 2100)]:
-                add(works, click(rng, base, 0.6, 0.02), at, 0.16)
-            add(works, slide(rng, 0.14), 0.54, 0.05)
-            add(works, slide(rng, 0.15), 0.73, 0.05)
-        # Outdoors: the blast rolls away over the land, with a few slaps off far walls and trees.
+                add(works, modal_click(rng, base, 0.6, 0.02), at, 0.18)
+            add(works, slide(rng, 0.14), 0.54, 0.06)
+            add(works, slide(rng, 0.15), 0.73, 0.06)
+        # Outdoors: the blast rolls away over the land, with slapback reflections off buildings and trees.
         n = int(gun["tail"] * RATE)
-        out = np.zeros(max(n + int(0.7 * RATE), works.size if not gun["action"] else 0))
+        out = np.zeros(max(n + int(0.75 * RATE), works.size if not gun["action"] else 0))
         add(out, shot, 0)
-        roll = burst(rng, gun["tail"], gun["tail"] / 5, 70, 900, 0.03) + 0.4 * burst(rng, gun["tail"], gun["tail"] / 9, 700, 3200, 0.02)
-        add(out, roll, 0.02, 0.07)
-        for _ in range(4):
-            add(out, band(shot, None, rng.uniform(700, 1800)), rng.uniform(0.08, 0.30) * gun["tail"], rng.uniform(0.04, 0.11))
+        roll = burst(rng, gun["tail"], gun["tail"] / 5.0, 65, 850, 0.028)
+        add(out, roll, 0.018, 0.12)
+        add(out, burst(rng, gun["tail"] * 0.8, gun["tail"] / 8.5, 650, 2900, 0.018), 0.018, 0.042)
+        for frac, cutoff, gain in [(0.08, 2100, 0.12), (0.16, 1550, 0.085), (0.28, 1150, 0.065), (0.45, 820, 0.042)]:
+            add(out, band(shot, 140, cutoff), frac * gun["tail"], gain)
         add(out, works, 0)
-        save(f"guns/{name}_single", out, 0.78, fade=0.1)
-        inside = echo(rng, shot, 0.55 + 0.25 * gun["tail"], 5200, 1.0, 0.003)
+        if gun["shell"]:
+            shell_at = 0.46 if gun["action"] else 1.12
+            brass_bounces(rng, out, shell_at, bounces=3, pitch=gun["shell"], gain=0.095)
+        save(f"guns/{name}_single", out, 0.84, fade=0.12)
+        # Indoors: realistic concrete-room early reflections + tail, with echoing shell casing.
+        inside = convolve_room(rng, shot, seconds=0.95 + 0.30 * gun["tail"], high=5200, decay=0.28 + 0.03 * gun["tail"], wet=0.92)
+        inside = np.tanh(inside * 1.42) / np.tanh(1.42)
         full = np.zeros(max(inside.size, works.size if not gun["action"] else 0))
-        add(full, np.tanh(inside), 0)
-        add(full, works, 0, 1.2)
-        save(f"guns/{name}_room", full, 0.78, fade=0.1)
+        add(full, inside, 0)
+        add(full, works, 0, 1.15)
+        if gun["shell"]:
+            shell_dry = silence(max(1.6, full.size / RATE))
+            brass_bounces(rng, shell_dry, 0.46 if gun["action"] else 1.12, bounces=3, pitch=gun["shell"], gain=0.12)
+            shell_wet = convolve_room(rng, shell_dry, seconds=0.55, high=6500, decay=0.19, wet=0.55)
+            add(full, shell_wet, 0, 0.85)
+        save(f"guns/{name}_room", full, 0.84, fade=0.14)
 
 
 def dry_fires():
@@ -273,18 +385,24 @@ def reloads():
         out = silence(length)
         small = name in ("pistol", "glock")
         off, gone = (0.05, 0.12) if small else (0.10, 0.24)
-        add(out, cloth(rng, 0.25), 0.0, 0.10)
-        add(out, click(rng, tone * 1.3, 0.2, 0.010), off * length, 0.45)
-        add(out, slide(rng, (gone - off) * length, 700, 4000), off * length, 0.22)
-        add(out, cloth(rng, 0.16 * length), 0.30 * length, 0.20)
-        add(out, click(rng, tone * 0.7, 0.3, 0.008), 0.46 * length, 0.10)
-        add(out, slide(rng, 0.13 * length, 700, 4400), 0.645 * length, 0.24)
-        add(out, click(rng, tone * 0.8, 1.0, 0.020), 0.775 * length, 0.95)
-        add(out, click(rng, tone * 1.5, 0.1, 0.010), 0.775 * length + 0.018, 0.45)
+        add(out, cloth(rng, 0.25), 0.0, 0.13)
+        add(out, modal_click(rng, tone * 1.35, 0.25, 0.008), off * length, 0.48)
+        add(out, slide(rng, (gone - off) * length, 650, 3900), off * length, 0.26)
+        add(out, modal_ring(rng, 520 if not small else 780, [(1.0, 0.7, 0.05), (2.1, 0.3, 0.03)], 0.12), (off + 0.03) * length, 0.10)
+        add(out, cloth(rng, 0.18 * length), 0.29 * length, 0.24)
+        add(out, burst(rng, 0.08, 0.030, 1800, 6200, 0.012), 0.34 * length, 0.06)
+        add(out, modal_click(rng, tone * 0.72, 0.42, 0.010), 0.48 * length, 0.18)
+        add(out, slide(rng, 0.12 * length, 750, 4400), 0.64 * length, 0.27)
+        # Firm palm slap + solid metallic latch lock
+        add(out, sweep(0.08, 220, 75, 0.01, 0.022), 0.768 * length, 0.42)
+        add(out, modal_click(rng, tone * 0.85, 0.95, 0.022), 0.772 * length, 0.92)
+        add(out, modal_click(rng, tone * 1.45, 0.22, 0.009), 0.772 * length + 0.016, 0.48)
         for share, loud in bolt:
-            add(out, slide(rng, 0.05, 1200, 6000), share * length - 0.05, 0.14)
-            add(out, click(rng, tone, 0.8, 0.020), share * length, 0.8 * loud)
-        save(f"reloads/{name}_reload", out, 0.6)
+            add(out, slide(rng, 0.055, 1100, 5800), share * length - 0.055, 0.19)
+            add(out, modal_click(rng, tone * 1.05, 0.95, 0.022), share * length, 0.95 * loud)
+            add(out, modal_click(rng, tone * 1.55, 0.28, 0.011), share * length + 0.004, 0.40 * loud)
+        add(out, cloth(rng, 0.16), 0.92 * length, 0.10)
+        save(f"reloads/{name}_reload", out, 0.74)
     # The shotgun: four shells and a pump, as `shell_motion` moves the hand.
     rng, length = seeded("reload shotgun"), 3.2
     out = silence(length)
@@ -312,9 +430,9 @@ def splat(rng, seconds, weight, wet, bone):
 
 
 def impacts():
-    for name, weight, wet, bone in [("head", 0.7, 0.6, 1.0), ("torso", 1.2, 0.7, 0.1), ("arm", 0.6, 0.4, 0.5), ("leg", 0.9, 0.5, 0.4)]:
+    for name, weight, wet, bone in [("head", 1.05, 0.85, 1.25), ("torso", 1.2, 0.7, 0.1), ("arm", 0.6, 0.4, 0.5), ("leg", 0.9, 0.5, 0.4)]:
         for n in range(1, 4):
-            save(f"impacts/hit_{name}_{n:02}", splat(seeded(f"hit {name} {n}"), 0.45, weight, wet, bone), 0.8, fade=0.08)
+            save(f"impacts/hit_{name}_{n:02}", splat(seeded(f"hit {name} {n}"), 0.52 if name == "head" else 0.45, weight, wet, bone), 0.84 if name == "head" else 0.8, fade=0.08)
     for n in range(1, 8):
         rng = seeded(f"head_explode {n}")
         out = splat(rng, 1.1, 1.4, 1.2, 1.5)
@@ -326,12 +444,30 @@ def impacts():
             add(out, bubble(rng), at, rng.uniform(0.05, 0.15))
         save(f"impacts/head_explode_{n:02}", out, 0.9, fade=0.15)
     rng = seeded("concrete")
-    out = silence(0.5)
-    add(out, burst(rng, 0.1, 0.007, 1200, 9000), 0, 0.8)
-    add(out, sweep(0.1, 420, 160, 0.01, 0.018), 0, 0.7)
-    for _ in range(18):
-        add(out, burst(rng, 0.03, 0.004, 2000, 9000), rng.uniform(0.03, 0.35), rng.uniform(0.03, 0.15))
-    save("impacts/impact_concrete", out, 0.75, fade=0.08)
+    out = silence(0.65)
+    add(out, burst(rng, 0.045, 0.0045, 1400, 11500, 0.0001), 0.0, 0.95)
+    add(out, sweep(0.11, 480, 130, 0.012, 0.022), 0.0, 0.78)
+    add(out, burst(rng, 0.18, 0.024, 300, 2600, 0.001), 0.002, 0.42)
+    add(out, modal_ring(rng, 3850, [(1.0, 0.8, 0.018), (1.71, 0.5, 0.011)], 0.09), 0.003, 0.22)
+    for _ in range(26):
+        at = rng.uniform(0.025, 0.48)
+        g = rng.uniform(0.04, 0.18) * np.exp(-at * 2.5)
+        add(out, burst(rng, 0.028, rng.uniform(0.002, 0.006), 1700, 9600, 0.0003), at, g)
+    save("impacts/impact_concrete", out, 0.82, fade=0.08)
+    rng = seeded("metal ricochet")
+    out = silence(0.88)
+    clang_modes = [(1.0, 1.0, 0.11), (1.47, 0.72, 0.085), (2.19, 0.55, 0.065), (3.04, 0.35, 0.042), (4.32, 0.20, 0.028)]
+    add(out, modal_ring(rng, 980, clang_modes, 0.55), 0.0, 0.72)
+    add(out, burst(rng, 0.03, 0.003, 1800, 12000, 0.0001), 0.0, 0.85)
+    add(out, sweep(0.09, 360, 110, 0.01, 0.02), 0.0, 0.45)
+    rt = clock(0.68)
+    s = rt / rt[-1]
+    base_f = 3400.0 * (1.0 - 0.62 * (s**0.72))
+    wobble = 1.0 + 0.045 * np.sin(2.0 * np.pi * (48.0 - 24.0 * s) * rt)
+    rphase = 2.0 * np.pi * np.cumsum(base_f * wobble) / RATE
+    whine = (np.sin(rphase) + 0.30 * np.sin(2.0 * rphase) + 0.10 * np.sin(3.0 * rphase)) * np.minimum(rt / 0.012, 1.0) * np.exp(-rt / 0.22)
+    add(out, band(whine, 600, 7500), 0.012, 0.50)
+    save("impacts/impact_metal_ricochet", out, 0.82, fade=0.10)
     rng = seeded("dirt")
     out = silence(0.45)
     add(out, sweep(0.2, 150, 60, 0.02, 0.04), 0, 1.0)
@@ -567,10 +703,82 @@ def ambience():
     def hum(r):
         t = clock(length)
         # Whole hertz, so the tones meet themselves at the seam.
-        tones = sum(np.sin(2 * np.pi * f * t + r.uniform(0, 6)) / (k + 1) for k, f in enumerate((50, 100, 150, 201)))
-        return 0.25 * tones + looped(lambda n: level(band(r.normal(0, 1, n), 60, 380), 1.0), length)
+        tones = sum(np.sin(2 * np.pi * f * t + r.uniform(0, 6)) / (k + 1) for k, f in enumerate((50, 100, 150)))
+        air = looped(lambda n: level(band(r.normal(0, 1, n), 45, 290), 1.0), length)
+        vent = looped(lambda n: level(band(r.normal(0, 1, n), 240, 820), 1.0), length)
+        return 0.12 * tones + 0.65 * air + 0.18 * vent
 
-    loop("indoor_room", hum, 0.06)
+    indoor_two = np.stack([hum(seeded(f"indoor_room {ear}")) for ear in "LR"])
+    indoor_two = indoor_two + 0.42 * indoor_two[::-1]
+    rng_fx = seeded("indoor_room_fx")
+    # Subtle panned distant water drips and structural creaks wrapped seamlessly into the loop.
+    for at, pan, pitch in [(3.2, 0.25, 1180), (9.8, 0.78, 1340), (17.6, 0.35, 1060)]:
+        dt = clock(0.075)
+        f = pitch * (1.0 + 0.65 * (dt / dt[-1]) ** 0.7)
+        drip = np.sin(2.0 * np.pi * np.cumsum(f) / RATE) * np.exp(-dt / 0.018)
+        add(indoor_two[0], drip * (1.0 - pan), at, 0.45, wrap=True)
+        add(indoor_two[1], drip * pan, at, 0.45, wrap=True)
+        add(indoor_two[0], drip * (1.0 - pan), at + 0.21, 0.14, wrap=True)
+        add(indoor_two[1], drip * pan, at + 0.21, 0.14, wrap=True)
+    for at, pan, f0 in [(6.4, 0.72, 195.0), (14.8, 0.22, 152.0)]:
+        dur = 0.85
+        ct = clock(dur)
+        phase = np.cumsum(18.0 + 16.0 * np.sin(np.pi * ct / dur)) / RATE
+        pulses = np.where((phase % 1.0) < 0.08, 1.0, 0.0) * rng_fx.uniform(0.5, 1.0, ct.size)
+        creak = band(pulses, f0 * 0.8, f0 * 4.5) + 0.35 * band(rng_fx.normal(0, 1, ct.size), f0 * 1.4, f0 * 3.2) * (np.sin(np.pi * ct / dur) ** 1.5)
+        creak = peak(creak * np.sin(np.pi * ct / dur) ** 1.2, 1.0)
+        add(indoor_two[0], creak * (1.0 - pan), at, 0.38, wrap=True)
+        add(indoor_two[1], creak * pan, at, 0.38, wrap=True)
+    save("ambience/indoor_room", indoor_two, rms=0.07)
+
+    # Dark horror tension drone (16s seamless stereo loop).
+    drone_len = 16.0
+    def make_drone(r, side):
+        def inner(n):
+            t = np.arange(n) / RATE
+            det = -0.35 if side == 0 else 0.35
+            d1, a1 = 36.71, 55.0
+            sub = (
+                0.55 * np.sin(2 * np.pi * d1 * t + r.uniform(0, 6))
+                + 0.30 * np.sin(2 * np.pi * (d1 * 2 + det * 0.25) * t + r.uniform(0, 6))
+                + 0.28 * np.sin(2 * np.pi * (a1 + det * 0.18) * t + r.uniform(0, 6))
+                + 0.12 * np.sin(2 * np.pi * (d1 * 3 + det * 0.5) * t + r.uniform(0, 6))
+            )
+            swell = 0.5 + 0.5 * np.sin(2 * np.pi * (t / drone_len) + side * 1.1)
+            bow = level(band(r.normal(0, 1, n), 195, 420, 3), 1.0)
+            bow_hi = level(band(r.normal(0, 1, n), 580, 960, 3), 1.0)
+            wind_hiss = level(band(r.normal(0, 1, n), 85, 520), 1.0) * 0.18
+            return 0.72 * sub + 0.28 * bow * (0.35 + 0.65 * swell) + 0.10 * bow_hi * (swell**2) + wind_hiss
+        return looped(inner, drone_len)
+    drone_two = np.stack([make_drone(seeded(f"horror_drone {ear}"), c) for c, ear in enumerate("LR")])
+    drone_two = drone_two + 0.30 * drone_two[::-1]
+    drone_two = np.stack([band(np.tile(ch, 2), None, 2200)[ch.size :] for ch in drone_two])
+    save("ambience/horror_tension_drone", drone_two, rms=0.14)
+
+    # Night dread reveal sting (4.5s stereo one-shot).
+    rng = seeded("night dread sting")
+    dur = 3.2
+    t = clock(dur)
+    dry = np.zeros((2, t.size))
+    sub = sweep(dur, 118, 28, 0.22, 1.15)
+    slam = burst(rng, 0.45, 0.09, 60, 1400, 0.002)
+    add(dry[0], sub, 0, 0.95)
+    add(dry[1], sub, 0, 0.95)
+    add(dry[0], slam, 0, 0.55)
+    add(dry[1], slam, 0, 0.55)
+    for c in range(2):
+        r = seeded(f"sting ch {c}")
+        screech = np.zeros_like(t)
+        for f in (311.1, 329.6, 466.2, 659.3, 932.3):
+            ff = f * r.uniform(0.996, 1.004)
+            vibr = 1.0 + 0.008 * np.sin(2 * np.pi * r.uniform(3.2, 5.4) * t)
+            ph = 2 * np.pi * np.cumsum(ff * vibr) / RATE
+            screech += np.sin(ph) + 0.45 * np.sin(2 * ph) + 0.2 * np.sin(3 * ph)
+        env = np.minimum(t / 0.14, 1.0) * np.exp(-np.maximum(t - 0.14, 0.0) / 1.15)
+        dry[c] += peak(band(screech * env, 220, 4200), 0.65)
+    dry = np.tanh(dry * 1.4) / np.tanh(1.4)
+    wet = convolve_stereo_hall(rng, dry, seconds=1.6, decay=0.72, high=3200, wet=0.65)[:, : int(4.5 * RATE)]
+    save("ambience/night_dread_sting", wet, 0.86, fade=0.7)
 
     rng = seeded("crow")
     out = silence(2.6)
@@ -604,18 +812,122 @@ def ambience():
 
 
 def small_ones():
-    for name, base, second, top in [("click", 1500, None, 0.35), ("confirm", 1100, 0.075, 0.42), ("back", 800, None, 0.35)]:
-        rng = seeded(f"ui {name}")
-        out = silence(0.25)
-        add(out, click(rng, base, 0.5, 0.010), 0)
-        if second:
-            add(out, click(rng, base * 1.5, 0.4, 0.018), second, 0.9)
-        save(f"ui/ui_menu_{name}", out, top)
+    rng = seeded("ui click")
+    out = silence(0.22)
+    add(out, modal_click(rng, 1650, 0.38, 0.007), 0.01, 0.85)
+    add(out, sweep(0.04, 620, 290, 0.008, 0.010), 0.01, 0.25)
+    save("ui/ui_menu_click", out, 0.42)
+    rng = seeded("ui confirm")
+    out = silence(0.32)
+    add(out, modal_click(rng, 1320, 0.35, 0.008), 0.01, 0.72)
+    add(out, modal_ring(rng, 880, [(1.0, 0.6, 0.06), (1.5, 0.3, 0.04)], 0.16), 0.015, 0.26)
+    add(out, modal_click(rng, 1980, 0.25, 0.010), 0.082, 0.68)
+    add(out, modal_ring(rng, 1320, [(1.0, 0.65, 0.08), (1.5, 0.25, 0.05)], 0.20), 0.085, 0.30)
+    save("ui/ui_menu_confirm", out, 0.48)
+    rng = seeded("ui back")
+    out = silence(0.26)
+    add(out, modal_click(rng, 980, 0.45, 0.009), 0.01, 0.78)
+    add(out, sweep(0.09, 440, 190, 0.02, 0.028), 0.012, 0.35)
+    save("ui/ui_menu_back", out, 0.42)
     rng = seeded("flashlight")
     out = silence(0.16)
     add(out, click(rng, 2700, 0.25, 0.005), 0, 0.5)
     add(out, click(rng, 1900, 0.4, 0.008), 0.035, 1.0)
     save("player/flashlight_click", out, 0.4)
+
+
+def player_sounds():
+    # Dry concrete boot footsteps (two seeded variations)
+    for n in (1, 2):
+        rng = seeded(f"player step concrete {n}")
+        out = silence(0.42)
+        add(out, sweep(0.11, rng.uniform(145, 168), 52, 0.014, 0.022), 0.01, 0.85)
+        add(out, burst(rng, 0.09, 0.015, 220, 2600, 0.001), 0.01, 0.45)
+        add(out, burst(rng, 0.06, 0.011, 900, 5200, 0.002), 0.012, 0.20)
+        toe_at = rng.uniform(0.072, 0.088)
+        add(out, sweep(0.08, rng.uniform(170, 200), 68, 0.010, 0.016), toe_at, 0.42)
+        add(out, burst(rng, 0.07, 0.012, 320, 3400, 0.001), toe_at, 0.28)
+        for _ in range(8):
+            add(out, burst(rng, 0.018, 0.0025, 1800, 8200, 0.0005), rng.uniform(0.02, 0.16), rng.uniform(0.03, 0.09))
+        save(f"player/player_step_concrete_{n:02}", out, 0.72, fade=0.05)
+
+    # Dirt / gravel boot footsteps (two seeded variations)
+    for n in (1, 2):
+        rng = seeded(f"player step dirt {n}")
+        out = silence(0.48)
+        add(out, sweep(0.14, rng.uniform(124, 140), 48, 0.018, 0.030), 0.012, 0.85)
+        add(out, burst(rng, 0.14, 0.032, 160, 1700, 0.003), 0.012, 0.50)
+        add(out, sweep(0.10, rng.uniform(148, 166), 62, 0.012, 0.022), rng.uniform(0.088, 0.102), 0.45)
+        add(out, burst(rng, 0.16, 0.036, 550, 4200, 0.005), 0.075, 0.36)
+        for _ in range(34):
+            add(out, burst(rng, 0.022, rng.uniform(0.002, 0.006), rng.uniform(800, 2200), rng.uniform(3500, 8200), 0.0004), rng.uniform(0.01, 0.26), rng.uniform(0.06, 0.22))
+        save(f"player/player_step_dirt_{n:02}", out, 0.74, fade=0.06)
+
+    # Heavy exhausted breathing (4.0s seamless mono loop)
+    rng = seeded("player breath heavy")
+    out = silence(4.0)
+    for cycle in range(2):
+        base_t = cycle * 2.0
+        in_len = 0.72
+        ti = clock(in_len)
+        ni = rng.normal(0, 1, ti.size)
+        inhale = (
+            0.60 * level(band(ni, 480, 1450), 1.0)
+            + 0.45 * level(band(ni, 1650, 3200), 1.0)
+            + 0.18 * level(band(ni, 3400, 5600), 1.0)
+        )
+        in_env = (np.sin(np.pi * (ti / in_len)) ** 1.3) * (0.75 + 0.25 * (ti / in_len))
+        add(out, inhale * in_env * (1.0 + 0.10 * wander(rng, ti.size, 9.0)), base_t + 0.08, 0.72, wrap=True)
+        ex_len = 0.92
+        te = clock(ex_len)
+        ne = rng.normal(0, 1, te.size)
+        exhale = (
+            0.70 * level(band(ne, 290, 920), 1.0)
+            + 0.48 * level(band(ne, 1050, 2100), 1.0)
+            + 0.16 * level(band(ne, 2300, 4200), 1.0)
+        )
+        ex_env = np.minimum(te / 0.10, 1.0) * np.exp(-np.maximum(te - 0.10, 0.0) / 0.34) * np.minimum((ex_len - te) / 0.12, 1.0)
+        add(out, exhale * ex_env, base_t + 0.90, 0.88, wrap=True)
+    save("player/player_breath_heavy", out, rms=0.16)
+
+    # Low-HP heartbeat (2.8s seamless mono loop, 4 beats ~86 BPM)
+    rng = seeded("player heartbeat low hp")
+    out = silence(2.8)
+    for k in range(4):
+        at = k * 0.70 + 0.06
+        lub = sweep(0.18, 86, 36, 0.032, 0.055) + 0.25 * burst(rng, 0.18, 0.035, 35, 130, 0.006)
+        add(out, band(lub, 28, 175), at, 1.0, wrap=True)
+        dub = sweep(0.14, 104, 42, 0.026, 0.042) + 0.20 * burst(rng, 0.14, 0.028, 42, 155, 0.005)
+        add(out, band(dub, 30, 195), at + 0.19, 0.66, wrap=True)
+    save("player/player_heartbeat_low_hp", out, rms=0.22)
+
+    # Bodycam double-chirp beep
+    rng = seeded("bodycam beep record")
+    out = silence(0.36)
+    for at, freq, dur, gain in [(0.02, 2350.0, 0.068, 0.85), (0.125, 2960.0, 0.088, 0.95)]:
+        t = clock(dur)
+        env = np.minimum(t / 0.003, 1.0) * np.minimum((dur - t) / 0.008, 1.0)
+        add(out, (np.sin(2 * np.pi * freq * t) + 0.12 * np.sin(4 * np.pi * freq * t)) * env, at, gain)
+    add(out, modal_click(rng, 3200, 0.15, 0.005), 0.015, 0.15)
+    save("player/bodycam_beep_record", out, 0.58, fade=0.03)
+
+    # Tactical radio squelch & static
+    rng = seeded("radio squelch static")
+    out = silence(1.25)
+    add(out, modal_click(rng, 1850, 0.55, 0.008), 0.01, 0.72)
+    add(out, burst(rng, 0.09, 0.028, 420, 3800, 0.002), 0.04, 0.75)
+    st_len = 0.86
+    st_n = int(st_len * RATE)
+    t_st = clock(st_len)
+    static = level(band(rng.normal(0, 1, st_n), 380, 3150, 3), 0.24)
+    crackle = band(np.where(rng.random(st_n) > 0.9985, rng.uniform(-1, 1, st_n), 0.0), 500, 3400) * 1.4
+    carrier = 0.018 * np.sin(2 * np.pi * 1020.0 * t_st)
+    add(out, (static + crackle + carrier) * np.minimum(t_st / 0.02, 1.0) * np.minimum((st_len - t_st) / 0.02, 1.0), 0.09, 0.85)
+    t_rb = clock(0.055)
+    add(out, np.sin(2 * np.pi * 1480.0 * t_rb) * np.minimum(t_rb / 0.003, 1.0) * np.minimum((0.055 - t_rb) / 0.006, 1.0), 0.95, 0.34)
+    add(out, burst(rng, 0.14, 0.032, 650, 4200, 0.002), 1.005, 0.82)
+    add(out, modal_click(rng, 1420, 0.48, 0.009), 1.08, 0.55)
+    save("player/radio_squelch_static", out, 0.74, fade=0.04)
 
 
 def splashes():
@@ -697,12 +1009,12 @@ def run(part):
 
 
 def main():
-    parts = ["ambience", "female_voices", "male_voices", "gun_shots", "dry_fires", "reloads", "impacts", "bodies", "small_ones", "splashes", "special_zombies"]
+    parts = ["ambience", "female_voices", "male_voices", "gun_shots", "dry_fires", "reloads", "impacts", "bodies", "small_ones", "player_sounds", "splashes", "special_zombies"]
     # One clip per name and one seed per name, so the order the parts run in changes nothing.
     with ProcessPoolExecutor(4, max_tasks_per_child=1) as pool:
         made = sum(pool.map(run, parts))
     # Every sound the game asks for; brick, glass and music are made elsewhere.
-    assert made == 254, made
+    assert made == 265, made
     print(f"{made} clips in {OUT}")
 
 

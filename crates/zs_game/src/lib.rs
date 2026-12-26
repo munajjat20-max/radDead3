@@ -126,6 +126,7 @@ pub fn main() {
     .add_event::<GunSound>()
     .add_event::<ZombieShot>()
     .add_event::<SurfaceShot>()
+    .add_event::<shared::PlayerStep>()
     .init_resource::<SwayConfigRes>()
     .init_resource::<settings::Settings>()
     .init_resource::<credits::CreditsPage>()
@@ -246,6 +247,8 @@ pub fn main() {
                 audio::play_zombie_voices,
                 audio::play_hit_sounds,
                 extra_sounds::zombie_footsteps,
+                extra_sounds::player_footsteps,
+                extra_sounds::player_vitals_audio,
             )
                 .chain(),
         )
