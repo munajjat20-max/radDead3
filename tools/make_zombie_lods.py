@@ -99,7 +99,7 @@ class Whole:
     """Makes a mesh light without turning any part of it inside out, which the plain way does to
     fingers and torn edges."""
 
-    def __init__(self, faces, positions, looks, poses):
+    def __init__(self, faces, positions, looks, poses, pin=None):
         self.poses = poses
         # Points on one spot are one place: the picture's seams part them.
         self.place = np.unique(positions, axis=0, return_inverse=True)[1].reshape(-1)
@@ -107,6 +107,9 @@ class Whole:
         sized = (a != b) & (b != c) & (c != a)
         if sized.mean() < 0.996:  # a few without any size do no harm; many use up the budget
             faces = faces[sized]
+            if pin is not None:
+                pin = pin[sized]
+        self.pin = pin
         self.faces, self.positions, self.looks, self.normals = faces, positions, looks, looks[:, :3]
         self.own = {tuple(t) for t in np.sort(self.place[faces], 1).tolist()}
         # Which way round each point's piece of the picture lies.
@@ -236,7 +239,7 @@ class Whole:
         many ways, and the one that shows least of its insides is taken."""
         found, poses = [], self.poses
         for joint, bends, aim in [(j, b, most - less) for j in joints for b in ([], poses) for less in (0, 100, 200)]:
-            kept, self.poses = np.zeros(len(self.faces), bool), bends
+            kept, self.poses = (self.pin.copy() if self.pin is not None else np.zeros(len(self.faces), bool)), bends
             for _ in range(5):
                 again = bool(kept.any())
                 light = thin(self.faces[~kept], self.positions, self.looks, aim - int(kept.sum()), ERROR * 5 if again else ERROR, again, joint)
@@ -287,7 +290,23 @@ def lighten(gltf, blob, primitive, person, skin, **more):
         if person:
             poses, shares = bent(gltf, blob, kept)
             looks = np.ascontiguousarray(np.hstack([looks, shares]), np.float32)
-            light = Whole(indices, positions, looks, poses).light(PEOPLE_TRIANGLES, **more)
+            pin = None
+            if "joints" in more:
+                nodes, [rig] = gltf["nodes"], gltf["skins"]
+                jnames = [nodes[j]["name"].split(":")[-1] for j in rig["joints"]]
+                w = kept["WEIGHTS_0"].astype(float)
+                w /= w.sum(1, keepdims=True)
+                piv = -read(gltf, blob, rig["inverseBindMatrices"]).reshape(-1, 4, 4)[:, 3, :3].astype(float)
+                pin = np.zeros(len(indices), bool)
+                for side in ("Left", "Right"):
+                    for up, dn in (("UpLeg", "Leg"), ("Arm", "ForeArm")):
+                        iu, id_ = jnames.index(side + up), jnames.index(side + dn)
+                        wu = (w * (kept["JOINTS_0"] == iu)).sum(1)
+                        wd = (w * (kept["JOINTS_0"] == id_)).sum(1)
+                        jy = piv[id_, 1]
+                        pin |= (wu[indices].max(1) > 0.2) & (wd[indices].max(1) > 0.2) & (np.abs(positions[indices, 1] - jy).max(1) < 0.03)
+                print(f"PINNED {int(pin.sum())} knee/elbow seam tris")
+            light = Whole(indices, positions, looks, poses, pin=pin).light(PEOPLE_TRIANGLES, **more)
             skin[:] = positions, light
         else:
             light = thin(indices, positions, looks, int(indices.size * SHARE) // 3, ERROR)

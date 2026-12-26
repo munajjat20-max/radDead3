@@ -202,7 +202,7 @@ pub struct JointShape {
     last_out: Quat,
 }
 
-/// One animation graph per body, because the clip finds bones by name and each body names them differently.
+/// One animation graph per body, so each body drives its own idle clip independently.
 #[derive(Resource)]
 pub struct ZombieAnimations(Vec<(Handle<AnimationGraph>, AnimationNodeIndex)>);
 
