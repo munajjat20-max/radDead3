@@ -631,10 +631,10 @@ pub fn part_radii(body: usize) -> [f32; Part::COUNT] {
     [0.112, 0.101, 0.149, 0.070, 0.110, 0.050, 0.065, 0.060, 0.070, 0.059, 0.070, 0.072],
     // zombie_bloater: the belly (0.33) is set by hand, do not paste the printed 0.455 back. That wide, its
     // tube round the spine swallows the head, and hardly any shot at the head counts.
-    [0.201, 0.330, 0.211, 0.119, 0.110, 0.134, 0.134, 0.113, 0.070, 0.122, 0.109, 0.085],
+    [0.227, 0.330, 0.217, 0.119, 0.110, 0.134, 0.134, 0.112, 0.070, 0.118, 0.109, 0.085],
     // zombie_riot: the hips (0.154) are set by hand, do not paste the printed 0.210 back. That wide, they
     // cover the top of the thighs, and bare legs stop light bullets like armour.
-    [0.154, 0.197, 0.186, 0.090, 0.145, 0.050, 0.090, 0.065, 0.070, 0.091, 0.088, 0.081],
+    [0.154, 0.200, 0.192, 0.090, 0.145, 0.050, 0.091, 0.065, 0.070, 0.091, 0.088, 0.081],
     ];
     RADII[body.min(RADII.len() - 1)]
 }
