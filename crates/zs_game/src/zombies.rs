@@ -410,7 +410,7 @@ pub fn clean_corpses(
 
 /// Moves each zombie's body to where its brain says it is.
 pub fn place_zombies(
-    arena: Res<ArenaRes>,
+    _arena: Res<ArenaRes>,
     mut zombies: Query<(&ZombieBrain, &mut Transform, Option<&Corpse>)>,
 ) {
     let _span = crate::perf::span("place_zombies");

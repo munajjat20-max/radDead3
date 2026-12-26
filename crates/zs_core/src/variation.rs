@@ -236,24 +236,34 @@ impl Variant {
             Archetype::Berserker | Archetype::Crawler | Archetype::Riot => 0.0,
             _ => (unit(rng) - 0.75).max(0.0) * 1.2,
         };
+        let scale = scale * spread(rng, 0.05);
+        let mass = mass * spread(rng, 0.12);
+        let speed = speed * spread(rng, 0.12);
+        let lean = 0.04 + unit(rng) * 0.22;
+        let head_tilt = rng.signed() * 0.35;
+        let arm_raise = unit(rng);
+        let phase = unit(rng);
+        let tint = rng.signed();
+        let attack_seed = rng.next_u32();
+        let carriage = if (attack_seed as f64 / (u32::MAX as f64 + 1.0)) < UPRIGHT_SHARE as f64 {
+            Carriage::Upright
+        } else {
+            Carriage::Hunched
+        };
         Self {
             archetype,
             body,
-            scale: scale * spread(rng, 0.05),
-            mass: mass * spread(rng, 0.12),
-            speed: speed * spread(rng, 0.12),
-            lean: 0.04 + unit(rng) * 0.22,
-            head_tilt: rng.signed() * 0.35,
-            arm_raise: unit(rng),
+            scale,
+            mass,
+            speed,
+            lean,
+            head_tilt,
+            arm_raise,
             limp,
-            phase: unit(rng),
-            tint: rng.signed(),
-            attack_seed: rng.next_u32(),
-            carriage: if unit(rng) < UPRIGHT_SHARE {
-                Carriage::Upright
-            } else {
-                Carriage::Hunched
-            },
+            phase,
+            tint,
+            attack_seed,
+            carriage,
         }
     }
 

@@ -113,7 +113,7 @@ fn spawn_overlays(mut commands: Commands, mut materials: ResMut<Assets<DamageMat
 /// Lands each zombie's blows on the player.
 fn zombies_strike(
     config: Res<ZombieConfigRes>,
-    arena: Res<ArenaRes>,
+    _arena: Res<ArenaRes>,
     mut health: ResMut<PlayerHealthRes>,
     player: Single<&Player>,
     zombies: Query<(Entity, &ZombieBrain, &ZombieVariant)>,

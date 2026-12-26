@@ -233,20 +233,20 @@ fn shamble(time: f32, bone: usize, carriage: Carriage) -> [f32; 3] {
     };
     let degrees = if carriage == Carriage::Upright {
         match bone {
-            1 => [1.5 + 1.0 * breathe, 0.0, 1.5 * p.sin()],
-            2 => [1.0, 2.0 * p.sin(), 0.0],
+            1 => [-2.0 + 1.0 * breathe, 0.0, 1.5 * p.sin()],
+            2 => [-1.5, 2.0 * p.sin(), 0.0],
             _ => match id.joint {
-                Joint::Hips => [1.0, 2.5 * p.sin(), 0.0],
-                Joint::Chest => [0.5 - 1.0 * breathe, 0.0, 0.0],
-                Joint::Neck => [1.0, -3.0 * jerk(), 2.0 * p.sin()],
+                Joint::Hips => [6.0, 3.0 * p.sin(), 0.0],
+                Joint::Chest => [-1.0 - 1.0 * breathe, 0.0, 0.0],
+                Joint::Neck => [0.5, -3.0 * jerk(), 2.0 * p.sin()],
                 Joint::Head => [-2.0 + 2.0 * jerk(), 8.0 * jerk() + 3.0 * p.sin(), 3.0 * jerk()],
                 Joint::Shoulder => [0.0, -3.0 * sign, 2.0 * sign],
-                Joint::UpperArm => [-5.0 - 3.0 * sway, 0.0, -4.0 * sign],
-                Joint::Forearm => [-10.0 - 4.0 * sway, -5.0 * sign, 0.0],
+                Joint::UpperArm => [-14.0 - 3.0 * sway, 0.0, -4.0 * sign],
+                Joint::Forearm => [-14.0 - 4.0 * sway, -5.0 * sign, 0.0],
                 Joint::Hand => [5.0 + 4.0 * sway, 0.0, 0.0],
-                Joint::Thigh => [-6.0, 0.0, 2.0 * sign],
-                Joint::Calf => [10.0, 0.0, 0.0],
-                Joint::Foot => [-5.0, 4.0 * sign, 0.0],
+                Joint::Thigh => [-13.0, 0.0, 2.0 * sign],
+                Joint::Calf => [19.0, 0.0, 0.0],
+                Joint::Foot => [-12.0, 8.0 * sign, 0.0],
                 _ => [0.0; 3],
             },
         }
@@ -280,7 +280,11 @@ fn strike(variant: &Variant, style: AttackStyle, phase: f32) -> Shape {
             return Quat::IDENTITY;
         }
         let id = WALKER.bones[i].id;
-        let (clip, own, swing) = (shamble(0.0, i, variant.carriage), personality_offset(variant, id), swing_offset(variant, style, phase, id));
+        let (clip, own, swing) = (
+            shamble(0.0, i, Carriage::Hunched),
+            personality_offset(&Variant { carriage: Carriage::Hunched, ..*variant }, id),
+            swing_offset(variant, style, phase, id),
+        );
         let add = limit(id).scaled(LOOSENESS).clamp(std::array::from_fn(|k| own[k] + swing[k]));
         euler(std::array::from_fn(|k| clip[k] + add[k]))
     });
@@ -561,8 +565,8 @@ impl Figure {
             }
             let id = WALKER.bones[i].id;
             let mut turn = shamble(self.motion.time(), i, variant.carriage);
-            // A blow is one clean movement: the swaying stops, so it lands when it should.
-            for (now, still) in turn.iter_mut().zip(shamble(0.0, i, variant.carriage)) {
+            // A blow is authored on the hunched lunge: blend smoothly toward it as the swing comes in.
+            for (now, still) in turn.iter_mut().zip(shamble(0.0, i, Carriage::Hunched)) {
                 *now += (still - *now) * on;
             }
             if let Some((walk, much)) = self.motion.leg(id) {
@@ -570,7 +574,9 @@ impl Figure {
                     *now += (walk - *now) * much * off;
                 }
             }
-            let mut add = personality_offset(variant, id);
+            let own_now = personality_offset(variant, id);
+            let own_attack = personality_offset(&Variant { carriage: Carriage::Hunched, ..*variant }, id);
+            let mut add: [f32; 3] = std::array::from_fn(|k| own_now[k] + (own_attack[k] - own_now[k]) * on);
             for (total, extra) in add.iter_mut().zip(self.motion.offset(variant, id)) {
                 *total += extra * off;
             }

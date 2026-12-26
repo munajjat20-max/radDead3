@@ -227,11 +227,11 @@ fn crawl(
     driving: Res<Driving>,
     mut health: ResMut<PlayerHealthRes>,
     player: Single<(&Player, &Transform)>,
-    mut crawlers: Query<(&ZombieBrain, &mut Crawler)>,
+    mut crawlers: Query<(&ZombieBrain, &ZombieVariant, &mut Crawler)>,
 ) {
     let dt = time.delta_secs().min(MAX_STEP_SECONDS);
     let (you, feet) = (player.0.body.position, player.1.translation.y);
-    for (brain, mut crawler) in &mut crawlers {
+    for (brain, variant, mut crawler) in &mut crawlers {
         let zombie = &brain.0;
         let grabbing = zombie.state == ZombieState::Attack && !zombie.is_dead() && !zombie.is_reeling();
         let now = if grabbing { zombie.state_time() } else { 0.0 };

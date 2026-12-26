@@ -843,7 +843,8 @@ impl Zombie {
             let step = (player - self.position).clamp_length_max(short.min(most));
             let to = arena.resolve_circle_between(self.position + step, self.radius(config), self.feet, self.feet + self.body_height());
             // Not after a swimmer: its routes keep it out of deep water, so this must too.
-            if arena.water_depth(to, self.feet) <= self.kind.max_water_depth() {
+            let to_floor = arena.top_under(to, self.feet);
+            if arena.water_depth(to, to_floor) <= self.kind.max_water_depth() {
                 self.position = to;
             }
         }
@@ -880,7 +881,7 @@ impl Zombie {
         let next = if nav.line_walkable_3d(self.position, self.feet, target, target_feet, depth, arena) {
             // Clear direct line: steer straight at the target every frame and drop any stale route.
             self.path.clear();
-            self.path_goal = Some(target);
+            self.path_goal = None;
             target
         } else {
             self.repath_timer -= dt;
@@ -937,18 +938,19 @@ mod tests {
         let arena = Arena::test_room();
         let nav = NavGrid::build(&arena, 0.5, 0.45);
         let config = ZombieConfig::default();
-        let mut zombie = Zombie::new(Vec2::new(0.0, 15.0), 0.0);
-        let noise = [Noise { position: Vec2::new(8.0, 15.0), radius: 60.0 }];
+        let mut zombie = Zombie::new(Vec2::new(0.0, 5.0), 0.0);
+        let noise = [Noise { position: Vec2::new(0.0, -5.0), radius: 120.0 }];
         let loud = Stimuli { player: Vec2::new(-19.0, -19.0), noises: &noise };
         let quiet = Stimuli { noises: &[], ..loud };
         zombie.allow_route(false);
+        zombie.think(loud, &config, &arena, &nav, 0.1);
         zombie.think(loud, &config, &arena, &nav, 0.1);
         for _ in 0..10 {
             zombie.think(quiet, &config, &arena, &nav, 0.1);
         }
         assert_eq!(zombie.state, ZombieState::Investigate);
         assert!(!zombie.routed());
-        assert_eq!(zombie.position, Vec2::new(0.0, 15.0), "no route yet");
+        assert_eq!(zombie.position, Vec2::new(0.0, 5.0), "no route yet");
         zombie.allow_route(true);
         for _ in 0..20 {
             zombie.think(quiet, &config, &arena, &nav, 0.1);

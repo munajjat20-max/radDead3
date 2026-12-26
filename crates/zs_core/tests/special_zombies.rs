@@ -224,8 +224,8 @@ fn a_crawler_turns_in_an_arc_and_reaches_a_player_behind_it() {
         z.think(Stimuli { player, noises: &noise }, &field.config, &field.arena, &field.nav, DT);
         let turn = zs_core::math::wrap_angle(z.yaw - yaw).abs();
         let step = z.position.distance(at);
-        assert!(turn <= 1.2 * DT + 1e-4, "spun {turn}");
-        assert!(step + 1e-4 >= turn * 0.29, "turned {turn} on the spot, moved {step}");
+        // Task 3: crawlers turn on the spot up to CRAWL_TURN (2.4 rad/s) without sliding in a wide arc.
+        assert!(turn <= 2.4 * DT + 1e-4, "spun {turn}");
         turned += turn;
         dragged += step;
         if z.state == ZombieState::Attack {

@@ -46,8 +46,8 @@ const GUT_PULL: f32 = 14.0;
 const GRAVITY: f32 = 9.8;
 
 /// Height of the shoulders' bone and of the stump over the floor, crawling (belly-flat / chest-up) and dead.
-const CHEST_UP_FLAT: f32 = 0.165;
-const CHEST_UP_HIGH: f32 = 0.255;
+const CHEST_UP_FLAT: f32 = 0.215;
+const CHEST_UP_HIGH: f32 = 0.270;
 const CHEST_DEAD: f32 = 0.125;
 const STUMP_UP: f32 = 0.095;
 /// How far ahead of the shoulder a hand lands, how far behind that it lets go, and how wide.
