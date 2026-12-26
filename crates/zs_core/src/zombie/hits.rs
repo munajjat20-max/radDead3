@@ -46,15 +46,14 @@ impl Zombie {
         })
     }
 
-    /// A round from a gun of `class` lands. Like [`Zombie::take_hit`], but armour has its say
-    /// first; the second value is true when the armour stopped the round.
-    pub fn take_shot(&mut self, mut hit: Hit, class: WeaponClass) -> (HitReport, bool) {
+    /// A round from a gun of `class` lands on a specific [`BodyPart`].
+    pub fn take_part_shot(&mut self, mut hit: Hit, part: BodyPart, class: WeaponClass) -> (HitReport, bool) {
         let armour = armour(self.kind, hit.zone, class);
         if let Some(armour) = armour {
             hit.damage *= armour.damage;
             hit.impact *= armour.impact;
         }
-        (self.take_hit(hit), armour.is_some_and(|a| a.stopped))
+        (self.take_part_hit(hit, part), armour.is_some_and(|a| a.stopped))
     }
 
     /// Where the body is: up, going over, down or getting up.
@@ -149,19 +148,43 @@ impl Zombie {
         &self.reactions
     }
 
-    /// How much of its speed the zombie keeps, from 0.4 (a crippled leg) up to 1.
+    /// How much of its speed the zombie keeps, from crippled legs or lost limbs.
     pub fn mobility(&self) -> f32 {
         let worst = self.wounds[Zone::LegLeft.index()].max(self.wounds[Zone::LegRight.index()]);
-        1.0 - (1.0 - CRIPPLED_SPEED) * leg_limp(worst)
+        (1.0 - (1.0 - CRIPPLED_SPEED) * leg_limp(worst)) * self.limbs.speed_scale()
     }
 
-    /// A bullet lands on the zombie.
-    ///
-    /// Takes health by the zone's multiplier, builds stagger by the gun's impact (a heavy zombie
-    /// shrugs more off), reels or floors the zombie once the stagger passes a threshold, plays a
-    /// flinch over the animation, and turns the zombie toward the shooter. The last of its health
-    /// leaves it dead on the floor.
+    /// A round from a gun of `class` lands. Delegates to [`Zombie::take_part_shot`].
+    pub fn take_shot(&mut self, hit: Hit, class: WeaponClass) -> (HitReport, bool) {
+        let part = match hit.zone {
+            Zone::Head => BodyPart::Head,
+            Zone::Chest => BodyPart::Chest,
+            Zone::Belly => BodyPart::Stomach,
+            Zone::ArmLeft => BodyPart::UpperArm(crate::hit::Limb::Left),
+            Zone::ArmRight => BodyPart::UpperArm(crate::hit::Limb::Right),
+            Zone::LegLeft => BodyPart::Thigh(crate::hit::Limb::Left),
+            Zone::LegRight => BodyPart::Thigh(crate::hit::Limb::Right),
+        };
+        self.take_part_shot(hit, part, class)
+    }
+
+    /// A bullet lands on the zombie (maps `hit.zone` to a default [`BodyPart`]).
     pub fn take_hit(&mut self, hit: Hit) -> HitReport {
+        let part = match hit.zone {
+            Zone::Head => BodyPart::Head,
+            Zone::Chest => BodyPart::Chest,
+            Zone::Belly => BodyPart::Stomach,
+            Zone::ArmLeft => BodyPart::UpperArm(crate::hit::Limb::Left),
+            Zone::ArmRight => BodyPart::UpperArm(crate::hit::Limb::Right),
+            Zone::LegLeft => BodyPart::Thigh(crate::hit::Limb::Left),
+            Zone::LegRight => BodyPart::Thigh(crate::hit::Limb::Right),
+        };
+        self.take_part_hit(hit, part)
+    }
+
+    /// A bullet lands on a specific [`BodyPart`]: applies damage, directional hit spring,
+    /// limb severing when damage passes the part's threshold, stagger, and death.
+    pub fn take_part_hit(&mut self, hit: Hit, part: BodyPart) -> HitReport {
         let mut report = HitReport::default();
         if self.dead {
             return report;
@@ -170,6 +193,7 @@ impl Zombie {
         report.damage = (hit.damage * zone.damage_multiplier()).max(0.0);
         self.health -= report.damage;
         self.wounds[zone.index()] += report.damage;
+        self.part_damage[part.index()] += report.damage;
         let standing = !self.is_down();
         if matches!(self.state, ZombieState::Chase | ZombieState::Attack) {
             self.last_known = Some(hit.shooter);
@@ -178,6 +202,18 @@ impl Zombie {
             self.get_confused(hit.shooter);
         }
         let push = hit.direction.normalized_or_zero();
+        self.hit_springs.impulse(part, self.yaw, push, (hit.impact * 0.4).clamp(0.2, 2.0));
+        // Task 6: sever limb once part damage reaches its threshold.
+        if let Some(limit) = crate::dismember::threshold(part)
+            && self.part_damage[part.index()] >= limit
+            && !self.limbs.is_lost(part)
+        {
+            let before_crawl = self.limbs.crawls();
+            if self.limbs.sever(part) && self.limbs.crawls() && !before_crawl && standing {
+                self.knock_down(push, (hit.impact * 0.5).clamp(0.8, 3.0));
+                report.knocked_down = true;
+            }
+        }
         if self.health <= 0.0 {
             self.health = 0.0;
             self.dead = true;

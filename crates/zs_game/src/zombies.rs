@@ -276,9 +276,21 @@ pub fn think_zombies(
     let mut config = config.0;
     config.sight_range *= player.stance.visibility();
     let mut routes = 0;
-    for mut brain in &mut zombies {
+    static FAR_TICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let tick = FAR_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    for (i, mut brain) in zombies.iter_mut().enumerate() {
+        // Task 8: beyond 40 m, think 5 times a second (every 5th frame) instead of every frame.
+        let far = brain.0.position.distance(player.body.position) > 40.0;
+        let step_dt = if far {
+            if (tick as usize + i) % 5 != 0 {
+                continue;
+            }
+            (dt * 5.0).min(0.2)
+        } else {
+            dt
+        };
         brain.0.allow_route(routes < ROUTES_PER_FRAME);
-        brain.0.think_at(stimuli, player.body.height(), &config, &arena.0, &nav.0, dt);
+        brain.0.think_at(stimuli, player.body.height(), &config, &arena.0, &nav.0, step_dt);
         routes += usize::from(brain.0.routed());
     }
 }

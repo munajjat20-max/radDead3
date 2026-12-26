@@ -8,7 +8,8 @@ pub use hits::{FALL_SECONDS, GET_UP_SECONDS, KNOCKDOWN_AT, REEL_AT};
 
 use crate::arena::Arena;
 use crate::attack::step_in_to;
-use crate::hit::{Hit, HitReport, MAX_REACTIONS, Reaction, STYLES, Zone, leg_limp};
+use crate::dismember::Limbs;
+use crate::hit::{BodyPart, Hit, HitReport, HitSprings, MAX_REACTIONS, Reaction, STYLES, Zone, leg_limp};
 use crate::math::{Vec2, approach_angle, forward, wrap_angle, yaw_toward};
 use crate::movement::Noise;
 use crate::nav::NavGrid;
@@ -200,6 +201,15 @@ pub struct Zombie {
     stagger: f32,
     /// Damage each zone has taken, for lasting wounds.
     wounds: [f32; Zone::COUNT],
+    /// Damage each of the 17 body parts has taken, for losing limbs.
+    part_damage: [f32; BodyPart::COUNT],
+    /// Severed limbs and extremities (12-bit mask + bleed-out timer).
+    limbs: Limbs,
+    /// Per-bone damped angular hit springs (20 bones, zero allocations).
+    hit_springs: HitSprings,
+    /// Stuck recovery tracking (replan after 1.5 s with < 0.15 m progress).
+    stuck_pos: Vec2,
+    stuck_time: f32,
     /// Hits on each zone lately, and seconds since the last one.
     zone_hits: [(u32, f32); Zone::COUNT],
     /// Flinches in progress.
@@ -267,6 +277,11 @@ impl Zombie {
             stumble: Vec2::new(0.0, 0.0),
             stagger: 0.0,
             wounds: [0.0; Zone::COUNT],
+            part_damage: [0.0; BodyPart::COUNT],
+            limbs: Limbs::default(),
+            hit_springs: HitSprings::default(),
+            stuck_pos: position,
+            stuck_time: 0.0,
             zone_hits: [(0, 0.0); Zone::COUNT],
             reactions: Vec::new(),
             dead: false,
@@ -317,7 +332,17 @@ impl Zombie {
 
     /// How near the player must be for it to attack, in metres.
     pub fn attack_range(&self, config: &ZombieConfig) -> f32 {
-        config.attack_range * self.kind.reach()
+        config.attack_range * self.kind.reach() * self.limbs.reach_scale()
+    }
+
+    /// Which limbs have been shot off.
+    pub fn limbs(&self) -> &Limbs {
+        &self.limbs
+    }
+
+    /// Current angular hit spring offsets.
+    pub fn hit_springs(&self) -> &HitSprings {
+        &self.hit_springs
     }
 
     /// The screamer's scream.
@@ -545,6 +570,11 @@ impl Zombie {
             self.feet_ready = true;
         }
         self.tick_hits(dt);
+        self.hit_springs.tick(dt);
+        if !self.dead && self.limbs.tick_bleed(dt) {
+            self.dead = true;
+            self.health = 0.0;
+        }
         self.confused = (self.confused - dt).max(0.0);
         self.scream.tick(dt);
         if let Some(swollen) = &mut self.swelling {
@@ -813,7 +843,7 @@ impl Zombie {
     }
 
     fn search(&mut self, config: &ZombieConfig, dt: f32) {
-        // Sweep left for two seconds, then right, like looking around a corner.
+        // Sweep left/right while checking around the last known spot.
         let sweep = if (self.state_time / 2.0) as u32 % 2 == 0 {
             1.0
         } else {
@@ -877,7 +907,11 @@ impl Zombie {
         nav: &NavGrid,
         dt: f32,
     ) {
-        let depth = self.kind.max_water_depth();
+        let depth = if self.limbs.crawls() {
+            crate::nav::CRAWL_DEPTH
+        } else {
+            self.kind.max_water_depth()
+        };
         let next = if nav.line_walkable_3d(self.position, self.feet, target, target_feet, depth, arena) {
             // Clear direct line: steer straight at the target every frame and drop any stale route.
             self.path.clear();
@@ -920,12 +954,26 @@ impl Zombie {
         let dist = (speed * self.speed_scale * self.mobility() * align * dt)
             .min(self.position.distance(next));
         let step = forward(self.yaw) * dist;
+        let before = self.position;
         self.position = arena.resolve_circle_between(
             self.position + step,
             self.radius(config),
             self.feet,
             self.feet + self.body_height(),
         );
+        // Task 8 stuck recovery: if barely moving for 1.5 s while trying to walk, force a fresh route.
+        if self.position.distance(self.stuck_pos) < 0.15 && dist > 1e-4 {
+            self.stuck_time += dt;
+            if self.stuck_time >= 1.5 {
+                self.path.clear();
+                self.repath_timer = 0.0;
+                self.stuck_time = 0.0;
+                self.stuck_pos = self.position;
+            }
+        } else if self.position.distance(before) > 0.002 {
+            self.stuck_pos = self.position;
+            self.stuck_time = 0.0;
+        }
     }
 }
 

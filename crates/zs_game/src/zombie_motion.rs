@@ -125,11 +125,13 @@ pub fn pose(
     player: Single<&Player>,
     mut zombies: Query<(&ZombieBrain, &ZombieVariant, &Visibility, &mut ZombieMotion)>,
     mut transforms: Query<&mut Transform>,
+    mut frame: Local<u32>,
 ) {
     let _span = crate::perf::span("zombie_motion");
     if !shaping.0 {
         return;
     }
+    *frame = frame.wrapping_add(1);
     // A menu stops the game, but the clips still write their bones: the pose is shown over them.
     let dt = if settings::playing(screen) { time.delta_secs().min(MAX_STEP_SECONDS) } else { 0.0 };
     let scoped = player.aim.blend() > 0.02 && matches!(player.armory.equipped(), Held::Gun(kind) if kind.class().scoped());
@@ -145,21 +147,31 @@ pub fn pose(
             continue;
         }
         let near = scoped || brain.0.position.distance(player.body.position) < NEAR;
+        // Task 8: beyond 26 m, update bone poses every second frame (when not scoped).
+        if !near && (*frame + (brain.0.position.x.to_bits() & 1)) & 1 == 1 {
+            continue;
+        }
         let floor = |at: Ground| arena.0.top_under(at, z_feet);
         motion.figure.update(&doing, &variant.0, &floor, near, dt);
         let Some(shape) = motion.figure.shape() else {
             continue;
         };
         let globals = shape.globals().map(|bone| (Quat::from_array(bone.rotation.to_array()), Vec3::from_array(bone.position.to_array())));
-        for (bone, (turn, at)) in motion.bones.iter().zip(globals) {
+        let limbs = brain.0.limbs();
+        for (i, (bone, (turn, at))) in motion.bones.iter().zip(globals).enumerate() {
             let Some(bone) = bone else {
                 continue;
             };
             let Ok(mut transform) = transforms.get_mut(bone.entity) else {
                 continue;
             };
-            let above = bone.above.map_or(Quat::IDENTITY, |i| globals[i].0.inverse());
+            let above = bone.above.map_or(Quat::IDENTITY, |p| globals[p].0.inverse());
             transform.rotation = (bone.from_parent * above * turn * bone.rest).normalize();
+            transform.scale = if limbs.is_bone_hidden(WALKER.bones[i].name) {
+                Vec3::ZERO
+            } else {
+                Vec3::ONE
+            };
             if let Some(place) = &bone.place {
                 transform.translation = place.transform_point3(at);
             }

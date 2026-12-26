@@ -572,6 +572,66 @@ pub enum Limb {
 }
 
 impl BodyPart {
+    /// Total number of distinct body parts.
+    pub const COUNT: usize = 17;
+
+    /// All 17 body parts in stable index order.
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::Head,
+        Self::Neck,
+        Self::Chest,
+        Self::Stomach,
+        Self::Pelvis,
+        Self::UpperArm(Limb::Left),
+        Self::UpperArm(Limb::Right),
+        Self::Forearm(Limb::Left),
+        Self::Forearm(Limb::Right),
+        Self::Hand(Limb::Left),
+        Self::Hand(Limb::Right),
+        Self::Thigh(Limb::Left),
+        Self::Thigh(Limb::Right),
+        Self::Shin(Limb::Left),
+        Self::Shin(Limb::Right),
+        Self::Foot(Limb::Left),
+        Self::Foot(Limb::Right),
+    ];
+
+    /// Index in [`BodyPart::ALL`].
+    pub fn index(self) -> usize {
+        match self {
+            Self::Head => 0,
+            Self::Neck => 1,
+            Self::Chest => 2,
+            Self::Stomach => 3,
+            Self::Pelvis => 4,
+            Self::UpperArm(Limb::Left) => 5,
+            Self::UpperArm(Limb::Right) => 6,
+            Self::Forearm(Limb::Left) => 7,
+            Self::Forearm(Limb::Right) => 8,
+            Self::Hand(Limb::Left) => 9,
+            Self::Hand(Limb::Right) => 10,
+            Self::Thigh(Limb::Left) => 11,
+            Self::Thigh(Limb::Right) => 12,
+            Self::Shin(Limb::Left) => 13,
+            Self::Shin(Limb::Right) => 14,
+            Self::Foot(Limb::Left) => 15,
+            Self::Foot(Limb::Right) => 16,
+        }
+    }
+
+    /// Maps a body part to its damage [`Zone`].
+    pub fn zone(self) -> Zone {
+        match self {
+            Self::Head | Self::Neck => Zone::Head,
+            Self::Chest => Zone::Chest,
+            Self::Stomach | Self::Pelvis => Zone::Belly,
+            Self::UpperArm(Limb::Left) | Self::Forearm(Limb::Left) | Self::Hand(Limb::Left) => Zone::ArmLeft,
+            Self::UpperArm(Limb::Right) | Self::Forearm(Limb::Right) | Self::Hand(Limb::Right) => Zone::ArmRight,
+            Self::Thigh(Limb::Left) | Self::Shin(Limb::Left) | Self::Foot(Limb::Left) => Zone::LegLeft,
+            Self::Thigh(Limb::Right) | Self::Shin(Limb::Right) | Self::Foot(Limb::Right) => Zone::LegRight,
+        }
+    }
+
     /// The place that feels a hit on `part` of `side`. The shoulder moves with the upper arm.
     pub fn of(part: Part, side: Side) -> Self {
         let limb = if side == Side::Left { Limb::Left } else { Limb::Right };
@@ -588,6 +648,145 @@ impl BodyPart {
             Part::Calf => Self::Shin(limb),
             Part::Foot => Self::Foot(limb),
         }
+    }
+
+    /// Bone index in `WALKER.bones` (0..20) that corresponds directly to this body part.
+    pub fn bone_index(self) -> usize {
+        match self {
+            Self::Pelvis => 0,
+            Self::Stomach => 1,
+            Self::Chest => 3,
+            Self::Neck => 4,
+            Self::Head => 5,
+            Self::UpperArm(Limb::Left) => 7,
+            Self::Forearm(Limb::Left) => 8,
+            Self::Hand(Limb::Left) => 9,
+            Self::UpperArm(Limb::Right) => 11,
+            Self::Forearm(Limb::Right) => 12,
+            Self::Hand(Limb::Right) => 13,
+            Self::Thigh(Limb::Left) => 14,
+            Self::Shin(Limb::Left) => 15,
+            Self::Foot(Limb::Left) => 16,
+            Self::Thigh(Limb::Right) => 17,
+            Self::Shin(Limb::Right) => 18,
+            Self::Foot(Limb::Right) => 19,
+        }
+    }
+}
+
+/// Event emitted when a bullet hits one of the 17 body parts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitTaken {
+    pub part: BodyPart,
+    pub point: [f32; 3],
+    pub direction: [f32; 3],
+    pub impact: f32,
+    pub damage: f32,
+}
+
+/// Event emitted when a limb or extremity is shot off.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LimbLost {
+    pub part: BodyPart,
+    pub direction: [f32; 3],
+    pub impact: f32,
+}
+
+/// Event emitted when a zombie is knocked to the ground.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KnockedDown {
+    pub direction: [f32; 3],
+    pub impact: f32,
+}
+
+/// Event emitted when a zombie dies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Died {
+    pub part: BodyPart,
+    pub direction: [f32; 3],
+    pub impact: f32,
+}
+
+/// Critically damped angular spring per body bone (20 bones x 3 axes, zero heap allocations).
+/// A hit pushes the struck bone strongest and attenuates cleanly to adjacent bones.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitSprings {
+    angle: [[f32; 3]; 20],
+    vel: [[f32; 3]; 20],
+}
+
+impl Default for HitSprings {
+    fn default() -> Self {
+        Self {
+            angle: [[0.0; 3]; 20],
+            vel: [[0.0; 3]; 20],
+        }
+    }
+}
+
+impl HitSprings {
+    /// Applies a directional hit impulse to `part`, with gentle falloff into connected bones.
+    pub fn impulse(&mut self, part: BodyPart, yaw: f32, direction: Vec2, strength: f32) {
+        let dir = direction.normalized_or_zero();
+        let ahead = forward(yaw);
+        let left = right(yaw) * -1.0;
+        let along = dir.dot(ahead);
+        let across = dir.dot(left);
+        let s = strength.clamp(0.1, 2.5);
+        let primary = part.bone_index();
+        let kick = [1.0 * s * along.max(0.25) * if along < 0.0 { -1.0 } else { 1.0 }, 0.35 * s * across, -0.5 * s * across];
+        for (idx, scale) in self.chain_for(primary, part) {
+            for k in 0..3 {
+                self.vel[idx][k] += kick[k] * 10.0 * scale;
+            }
+        }
+    }
+
+    fn chain_for(&self, primary: usize, part: BodyPart) -> [(usize, f32); 3] {
+        // Hand hits barely move the chest (< 2°).
+        match part {
+            BodyPart::Hand(Limb::Left) => [(primary, 1.0), (8, 0.35), (3, 0.02)],
+            BodyPart::Hand(Limb::Right) => [(primary, 1.0), (12, 0.35), (3, 0.02)],
+            BodyPart::Forearm(Limb::Left) => [(primary, 1.0), (7, 0.35), (3, 0.08)],
+            BodyPart::Forearm(Limb::Right) => [(primary, 1.0), (11, 0.35), (3, 0.08)],
+            BodyPart::UpperArm(Limb::Left) => [(primary, 1.0), (6, 0.35), (3, 0.14)],
+            BodyPart::UpperArm(Limb::Right) => [(primary, 1.0), (10, 0.35), (3, 0.14)],
+            BodyPart::Head => [(primary, 1.0), (4, 0.35), (3, 0.12)],
+            BodyPart::Neck => [(primary, 1.0), (5, 0.35), (3, 0.12)],
+            BodyPart::Chest => [(primary, 1.0), (2, 0.35), (4, 0.12)],
+            BodyPart::Stomach => [(primary, 1.0), (2, 0.35), (0, 0.12)],
+            BodyPart::Pelvis => [(primary, 1.0), (1, 0.35), (14, 0.12)],
+            BodyPart::Thigh(Limb::Left) => [(primary, 1.0), (15, 0.35), (0, 0.12)],
+            BodyPart::Shin(Limb::Left) => [(primary, 1.0), (14, 0.35), (16, 0.12)],
+            BodyPart::Foot(Limb::Left) => [(primary, 1.0), (15, 0.35), (14, 0.08)],
+            BodyPart::Thigh(Limb::Right) => [(primary, 1.0), (18, 0.35), (0, 0.12)],
+            BodyPart::Shin(Limb::Right) => [(primary, 1.0), (17, 0.35), (19, 0.12)],
+            BodyPart::Foot(Limb::Right) => [(primary, 1.0), (18, 0.35), (17, 0.08)],
+        }
+    }
+
+    /// Advances all bone springs by `dt` seconds and clamps angles to anatomical limits.
+    pub fn tick(&mut self, dt: f32) {
+        const STIFF: f32 = 85.0;
+        const DAMP: f32 = 16.0;
+        const MAX_RAD: f32 = 0.85;
+        let h = dt.clamp(0.0, 0.05);
+        for i in 0..20 {
+            for k in 0..3 {
+                let acc = -STIFF * self.angle[i][k] - DAMP * self.vel[i][k];
+                self.vel[i][k] += acc * h;
+                self.angle[i][k] = (self.angle[i][k] + self.vel[i][k] * h).clamp(-MAX_RAD, MAX_RAD);
+                if self.angle[i][k].abs() < 1e-4 && self.vel[i][k].abs() < 1e-3 {
+                    self.angle[i][k] = 0.0;
+                    self.vel[i][k] = 0.0;
+                }
+            }
+        }
+    }
+
+    /// Current angular offset `[pitch, yaw, roll]` in radians for bone `index` (0..20).
+    pub fn offset(&self, index: usize) -> [f32; 3] {
+        if index < 20 { self.angle[index] } else { [0.0; 3] }
     }
 }
 

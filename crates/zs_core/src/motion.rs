@@ -304,6 +304,7 @@ pub fn motion_offset(
             turn[2] = side * s.arm_out + shake;
         }
         Joint::Forearm => turn[0] = -s.elbow - 0.3 * s.arm_swing * (1.0 + side * swing) + shake,
+        Joint::Hand => turn[0] = -0.25 * s.arm_swing * side * (phase - 0.4).sin(),
         Joint::Calf => turn[0] = s.knee,
         _ => {}
     }

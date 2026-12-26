@@ -257,7 +257,7 @@ pub fn animate_muzzle_flash(
 }
 
 enum Stop {
-    Zombie(Entity, Zone),
+    Zombie(Entity, Zone, zs_core::BodyPart),
     Floor,
     Wall,
     /// A thrown brick or bottle.
@@ -327,7 +327,7 @@ pub fn move_bullets(
                     b.translation().to_array(),
                     radii[part.part.index()] * scale,
                 ) {
-                    consider(t, Stop::Zombie(zombie, part.part.zone(part.side)));
+                    consider(t, Stop::Zombie(zombie, part.part.zone(part.side), zs_core::BodyPart::of(part.part, part.side)));
                 }
             }
         }
@@ -373,7 +373,7 @@ pub fn move_bullets(
         }
 
         match nearest {
-            Some((t, Stop::Zombie(zombie, zone))) => {
+            Some((t, Stop::Zombie(zombie, zone, body_part))) => {
                 let at = from + step * t;
                 let distance = bullet.travelled + length * t;
                 if let Ok((_, mut brain, variant, _)) = zombies.get_mut(zombie) {
@@ -386,7 +386,7 @@ pub fn move_bullets(
                         direction: heading.normalized_or_zero(),
                         shooter: bullet.shooter,
                     };
-                    let (report, stopped) = brain.0.take_shot(hit, bullet.class);
+                    let (report, stopped) = brain.0.take_part_shot(hit, body_part, bullet.class);
                     commands.entity(zombie).insert(crate::shot_alert::JustShot);
                     if stopped {
                         // It held: sparks and a clank, no blood.
