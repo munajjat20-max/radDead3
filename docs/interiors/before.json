@@ -1,0 +1,1369 @@
+[
+ {
+  "area": "Block3_A",
+  "host": "Block3_A",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 74,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 24.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 42.0,
+    "empty": {
+     "m2": 24.75,
+     "w": 5.5,
+     "d": 4.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_1",
+    "hall": false,
+    "fail": [
+     "bare 24.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 42.0,
+    "empty": {
+     "m2": 24.75,
+     "w": 5.5,
+     "d": 4.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_2",
+    "hall": false,
+    "fail": [
+     "bare 24.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 42.0,
+    "empty": {
+     "m2": 24.75,
+     "w": 5.5,
+     "d": 4.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   }
+  ]
+ },
+ {
+  "area": "Block5_A",
+  "host": "Block5_A",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 117,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 24.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 42.0,
+    "empty": {
+     "m2": 24.75,
+     "w": 5.5,
+     "d": 4.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_1",
+    "hall": false,
+    "fail": [
+     "bare 24.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 42.0,
+    "empty": {
+     "m2": 24.75,
+     "w": 5.5,
+     "d": 4.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_2",
+    "hall": false,
+    "fail": [
+     "bare 24.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 42.0,
+    "empty": {
+     "m2": 24.75,
+     "w": 5.5,
+     "d": 4.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_3",
+    "hall": false,
+    "fail": [
+     "bare 24.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 42.0,
+    "empty": {
+     "m2": 24.75,
+     "w": 5.5,
+     "d": 4.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_4",
+    "hall": false,
+    "fail": [
+     "bare 24.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 42.0,
+    "empty": {
+     "m2": 24.75,
+     "w": 5.5,
+     "d": 4.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   }
+  ]
+ },
+ {
+  "area": "Lm_prison",
+  "host": "Lm_prison",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 61,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 261.2 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 384.0,
+    "empty": {
+     "m2": 261.25,
+     "w": 27.5,
+     "d": 9.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_1",
+    "hall": false,
+    "fail": [
+     "bare 261.2 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 384.0,
+    "empty": {
+     "m2": 261.25,
+     "w": 27.5,
+     "d": 9.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_2",
+    "hall": false,
+    "fail": [
+     "bare 261.2 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 384.0,
+    "empty": {
+     "m2": 261.25,
+     "w": 27.5,
+     "d": 9.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   }
+  ]
+ },
+ {
+  "area": "Lm_terminal",
+  "host": "Lm_terminal",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 51,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 390.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 512.0,
+    "empty": {
+     "m2": 390.0,
+     "w": 30.0,
+     "d": 13.0,
+     "u": -0.5,
+     "v": 0.0
+    }
+   },
+   {
+    "space": "floor_1",
+    "hall": false,
+    "fail": [
+     "bare 375.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 468.5,
+    "empty": {
+     "m2": 375.0,
+     "w": 30.0,
+     "d": 12.5,
+     "u": -0.5,
+     "v": 0.25
+    }
+   }
+  ]
+ },
+ {
+  "area": "R2_A_10x5_shed_slab",
+  "host": "R2_A_10x5_shed_slab",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 21,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 12.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 50.0,
+    "empty": {
+     "m2": 12.0,
+     "w": 6.0,
+     "d": 2.0,
+     "u": -1.5,
+     "v": 1.0
+    }
+   }
+  ]
+ },
+ {
+  "area": "R2_B_10x5_flat_slab",
+  "host": "R2_B_10x5_flat_slab",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 23,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 10.5 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 50.0,
+    "empty": {
+     "m2": 10.5,
+     "w": 3.0,
+     "d": 3.5,
+     "u": 1.0,
+     "v": 0.25
+    }
+   }
+  ]
+ },
+ {
+  "area": "R2_C_10x10_gable_slab",
+  "host": "R2_C_10x10_gable_slab",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 17,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 30.2 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 100.0,
+    "empty": {
+     "m2": 30.25,
+     "w": 5.5,
+     "d": 5.5,
+     "u": 1.75,
+     "v": -0.75
+    }
+   }
+  ]
+ },
+ {
+  "area": "R2_D_10x10_steep_slab",
+  "host": "R2_D_10x10_steep_slab",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 19,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 22.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 100.0,
+    "empty": {
+     "m2": 22.0,
+     "w": 4.0,
+     "d": 5.5,
+     "u": 0.5,
+     "v": -0.75
+    }
+   }
+  ]
+ },
+ {
+  "area": "R2_E_15x10_gable_slab",
+  "host": "R2_E_15x10_gable_slab",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 23,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 41.2 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 150.0,
+    "empty": {
+     "m2": 41.25,
+     "w": 7.5,
+     "d": 5.5,
+     "u": 1.25,
+     "v": -0.75
+    }
+   }
+  ]
+ },
+ {
+  "area": "R2_F_15x5_shed_slab",
+  "host": "R2_F_15x5_shed_slab",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 17,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 13.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 75.0,
+    "empty": {
+     "m2": 13.0,
+     "w": 6.5,
+     "d": 2.0,
+     "u": 1.75,
+     "v": 0.0
+    }
+   }
+  ]
+ },
+ {
+  "area": "R3_A_10x5_shop_slab",
+  "host": "R3_A_10x5_shop_slab",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 15,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 36.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 50.0,
+    "empty": {
+     "m2": 36.0,
+     "w": 9.0,
+     "d": 4.0,
+     "u": 0.0,
+     "v": 0.0
+    }
+   }
+  ]
+ },
+ {
+  "area": "R3_B_10x10_shop_slab",
+  "host": "R3_B_10x10_shop_slab",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 9,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 81.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 100.0,
+    "empty": {
+     "m2": 81.0,
+     "w": 9.0,
+     "d": 9.0,
+     "u": 0.0,
+     "v": 0.0
+    }
+   }
+  ]
+ },
+ {
+  "area": "Rs_palm_lodge",
+  "host": "Rs_palm_lodge",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 19,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 147.2 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 216.0,
+    "empty": {
+     "m2": 147.25,
+     "w": 15.5,
+     "d": 9.5,
+     "u": -0.25,
+     "v": -0.25
+    }
+   }
+  ]
+ },
+ {
+  "area": "Rs_seaview_tower",
+  "host": "Rs_seaview_tower",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 162,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 204.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 293.25,
+    "empty": {
+     "m2": 204.75,
+     "w": 19.5,
+     "d": 10.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_1",
+    "hall": false,
+    "fail": [
+     "bare 204.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 293.25,
+    "empty": {
+     "m2": 204.75,
+     "w": 19.5,
+     "d": 10.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_2",
+    "hall": false,
+    "fail": [
+     "bare 204.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 293.25,
+    "empty": {
+     "m2": 204.75,
+     "w": 19.5,
+     "d": 10.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_3",
+    "hall": false,
+    "fail": [
+     "bare 204.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 293.25,
+    "empty": {
+     "m2": 204.75,
+     "w": 19.5,
+     "d": 10.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_4",
+    "hall": false,
+    "fail": [
+     "bare 204.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 293.25,
+    "empty": {
+     "m2": 204.75,
+     "w": 19.5,
+     "d": 10.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_5",
+    "hall": false,
+    "fail": [
+     "bare 204.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 293.25,
+    "empty": {
+     "m2": 204.75,
+     "w": 19.5,
+     "d": 10.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_6",
+    "hall": false,
+    "fail": [
+     "bare 204.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 293.25,
+    "empty": {
+     "m2": 204.75,
+     "w": 19.5,
+     "d": 10.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_7",
+    "hall": false,
+    "fail": [
+     "bare 204.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 293.25,
+    "empty": {
+     "m2": 204.75,
+     "w": 19.5,
+     "d": 10.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   }
+  ]
+ },
+ {
+  "area": "Rs_villa",
+  "host": "Rs_villa",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 73,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 74.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 140.0,
+    "empty": {
+     "m2": 74.75,
+     "w": 11.5,
+     "d": 6.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_1",
+    "hall": false,
+    "fail": [
+     "bare 74.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 127.25,
+    "empty": {
+     "m2": 74.75,
+     "w": 11.5,
+     "d": 6.5,
+     "u": -0.25,
+     "v": 0.25
+    }
+   }
+  ]
+ },
+ {
+  "area": "Svc_bus_station",
+  "host": "Svc_bus_station",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 679,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 33.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 112.0,
+    "empty": {
+     "m2": 33.0,
+     "w": 6.0,
+     "d": 5.5,
+     "u": 0.5,
+     "v": 0.25
+    }
+   }
+  ]
+ },
+ {
+  "area": "Svc_clinic",
+  "host": "Svc_clinic",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 181,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 33.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 80.0,
+    "empty": {
+     "m2": 33.0,
+     "w": 5.5,
+     "d": 6.0,
+     "u": -1.75,
+     "v": 0.5
+    }
+   }
+  ]
+ },
+ {
+  "area": "Svc_fire",
+  "host": "Svc_fire",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 234,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 76.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 140.0,
+    "empty": {
+     "m2": 76.0,
+     "w": 9.5,
+     "d": 8.0,
+     "u": -1.75,
+     "v": 0.5
+    }
+   }
+  ]
+ },
+ {
+  "area": "Svc_fire_post",
+  "host": "Svc_fire_post",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 141,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 31.5 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 77.0,
+    "empty": {
+     "m2": 31.5,
+     "w": 3.5,
+     "d": 9.0,
+     "u": -0.25,
+     "v": 0.5
+    }
+   }
+  ]
+ },
+ {
+  "area": "Svc_fuel",
+  "host": "Svc_fuel",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 183,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [],
+    "pockets": [],
+    "floor_m2": 24.75,
+    "empty": {
+     "m2": 8.75,
+     "w": 2.5,
+     "d": 3.5,
+     "u": -1.25,
+     "v": -3.75
+    }
+   }
+  ]
+ },
+ {
+  "area": "Svc_hospital",
+  "host": "Svc_hospital",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 293,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 58.5 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 143.25,
+    "empty": {
+     "m2": 58.5,
+     "w": 9.0,
+     "d": 6.5,
+     "u": -2.5,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_1",
+    "hall": false,
+    "fail": [
+     "bare 67.5 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 143.25,
+    "empty": {
+     "m2": 67.5,
+     "w": 13.5,
+     "d": 5.0,
+     "u": -0.25,
+     "v": -0.5
+    }
+   },
+   {
+    "space": "floor_2",
+    "hall": false,
+    "fail": [
+     "bare 67.5 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 143.25,
+    "empty": {
+     "m2": 67.5,
+     "w": 13.5,
+     "d": 5.0,
+     "u": -0.25,
+     "v": -0.5
+    }
+   }
+  ]
+ },
+ {
+  "area": "Svc_library",
+  "host": "Svc_library",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 365,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 27.5 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 112.0,
+    "empty": {
+     "m2": 27.5,
+     "w": 5.5,
+     "d": 5.0,
+     "u": -1.25,
+     "v": -0.5
+    }
+   }
+  ]
+ },
+ {
+  "area": "Svc_police",
+  "host": "Svc_police",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 509,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 25.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 80.0,
+    "empty": {
+     "m2": 25.0,
+     "w": 5.0,
+     "d": 5.0,
+     "u": -1.5,
+     "v": 0.5
+    }
+   },
+   {
+    "space": "floor_1",
+    "hall": false,
+    "fail": [
+     "bare 25.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 74.0,
+    "empty": {
+     "m2": 25.0,
+     "w": 5.0,
+     "d": 5.0,
+     "u": -1.5,
+     "v": 0.5
+    }
+   }
+  ]
+ },
+ {
+  "area": "Svc_police_post",
+  "host": "Svc_police_post",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 121,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 16.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 63.0,
+    "empty": {
+     "m2": 16.0,
+     "w": 4.0,
+     "d": 4.0,
+     "u": -1.5,
+     "v": -0.5
+    }
+   }
+  ]
+ },
+ {
+  "area": "Svc_post_office",
+  "host": "Svc_post_office",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 479,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 13.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 72.0,
+    "empty": {
+     "m2": 13.0,
+     "w": 6.5,
+     "d": 2.0,
+     "u": 0.75,
+     "v": 2.5
+    }
+   }
+  ]
+ },
+ {
+  "area": "Svc_school",
+  "host": "Svc_school",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 478,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 24.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 180.0,
+    "empty": {
+     "m2": 24.0,
+     "w": 3.0,
+     "d": 8.0,
+     "u": 0.0,
+     "v": 0.0
+    }
+   },
+   {
+    "space": "floor_1",
+    "hall": false,
+    "fail": [
+     "bare 18.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 146.25,
+    "empty": {
+     "m2": 18.0,
+     "w": 18.0,
+     "d": 1.0,
+     "u": 0.5,
+     "v": -2.5
+    }
+   }
+  ]
+ },
+ {
+  "area": "Svc_supermarket",
+  "host": "Svc_supermarket",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 367,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 27.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 286.0,
+    "empty": {
+     "m2": 27.0,
+     "w": 6.0,
+     "d": 4.5,
+     "u": 0.0,
+     "v": 3.25
+    }
+   }
+  ]
+ },
+ {
+  "area": "Svc_town_hall",
+  "host": "Svc_town_hall",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 653,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 45.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 140.0,
+    "empty": {
+     "m2": 45.0,
+     "w": 6.0,
+     "d": 7.5,
+     "u": -2.5,
+     "v": 0.25
+    }
+   },
+   {
+    "space": "floor_1",
+    "hall": false,
+    "fail": [
+     "bare 48.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 135.5,
+    "empty": {
+     "m2": 48.0,
+     "w": 6.0,
+     "d": 8.0,
+     "u": -3.5,
+     "v": 0.5
+    }
+   },
+   {
+    "space": "floor_2",
+    "hall": false,
+    "fail": [],
+    "pockets": [],
+    "floor_m2": 8.25,
+    "empty": {
+     "m2": 8.25,
+     "w": 5.5,
+     "d": 1.5,
+     "u": 2.75,
+     "v": 1.25
+    }
+   }
+  ]
+ },
+ {
+  "area": "Svc_waterworks",
+  "host": "Svc_waterworks",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 39,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 13.8 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 48.0,
+    "empty": {
+     "m2": 13.75,
+     "w": 5.5,
+     "d": 2.5,
+     "u": -0.75,
+     "v": 1.25
+    }
+   }
+  ]
+ },
+ {
+  "area": "building 1_building 1 side_0.001",
+  "host": "building 1_building 1 side_0.001",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 47,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 30.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 42.0,
+    "empty": {
+     "m2": 30.0,
+     "w": 6.0,
+     "d": 5.0,
+     "u": 0.0,
+     "v": 0.5
+    }
+   },
+   {
+    "space": "floor_1",
+    "hall": false,
+    "fail": [
+     "bare 30.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 42.0,
+    "empty": {
+     "m2": 30.0,
+     "w": 6.0,
+     "d": 5.0,
+     "u": 0.0,
+     "v": 0.5
+    }
+   }
+  ]
+ },
+ {
+  "area": "building 4_building 4 side_0.001",
+  "host": "building 4_building 4 side_0.001",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 45,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 42.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 64.0,
+    "empty": {
+     "m2": 42.0,
+     "w": 7.0,
+     "d": 6.0,
+     "u": 0.0,
+     "v": 0.5
+    }
+   },
+   {
+    "space": "floor_1",
+    "hall": false,
+    "fail": [
+     "bare 42.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 56.0,
+    "empty": {
+     "m2": 42.0,
+     "w": 7.0,
+     "d": 6.0,
+     "u": 0.0,
+     "v": 0.5
+    }
+   }
+  ]
+ },
+ {
+  "area": "building 5_building 5.side_0.001",
+  "host": "building 5_building 5.side_0.001",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 72,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 30.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 49.0,
+    "empty": {
+     "m2": 30.0,
+     "w": 6.0,
+     "d": 5.0,
+     "u": 0.0,
+     "v": 0.5
+    }
+   },
+   {
+    "space": "floor_1",
+    "hall": false,
+    "fail": [
+     "bare 30.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 42.0,
+    "empty": {
+     "m2": 30.0,
+     "w": 6.0,
+     "d": 5.0,
+     "u": 0.0,
+     "v": 0.5
+    }
+   }
+  ]
+ },
+ {
+  "area": "house_Material_0",
+  "host": "house_Material_0",
+  "triangles": 0,
+  "materials": 0,
+  "colliders": 15,
+  "fail": [],
+  "warn": [],
+  "spaces": [
+   {
+    "space": "floor_0",
+    "hall": false,
+    "fail": [
+     "bare 56.0 m2, the limit is 9"
+    ],
+    "pockets": [],
+    "floor_m2": 107.0,
+    "empty": {
+     "m2": 56.0,
+     "w": 8.0,
+     "d": 7.0,
+     "u": 0.5,
+     "v": 0.0
+    }
+   }
+  ]
+ },
+ {
+  "area": "yard",
+  "host": "",
+  "triangles": 2608,
+  "materials": 5,
+  "colliders": 83,
+  "fail": [
+   "10 open circles over 16 m"
+  ],
+  "warn": [],
+  "spaces": [],
+  "circles": [
+   [
+    76.7,
+    -66.2,
+    -51.2
+   ],
+   [
+    76.7,
+    66.2,
+    -51.2
+   ],
+   [
+    74.9,
+    -67.0,
+    52.0
+   ],
+   [
+    74.9,
+    67.0,
+    52.0
+   ],
+   [
+    70.4,
+    -69.2,
+    3.0
+   ],
+   [
+    70.4,
+    69.2,
+    3.0
+   ],
+   [
+    56.4,
+    5.0,
+    0.0
+   ],
+   [
+    48.7,
+    -30.0,
+    58.5
+   ],
+   [
+    43.2,
+    -31.8,
+    -68.0
+   ],
+   [
+    43.2,
+    31.8,
+    -68.0
+   ]
+  ]
+ }
+]

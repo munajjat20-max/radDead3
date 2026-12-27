@@ -205,9 +205,9 @@ def main():
     # rubble against the town buildings
     rubble = 0
     for r in [r for r in rows[1:] if r[0] == "B" and not r[1].startswith(("Lm_", "Svc_fuel"))]:
-        if rng.random() < 0.45:
+        if rng.random() < 0.72:
             x, z, yaw = float(r[2]), float(r[4]), float(r[5])
-            for _ in range(rng.integers(1, 4)):
+            for _ in range(rng.integers(2, 5)):
                 side, along = rng.choice([-1, 1]), rng.uniform(-4, 4)
                 u, v = (side * rng.uniform(5.0, 7.5), along) if rng.random() < 0.5 else (along, side * rng.uniform(5.0, 7.5))
                 px, pz = to_world(x, z, yaw, u, v)
@@ -236,7 +236,7 @@ def main():
     spots = hw[rng.permutation(len(hw))]
     used = []
     for p in spots:
-        if wrecks >= 55 or town(p) or float(ground(*p)) < 1.0 or any(np.hypot(*(p - q)) < 260 for q in used):
+        if wrecks >= 95 or town(p) or float(ground(*p)) < 1.0 or any(np.hypot(*(p - q)) < 165 for q in used):
             continue
         c, d = along_road(p)
         used.append(p)
@@ -250,7 +250,7 @@ def main():
             base = car_row[name[:5]]
             solids = [(-b[2], b[2], -b[3], b[3], b[5] - float(base[3]), b[5] - float(base[3]) + b[6]) for b in car_boxes[name[:5]]]
             put("C", name, q[0], q[1], yaw, sink=-0.02, solids=solids)
-        for _ in range(rng.integers(3, 7)):
+        for _ in range(rng.integers(4, 9)):
             q = c + d * rng.uniform(-6, 22) + side * rng.uniform(-6, 6)
             put("D", rng.choice(JUNK + ["Deb_mix"]), q[0], q[1], rng.uniform(0, 2 * np.pi), (rng.uniform(0.8, 1.3),) * 3, 0.03)
         if rng.random() < 0.6:
@@ -263,7 +263,7 @@ def main():
     done = []
     for p in hw[rng.permutation(len(hw))]:
         dist = home_tree.query(p)[0]
-        if not (45 < dist < 60) or any(np.hypot(*(p - q)) < 140 for q in done) or barricades >= 70:
+        if not (45 < dist < 60) or any(np.hypot(*(p - q)) < 95 for q in done) or barricades >= 110:
             continue
         c, d = along_road(p)
         done.append(p)
@@ -276,14 +276,14 @@ def main():
                 continue
             q = c + side * k * 2.9
             put("P", "Tpl_barrier", q[0], q[1], heading + rng.uniform(-0.15, 0.15), solids=[(-1.4, 1.4, -0.4, 0.4, -0.3, 0.9)])
-        for _ in range(rng.integers(2, 5)):
+        for _ in range(rng.integers(3, 7)):
             q = c + side * rng.choice([-1, 1]) * rng.uniform(5.0, 7.0) + d * rng.uniform(-3, 3)
             put("P", rng.choice(["Tpl_barrel", "Tpl_boxes", "Tpl_barrel"]), q[0], q[1], rng.uniform(0, 6.3))
 
     # tyres and planks on the verges
     verge = 0
     for p in hw[rng.permutation(len(hw))][:9000]:
-        if town(p) or rng.random() > 0.12:
+        if town(p) or rng.random() > 0.24:
             continue
         c, d = along_road(p)
         q = c + np.array([-d[1], d[0]]) * rng.choice([-1, 1]) * rng.uniform(5.5, 8.0)
@@ -293,9 +293,9 @@ def main():
 
     # junk by the farms and round the port's containers and cranes
     yards = 0
-    for r in [r for r in rows[1:] if r[1] in (FARMHOUSE, "Lm_containers", "Lm_crane", "Lm_lumber", "Lm_quarry")]:
+    for r in [r for r in rows[1:] if r[1] in (FARMHOUSE, "Lm_containers", "Lm_crane", "Lm_lumber", "Lm_quarry", "Svc_substation", "Svc_waterworks", "Lm_warehouse", "Lm_hangar")]:
         x, z = float(r[2]), float(r[4])
-        for _ in range(rng.integers(3, 7)):
+        for _ in range(rng.integers(5, 10)):
             a, dd = rng.uniform(0, 2 * np.pi), rng.uniform(8, 18)
             px, pz = x + np.cos(a) * dd, z + np.sin(a) * dd
             if float(ground(px, pz)) > 0.6 and not island.road(px, pz):

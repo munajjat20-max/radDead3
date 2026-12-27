@@ -56,9 +56,9 @@ PLACES = {"City A": ((450, 522), -8, 96), "City B": ((978, 705), 28, 72), "Port"
 NEW = 7    # how many of them, the last ones, are new: checked to stand dry and level
 # Every settlement is this many times the size the first concept rework gave it; the extra
 # buildings are copies of the island's own (`copies`).
-GROWTH = 2.6
+GROWTH = 3.0
 COPIES = 2
-MORE_HOUSES = 1    # more copies of the houses only: the tall blocks all go to the two cities, which are full
+MORE_HOUSES = 2    # more copies of the houses only: the tall blocks all go to the two cities, which are full
 # Highways: from one place to another (None: whichever road is already there), along the traced points.
 ROADS = [
     ("North Ridge", "Clinic North", [(175, 235), (300, 232)]),
@@ -181,7 +181,7 @@ class Town:
 
 def lay_out(town, names, bounds, land):
     """Puts every building of `names` along the town's streets, on the smallest grid that holds them."""
-    sizes = sorted(((r * ROW + 30) * l, r, l) for r in range(1, 10) for l in range(100, 621, 40))
+    sizes = sorted(((r * ROW + 30) * l, r, l) for r in range(1, 10) for l in range(100, 741, 40))
     order = sorted(names, key=lambda n: n[0] not in APARTMENTS)
     for _, rows, length in sizes:
         if length < rows * ROW * 0.6 or (rows == 1 and length > 300):    # a town, not one endless street
@@ -566,7 +566,7 @@ def main():
             placed[i] = (p[0], p[1], yaw)
             quads.append(quad)
             centres.append(quad.mean(0))
-            level(np.hypot(gx - p[0], gz - p[1]) - max(abs(np.array(bounds[model]))) - 3.0, 24.0)
+            level(np.hypot(gx - p[0], gz - p[1]) - max(abs(np.array(bounds[model]))) - 7.0, 24.0)
             if lane:
                 farm_lanes.append(lane)
                 lane_pts += list(np.vstack([a + (b - a) * np.linspace(0, 1, 20)[:, None] for a, b in zip(lane, lane[1:])]))
@@ -608,7 +608,7 @@ def main():
             # Take the grid's stair steps out of the path, leaving the ways into towns straight.
             fixed = np.min([t.outside(pts[:, 0], pts[:, 1]) for t in towns], axis=0) < 45.0
             fixed |= np.abs(pts[:, 1] - z_axis) < 0.5
-            for _ in range(8):
+            for _ in range(12):
                 smooth = (pts[:-2] + 2 * pts[1:-1] + pts[2:]) / 4
                 pts[1:-1] = np.where(fixed[1:-1, None], pts[1:-1], smooth)
             for _ in range(3):
@@ -627,16 +627,24 @@ def main():
         p, t = resample(pts, 4.0)
         y = np.maximum(ground(p[:, 0], p[:, 1]), DECK)
         y0, y1 = y[0], y[-1]
-        for _ in range(40):
+        for _ in range(70):
             y[1:-1] = (y[:-2] + y[1:-1] + y[2:]) / 3
         y = np.clip(y, np.maximum(y0 - 0.10 * t, y1 - 0.10 * (t[-1] - t)), np.minimum(y0 + 0.10 * t, y1 + 0.10 * (t[-1] - t)))
+        max_grade = 0.09
+        for _ in range(3):
+            for i in range(1, len(y)):
+                dt = t[i] - t[i - 1]
+                y[i] = min(max(y[i], y[i - 1] - max_grade * dt), y[i - 1] + max_grade * dt)
+            for i in range(len(y) - 2, -1, -1):
+                dt = t[i + 1] - t[i]
+                y[i] = min(max(y[i], y[i + 1] - max_grade * dt), y[i + 1] + max_grade * dt)
         y = np.maximum(y, DECK)
         worst_grade = max(worst_grade, float(np.max(np.abs(np.diff(y)) / np.diff(t))))
         for q, h in zip(p, y):
             r0, c0 = int((q[1] + SPAWN[1]) / CELL), int((q[0] + SPAWN[0]) / CELL)
-            sl = (slice(max(r0 - 2, 0), r0 + 4), slice(max(c0 - 2, 0), c0 + 4))
+            sl = (slice(max(r0 - 3, 0), r0 + 5), slice(max(c0 - 3, 0), c0 + 5))
             d = np.hypot(gx[sl] - q[0], gz[sl] - q[1])
-            k = np.clip((22.0 - d) / 12.0, 0, 1) ** 2
+            k = np.clip((26.0 - d) / 14.0, 0, 1) ** 2
             weight[sl] = np.maximum(weight[sl], k)
             total[sl] += k ** 4 * h
             count[sl] += k ** 4

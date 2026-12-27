@@ -45,6 +45,34 @@
   Licence: **CC BY 4.0** (https://creativecommons.org/licenses/by/4.0/). Used in `assets/models/map/map_kit.glb`.
   Furniture sets `Int_R2_*`. Changes: placed inside the kit houses (`tools/fix_buildings.py`).
 
+- **Furniture Kit** by Kenney
+  https://opengameart.org/content/furniture-kit
+  Licence: **CC0** (public domain). Used in `assets/models/map/map_kit.glb` via `tools/interiors/`:
+  `armchair`, `basin`, `bear`, `bin`, `carton_open`, `coffee_machine`, `computer_screen`,
+  `lamp_table`, `microwave`, `plant`, `radio`, `sofa`.
+  Changes: scaled to real size, recoloured to the game's dark palette, and baked into the kit atlas.
+
+- **Toolbox** by jeremy
+  https://poly.pizza/m/20JcnkCnbAc
+  Licence: **CC BY 3.0** (https://creativecommons.org/licenses/by/3.0/), so this
+  credit must also appear in the game's credits screen and on the store page.
+  Used in `assets/models/map/map_kit.glb` (`toolbox`). Changes: scaled to real size and recoloured to the kit palette.
+
+- **Generator** by KolosStudios
+  https://poly.pizza/m/K58RQ63qR5
+  Licence: **CC BY 3.0** (https://creativecommons.org/licenses/by/3.0/), so this
+  credit must also appear in the game's credits screen and on the store page.
+  Used in `assets/models/map/map_kit.glb` (`generator`). Changes: scaled to real size and recoloured to the kit palette.
+
+- **Wooden Pallet** by J-Toastie
+  https://poly.pizza/m/XSKlcrzyi6
+  Licence: **CC BY 3.0** (https://creativecommons.org/licenses/by/3.0/), so this
+  credit must also appear in the game's credits screen and on the store page.
+  Used in `assets/models/map/map_kit.glb` (`pallet`). Changes: scaled to real size, texture shrunk, and recoloured to the kit palette.
+
+- **Interior furniture and building interiors** (parametric interior furniture, prison,
+  compound, and civic, resort and terminal interiors): made for RadDead by `tools/interiors/` and `tools/furnish.py`.
+
 - **Street props, rubble and plants** in the map: made for RadDead by `tools/replace_assets.py`.
 
 - **All 17 zombie bodies** (`zombie_walker_male_a` and `b`, `zombie_walker_female_a` and `b`,
