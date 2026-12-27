@@ -124,7 +124,7 @@ def apartments(floors, look):
     looks = {"a": dict(wall="RD_brick", colour=(0.92, 0.88, 0.84), trim=(0.5, 0.46, 0.38), base=(0.4, 0.38, 0.36), front=shop),
              "b": dict(colour=tint(176, 178, 164), trim=tint(110, 116, 112), base=tint(74, 86, 86), window=(1.4, 0.9, 2.3), front=shop[::-1]),
              "c": dict(colour=tint(132, 130, 122), trim=tint(90, 88, 82), base=tint(70, 66, 60), window=(1.6, 0.8, 2.3))}
-    m, solid, route, top = model(floors, seed=seed, **looks[look])
+    m, solid, route, top = model(floors, seed=seed, furnished=False, **looks[look])    # interiors/houses.py furnishes them
     rng = np.random.default_rng(seed)
     rail, slab = (0.14, 0.14, 0.14), looks[look]["trim"]
     if look == "b":    # a fin up the front corner, taller than the roof

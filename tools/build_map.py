@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 STEPS = ("rework_map", "add_blocks", "add_services", "add_landmarks", "scatter", "make_trees", "forests",
-         "add_civic", "world_streets", "world_scenes", "bridges", "bus_stops", "world_variants", "map_windows", "make_grass_mask", "nature_ground")
+         "add_civic", "world_streets", "world_scenes", "bridges", "bus_stops", "furnish", "world_variants", "map_windows", "make_grass_mask", "nature_ground")
 
 for step in STEPS:
     print("==", step, flush=True)

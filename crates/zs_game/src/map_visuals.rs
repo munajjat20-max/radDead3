@@ -78,8 +78,7 @@ impl Cat {
         match self {
             Self::Building if phone => 320.0,
             Self::Building => 420.0,
-            Self::Interior if phone => 80.0,
-            Self::Interior => 120.0,
+            Self::Interior => 40.0,
             Self::Car => 200.0,
             Self::Prop => 150.0,
             Self::Debris => 100.0,

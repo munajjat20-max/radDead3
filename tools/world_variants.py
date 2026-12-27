@@ -68,7 +68,8 @@ def repaint(kit):
                     c = colours(attrs)
                     c[:, :3] *= LOOKS[look].get(mat, (1, 1, 1))
                     floor = attrs["POSITION"][:, 1] - (0.0 if node["name"][:2] in ("R2", "R3", "bu") else -4.8)
-                    c[:, :3] *= (0.6 + 0.4 * np.clip(floor / 1.2, 0, 1))[:, None]
+                    grad = (0.55 + 0.45 * np.clip(floor / 1.4, 0, 1)) * (1.0 - 0.08 * np.clip((floor - 2.4) / 1.5, 0, 1))
+                    c[:, :3] *= grad[:, None]
                     new["attributes"]["COLOR_0"] = kit.add(c, "VEC4", 34962)
                 made.append(new)
             if look:

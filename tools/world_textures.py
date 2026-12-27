@@ -135,6 +135,18 @@ SIGNS = {
     "enquiries": ("ENQUIRIES", (188, 184, 168), (36, 40, 46)),
     "shelter": ("SHELTER FULL  GO SOUTH", (178, 172, 152), (142, 24, 18)),
     "boil": ("DO NOT DRINK", (150, 30, 22), (230, 224, 206)),
+    "block_a": ("CELL BLOCK A", (60, 66, 62), (216, 210, 190)),
+    "segregation": ("SEGREGATION UNIT", (112, 34, 26), (226, 218, 200)),
+    "infirmary": ("INFIRMARY", (196, 196, 186), (128, 22, 18)),
+    "visits": ("VISITORS  ONE HOUR", (52, 66, 78), (220, 214, 196)),
+    "mess": ("MESS HALL", (84, 78, 58), (226, 216, 186)),
+    "workshops": ("WORKSHOP  COUNT ALL TOOLS", (168, 124, 34), (30, 28, 24)),
+    "control": ("CONTROL ROOM  STAFF ONLY", (34, 44, 60), (218, 214, 200)),
+    "armoury": ("ARMOURY  SIGN FOR KEYS", (52, 58, 40), (214, 210, 186)),
+    "intake": ("INTAKE  FACE THE WALL", (66, 62, 56), (222, 206, 160)),
+    "chapel": ("CHAPEL AND LIBRARY", (72, 54, 42), (222, 204, 160)),
+    "lockdown": ("LOCKDOWN  STAY IN CELL", (150, 30, 22), (230, 224, 206)),
+    "vehicle_bay": ("ALL VEHICLES SEARCHED", (178, 134, 26), (24, 22, 20)),
 }
 
 

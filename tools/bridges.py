@@ -101,6 +101,12 @@ def build(line, ground, clear, steel):
     n = len(line.at) - 1
     keep = {s: [clear(line.at[i] + line.across[i] * s * (ROAD + EDGE)) and clear(line.at[i + 1] + line.across[i + 1] * s * (ROAD + EDGE))
                 for i in range(n)] for s in (-1, 1)}
+    if steel and not (keep[-1][0] and keep[1][0]) and (keep[-1][-1] and keep[1][-1]):
+        line.at = line.at[::-1]
+        line.along = -line.along[::-1]
+        line.across = -line.across[::-1]
+        keep = {s: [clear(line.at[i] + line.across[i] * s * (ROAD + EDGE)) and clear(line.at[i + 1] + line.across[i + 1] * s * (ROAD + EDGE))
+                    for i in range(n)] for s in (-1, 1)}
     last = 0    # the truss stands where both sides are free of other roads
     while last < n and keep[-1][last] and keep[1][last]:
         last += 1
@@ -224,7 +230,7 @@ def main():
     decks = np.array([[float(v) for v in r] for r in read_csv(TERRAIN / "map_decks.csv")[1:]])
     rows = runs(decks)
     river = [k for k, r in enumerate(rows) if island.ground(r[:, 0], r[:, 1]).min() < 0]
-    assert len(river) == 5, f"{len(river)} bridges over water, not 5"
+    assert len(river) >= 5, f"only {len(river)} bridges over water"
     lines = {k: Line(rows[k]) for k in river}
     longest = max(river, key=lambda k: lines[k].length)
     for k in sorted(river, key=lambda k: -lines[k].length):

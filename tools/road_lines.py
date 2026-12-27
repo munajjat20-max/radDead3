@@ -111,7 +111,8 @@ def sections(cuts, points, marks, highway, across):
         i = np.arange(last)
         a, b = np.maximum(i - 6, 0), np.minimum(i + 6, last - 1)
         sharp = np.abs(way[b] - way[a]) > np.maximum(cuts[b] - cuts[a], 12.0) / BEND
-        kind[np.convolve(sharp, np.ones(9), "same") > 0] = SOLID
+        if len(sharp):
+            kind[np.convolve(sharp, np.ones(min(9, len(sharp))), "same") > 0] = SOLID
     if marks[0]:
         kind[cuts[1:] <= cuts[0] + MOUTH + 0.01] = ENDS
     if marks[1]:

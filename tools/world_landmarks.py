@@ -678,7 +678,7 @@ def terminal():
 def prison_block():
     """The cell house: three storeys of barred slots, an entrance block, a yard gate sign."""
     m, solid, route, top = model(3, 15.0, 6.5, door=(-0.9, 0.9), door_top=2.4, colour=tint(132, 130, 122), trim=tint(98, 96, 90), base=tint(66, 64, 60),
-                                 window=(0.8, 1.35, 2.25), spacing=2.1, margin=1.4, seed=71, boarded=0.05, broken=0.45, parapet=0.9)
+                                 window=(0.8, 1.35, 2.25), spacing=2.1, margin=1.4, seed=71, boarded=0.05, broken=0.45, parapet=0.9, furnished=False)
     for s in (-1, 1):    # stair towers at the corners
         m.box("RD_render", s * 15.05, 0.0, 6.5, s * 12.6, top + 1.6, 7.4, tint(120, 118, 110), "-y -z")
         m.picture("dark", s * 13.8, 6.0, 7.42, 0.7, 5.0)
@@ -693,19 +693,49 @@ def prison_block():
 
 
 def prison_tower():
-    """What stands on each corner tower of the prison wall (origin at the tower's top)."""
-    m = Model(ground=False)
+    """What stands on each corner tower of the prison wall (origin at the tower's top): a cabin with a
+    walkway, searchlight, siren and sandbags, and the guard's things as he left them."""
+    m, paint = Model(ground=False), tint(104, 106, 98)
     m.box("RD_render", -3.4, 0.0, -3.4, 3.4, 0.3, 3.4, CONCRETE)
+    for s in (-1, 1):    # brackets under the walkway
+        for t in (-2.2, 0.0, 2.2):
+            m.beam("RD_render", (s * 3.3, 0.0, t), (s * 3.0, -0.7, t), 0.16, DARK, 3)
+            m.beam("RD_render", (t, 0.0, s * 3.3), (t, -0.7, s * 3.0), 0.16, DARK, 3)
     for a in (-2.6, 2.6):
         for b in (-2.6, 2.6):
             m.post("RD_render", a, b, 0.3, 3.0, 0.25, DARK)
     for s in (-2.6, 2.6):
-        m.box("RD_render", -2.6, 0.3, s - 0.08, 2.6, 1.3, s + 0.08, tint(104, 106, 98))
-        m.box("RD_render", s - 0.08, 0.3, -2.6, s + 0.08, 1.3, 2.6, tint(104, 106, 98))
+        m.box("RD_render", -2.6, 0.3, s - 0.08, 2.6, 1.3, s + 0.08, paint)
+        m.box("RD_render", s - 0.08, 0.3, -2.6, s + 0.08, 1.3, 2.6, paint)
+        for t in (-0.9, 0.9):    # mullions, and the lintel over the lost glass
+            m.post("RD_render", t, s, 1.3, 2.7, 0.08, DARK)
+            m.post("RD_render", s, t, 1.3, 2.7, 0.08, DARK)
+        m.box("RD_render", -2.6, 2.7, s - 0.06, 2.6, 3.0, s + 0.06, paint, "+y")
+        m.box("RD_render", s - 0.06, 2.7, -2.6, s + 0.06, 3.0, 2.6, paint, "+y")
+        k = 1 if s > 0 else -1
+        for y in (0.75, 1.2):    # the walkway's rail
+            m.beam("RD_render", (-3.35, y, k * 3.35), (3.35, y, k * 3.35), 0.05, METAL, 3)
+            m.beam("RD_render", (k * 3.35, y, -3.35), (k * 3.35, y, 3.35), 0.05, METAL, 3)
+        for t in (-3.35, 0.0):
+            m.post("RD_render", k * t, k * 3.35, 0.3, 1.2, 0.05, METAL)
+            m.post("RD_render", k * 3.35, k * t, 0.3, 1.2, 0.05, METAL)
     m.drum("RD_sheet", 0, 0, 3.0, 4.3, 4.6, tint(90, 70, 58), 4, False, 0.3)
     m.sheet("RD_render", [(-3.2, 3.0, 3.2), (3.2, 3.0, 3.2), (3.2, 3.0, -3.2), (-3.2, 3.0, -3.2)], DARK)
-    m.beam("RD_render", (2.4, 3.3, 2.4), (3.5, 3.0, 3.5), 0.12, METAL)
-    m.drum("RD_render", 3.5, 3.5, 2.7, 3.2, 0.32, METAL, 8)
+    m.beam("RD_render", (0, 4.2, 0), (0, 6.4, 0), 0.06, DARK, 3)
+    for a, b in ((-0.45, -0.2), (0.2, 0.45)):    # siren horns
+        m.beam("RD_render", (a, 4.75, 0), (b, 4.75, 0), 0.3, YELLOW, 6, True)
+    for s in (-1, 1):    # searchlights on two opposite corners, so each tower lights both ways
+        m.post("RD_render", s * 3.0, s * 3.0, 0.3, 1.5, 0.1, METAL)
+        m.beam("RD_render", (s * 2.9, 1.75, s * 2.9), (s * 3.3, 1.6, s * 3.3), 0.6, METAL, 8, True)
+        m.beam("RD_render", (s * 3.3, 1.6, s * 3.3), (s * 3.33, 1.59, s * 3.33), 0.48, (1.3, 1.25, 1.1), 8, True)
+        for k in range(5):    # sandbags on the sill
+            m.box("RD_render", -2.2 + 0.62 * k, 1.3, s * 2.6 - 0.2, -1.62 + 0.62 * k, 1.52, s * 2.6 + 0.2, [c * (0.85 + 0.08 * (k % 3)) for c in SAND], "-y")
+        for t in (-0.22, 0.22):    # a ladder down the outside, two sides, stopping above a man's reach
+            m.beam("RD_render", (s * 3.12, -6.0, t), (s * 3.12, 1.2, t), 0.06, METAL, 3)
+        for y in np.arange(-5.8, 0.2, 0.45):
+            m.beam("RD_render", (s * 3.12, y, -0.22), (s * 3.12, y, 0.22), 0.04, METAL, 3)
+    m.box("RD_render", -0.6, 0.3, -0.4, 0.5, 1.1, 0.3, TIMBER, "-y")    # a chest with the radio on it
+    m.box("RD_render", -0.35, 1.1, -0.2, 0.15, 1.4, 0.1, OLIVE, "-y")
     return m, [], (-3, 3, -3, 3)
 
 

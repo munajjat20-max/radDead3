@@ -297,49 +297,168 @@ def last_boat():
 
 
 def riot():
-    """The prison yard: pens cut open, mattresses burnt before the cell house, a bus at the gate."""
+    """The prison yard's ground (drive, ring road, pads, wear) and the old pen: ball court, fire, bus,
+    watchtower. Everything else in the walls comes from `interiors/compound.py`."""
     s = Scene()
     m = s.m
+    s.marks = []    # what the checks should see though it has no collider
+    asphalt, lane, slab, dirt = tint(74, 74, 76), tint(84, 84, 82), tint(142, 138, 126), tint(116, 98, 74)
+    paint, worn, oil = (1.0, 0.97, 0.85), tint(96, 82, 62), (0.07, 0.068, 0.066)
+
+    def ground(u0, u1, v0, v1, y, colour, firm=True):
+        """A flat field; `firm` keeps the grass off it."""
+        m.quad("RD_render", [(u0, y, v1), (u1, y, v1), (u1, y, v0), (u0, y, v0)], colour)
+        if firm:
+            s.stop(u0, u1, v0, v1, -0.3, 0.03)
+
+    def line(a, b, w=0.12, y=0.056, colour=paint):
+        """A painted line, along u or v."""
+        (u0, v0), (u1, v1) = a, b
+        du, dv = (w / 2, 0.0) if u0 == u1 else (0.0, w / 2)
+        ground(min(u0, u1) - du, max(u0, u1) + du, min(v0, v1) - dv, max(v0, v1) + dv, y, colour, False)
+
     # the frame is the yard's middle: the cell house stands at v = -48, the gate at v = +90
+    # pads first, each layer at its own height: 0.030 earth, 0.034 concrete, 0.038 asphalt, wear above
+    ground(-33.9, -6.0, -29.8, 33.8, 0.030, dirt)                      # the exercise yard
+    for box in ((-18.0, 18.0, -41.4, -30.0), (-16.0, 16.0, -69.0, -54.6), (-62.0, -45.0, -3.0, 19.0), (48.0, 60.6, -10.0, 1.0), (60.6, 85.0, -16.0, 4.0),
+                (52.0, 73.0, 59.7, 73.3), (62.0, 67.5, 16.0, 28.0), (20.0, 34.5, -56.0, -42.0), (-35.0, -20.0, -56.5, -46.0), (45.0, 67.0, -54.0, -46.0)):
+        ground(*box, 0.034, slab)
+    ground(-87.0, -43.0, 54.7, 73.3, 0.038, asphalt)                   # the car park and its way in
+    ground(-43.0, -4.0, 60.4, 67.6, 0.038, asphalt)
+    ground(4.0, 52.0, 64.4, 67.6, 0.036, lane)
+    ground(-4.0, 4.0, -41.4, 96.0, 0.038, asphalt)                     # the drive
+    for u in (-42.0, 42.0):                                            # the ring road
+        ground(u - 3.0, u + 3.0, -75.0, 43.0, 0.040, asphalt)
+    for u0, u1 in ((-39.0, -4.0), (4.0, 39.0)):
+        ground(u0, u1, 37.0, 43.0, 0.040, asphalt)
+    ground(-39.0, 39.0, -75.0, -69.0, 0.040, asphalt)
+    # paint
+    for v in np.arange(-26.0, 66.0, 6.0):
+        line((0.0, v), (0.0, v + 2.6), 0.14)
+    for u in (-3.7, 3.7):
+        for v in (-28.0, -6.0, 18.0, 46.0):
+            line((u, v), (u, v + 16.0), 0.1)
+    for v in np.arange(-66.0, 34.0, 9.0):
+        for u in (-42.0, 42.0):
+            line((u, v), (u, v + 2.6))
+    m.picture("arrow", 0.0, 0.058, 48.0, 1.8, 4.2, "+y")
+    for v0, v1 in ((54.8, 60.3), (67.7, 73.2)):
+        for k in range(16):
+            line((-86.4 + 2.74 * k, v0), (-86.4 + 2.74 * k, v1), 0.1)
+    # wear: patches, oil, drains, tyre marks, trodden ways
+    rng = np.random.default_rng(12)
+    for k, (u, v) in enumerate(((-1.6, 30.0), (2.0, 8.0), (-2.2, -14.0), (1.4, 57.0), (-42.6, -30.0), (42.8, 12.0), (41.2, -48.0), (-24.0, -72.4), (16.0, -71.8), (-20.0, 40.4), (28.0, 39.4), (-60.0, 64.4), (-75.0, 63.6))):
+        s.patch(u, v, rng.uniform(1.6, 3.0), rng.uniform(1.8, 4.0), tint(52, 52, 54) if k % 3 else oil, 0.048)
+    for u, v in ((-3.4, 36.4), (3.4, 12.0), (-3.4, -10.0), (-44.6, 8.0), (44.6, -20.0), (-10.0, -69.6), (20.0, 42.6), (-50.0, 61.0), (-57.0, 8.0)):
+        m.quad("RD_render", [(u - 0.45, 0.052, v + 0.45), (u + 0.45, 0.052, v + 0.45), (u + 0.45, 0.052, v - 0.45), (u - 0.45, 0.052, v - 0.45)], oil)
+        for a in (-0.3, -0.1, 0.1, 0.3):
+            line((u + a, v - 0.4), (u + a, v + 0.4), 0.06, 0.057, METAL)
+    def skid(points, w=0.26, gap=1.5):
+        """Two tyre marks along a bend."""
+        p = np.array(points, float)
+        d = np.gradient(p, axis=0)
+        n = np.c_[-d[:, 1], d[:, 0]] / np.hypot(*d.T)[:, None]
+        for side in (-gap / 2, gap / 2):
+            a, b = p + n * (side - w / 2), p + n * (side + w / 2)
+            for k in range(len(p) - 1):
+                m.quad("RD_render", [(a[k][0], 0.054, a[k][1]), (b[k][0], 0.054, b[k][1]), (b[k + 1][0], 0.054, b[k + 1][1]), (a[k + 1][0], 0.054, a[k + 1][1])][::-1], oil)
+    skid(((0.6, 72.0), (0.2, 66.0), (-1.0, 60.0), (-1.4, 55.0)))
+    skid(((1.6, 44.0), (2.0, 41.0), (4.5, 39.2), (9.0, 38.8), (14.0, 39.6)))
+    skid(((-41.4, 30.0), (-41.8, 24.0), (-43.0, 18.0), (-42.6, 13.0)))
+    skid(((-0.3, -69.0), (-0.3, -70.5), (-2.0, -72.6), (-7.0, -73.0)))
+    for a, b, w in (((-45.0, -20.0), (-59.0, -21.5), 1.5), ((-45.0, -56.0), (-63.0, -58.0), 1.6), ((-34.0, 3.0), (-39.0, 3.0), 2.6), ((34.0, 3.0), (39.0, 3.0), 2.6), ((45.0, -29.5), (74.0, -29.0), 1.4),
+                    ((10.4, 79.0), (10.0, 68.0), 1.5), ((46.0, 22.0), (62.0, 22.0), 1.8), ((-88.8, -13.0), (-75.0, -27.0), 1.2), ((-12.0, -44.0), (-20.0, -40.0), 1.4)):
+        p, q = np.array(a), np.array(b)    # trodden ways
+        d = (q - p) / np.linalg.norm(q - p)
+        n, mid = np.array((-d[1], d[0])) * w / 2, (p + q) / 2 + rng.uniform(-0.4, 0.4, 2)
+        for c, e in ((p, mid), (mid, q)):
+            m.quad("RD_render", [(c[0] + n[0], 0.032, c[1] + n[1]), (e[0] + n[0], 0.032, e[1] + n[1]), (e[0] - n[0], 0.032, e[1] - n[1]), (c[0] - n[0], 0.032, c[1] - n[1])], worn)
+    for u, v, w, d in ((16.0, -10.0, 17.0, 14.0), (17.0, 9.0, 15.0, 16.0), (17.0, 27.0, 14.0, 8.0), (20.0, 57.0, 16.0, 13.0), (63.0, -29.0, 21.0, 9.0), (-72.0, -27.0, 26.0, 20.0)):
+        s.patch(u, v, w, d, worn, 0.031)                               # mud where the crowds stood
+        s.stop(u - w * 0.38, u + w * 0.38, v - d * 0.38, v + d * 0.38, -0.3, 0.03)
+
+    # the pen's fences, one corner torn down, and the yard's own between them
     for u in (-34.0, 34.0):
         s.fence((u, -30.0), (u, 0.0), 1.4)
         s.fence((u, 6.0), (u, 34.0), 1.4)
         s.fence((min(u, u * 0.35), 34.0), (max(u, u * 0.35), 34.0), 1.4)
+    s.fence((-6.0, -29.0), (-6.0, -4.0), 1.4)
+    s.fence((-6.0, 2.0), (-6.0, 30.0), 1.4)
     m.sheet("RD_decor", [(-34.0, 0.05, 6.0), (-31.6, 0.2, 5.0), (-31.8, 2.5, 4.4), (-34.0, 2.8, 6.0)], METAL)
-    for v in (-20.0, 14.0):    # basketball posts
-        a = 1 if v < 0 else -1
-        m.post("RD_render", -20.0, v, 0.0, 3.4, 0.14, METAL)
-        m.box("RD_render", -20.9, 2.7, v + a * 0.5 - 0.04, -19.1, 3.8, v + a * 0.5 + 0.04, WHITE)
-        m.beam("RD_render", (-20.0, 3.2, v), (-20.0, 3.2, v + a * 0.5), 0.1, METAL)
-        s.stop(-20.15, -19.85, v - 0.15, v + 0.15, -0.3, 3.4)
-    m.quad("RD_render", [(-29.0, 0.05, 16.0), (-11.0, 0.05, 16.0), (-11.0, 0.05, -22.0), (-29.0, 0.05, -22.0)], (0.26, 0.26, 0.25))
-    for v in (-21.9, -3.0, 15.7):
-        m.quad("RD_render", [(-29.0, 0.07, v + 0.2), (-11.0, 0.07, v + 0.2), (-11.0, 0.07, v), (-29.0, 0.07, v)], (0.7, 0.68, 0.6))
-    s.patch(4.0, -30.0, 9.0, 7.0, ASH, 0.05)
+    # the ball court: 15 by 28 m, hoops 3.05 up, the net of one torn away
+    ground(-31.5, -14.5, -15.5, 14.5, 0.036, tint(98, 104, 98), False)
+    for u in (-30.5, -15.5):
+        line((u, -14.5), (u, 13.5))
+    for v in (-14.5, -0.5, 13.5):
+        line((-30.5, v), (-15.5, v))
+    for t in np.arange(12) * np.pi / 6:
+        a, b = np.array((np.cos(t), np.sin(t))), np.array((np.cos(t + np.pi / 6), np.sin(t + np.pi / 6)))
+        p, q = [(-23.0 + c[0] * r, 0.056, -0.5 + c[1] * r) for r in (1.75, 1.87) for c in (a, b)][:2], [(-23.0 + c[0] * 1.87, 0.056, -0.5 + c[1] * 1.87) for c in (b, a)]
+        m.quad("RD_render", [*p, *q][::-1], paint)
+    for v, a in ((-14.5, 1), (13.5, -1)):
+        for u in (-25.4, -20.6):
+            line((u, v), (u, v + a * 5.8))
+        line((-25.4, v + a * 5.8), (-20.6, v + a * 5.8))
+        m.post("RD_render", -23.0, v - a * 1.2, 0.0, 3.3, 0.16, METAL)
+        m.beam("RD_render", (-23.0, 3.2, v - a * 1.2), (-23.0, 3.3, v + a * 0.1), 0.12, METAL)
+        m.box("RD_render", -23.9, 2.85, v + a * 0.1, -22.1, 3.95, v + a * 0.16, WHITE)
+        line_ = [(-23.0 + 0.3 * np.cos(t), 3.05, v + a * 0.5 + 0.3 * np.sin(t)) for t in np.arange(8) * np.pi / 4]
+        for p, q in zip(line_, line_[1:] + line_[:1]):
+            m.beam("RD_render", p, q, 0.04, RED, 3)
+        s.stop(-23.15, -22.85, v - a * 1.2 - 0.15, v - a * 1.2 + 0.15, -0.3, 3.3)
+    m.drum("RD_render", -17.2, 5.2, 0.05, 0.27, 0.12, tint(150, 76, 40), 6, True, 0.06)    # the ball
+    for v in (-8.0, 0.0, 8.0):    # benches along the court
+        m.box("RD_render", -13.7, 0.4, v - 1.2, -13.2, 0.48, v + 1.2, TIMBER)
+        for q in (-0.9, 0.9):
+            m.box("RD_render", -13.65, 0.0, v + q - 0.1, -13.25, 0.4, v + q + 0.1, CONCRETE, "-y +y")
+        s.stop(-13.7, -13.2, v - 1.2, v + 1.2, -0.3, 0.48)
+    # the running line, round the yard inside the fence
+    for u in (-33.0, -7.2):
+        line((u, -26.8), (u, 30.8), 0.1, 0.050)
+    for v in (-28.8, 32.8):
+        line((-31.0, v), (-9.2, v), 0.1, 0.050)
+    for a, b in (((-33.0, -26.8), (-31.0, -28.8)), ((-7.2, -26.8), (-9.2, -28.8)), ((-33.0, 30.8), (-31.0, 32.8)), ((-7.2, 30.8), (-9.2, 32.8))):
+        m.beam("RD_render", (a[0], 0.02, a[1]), (b[0], 0.02, b[1]), 0.07, paint, 4)
+    for k in range(3):    # the phones, one handset hanging
+        v = -24.0 + 1.3 * k
+        m.box("RD_render", -33.9, 1.0, v - 0.45, -33.4, 2.0, v + 0.45, BLUE, "+x")
+        m.box("RD_render", -33.85, 1.15, v - 0.18, -33.6, 1.7, v + 0.18, DARK, "-x")
+        m.beam("RD_render", (-33.55, 1.2, v), (-33.4, 0.4 if k == 1 else 1.05, v + 0.05), 0.03, METAL, 3)
+    s.stop(-33.95, -33.4, -24.5, -20.9, -0.3, 2.0)
+    s.flat("papers", -20.0, -21.0, 3.0, 2.2)
+    s.flat("blood", -27.0, 3.0, 1.8, 2.2)
+    s.marks += [(-21.5, -18.5, -22.0, -20.0, 0.0), (-28.0, -26.0, 2.0, 4.0, 0.0)]
+
+    # the mattress fire, beside the drive
+    s.patch(10.0, -26.0, 8.0, 6.0, ASH, 0.046)
     rng = np.random.default_rng(8)
-    for k in range(9):    # the mattress fire
-        with m.at(4.0 + rng.normal(0, 1.4), 0.1 + 0.12 * (k % 4), -30.0 + rng.normal(0, 1.1), rng.uniform(0, 3)):
+    for k in range(9):
+        with m.at(10.0 + rng.normal(0, 1.2), 0.05 + 0.13 * (k % 4), -26.0 + rng.normal(0, 0.9), rng.uniform(0, 3)):
             m.box("RD_render", -0.45, 0.0, -0.95, 0.45, 0.16, 0.95, SOOT if k < 6 else tint(120, 116, 98))
-    s.stop(2.2, 5.8, -31.6, -28.4, -0.3, 0.6)
-    s.solid += watchtower(m, 26.0, 22.0, 5.0)
-    s.put(bus, -5.5, 74.0, 0.35, tint(112, 116, 112), DARK)
-    s.put(police_car, 5.8, 82.0, 2.3)
-    s.jersey(-4.0, 88.0)
-    s.jersey(-6.4, 88.2, 0.1)
-    s.jersey(6.0, 87.0, 0.5)
+    s.stop(8.2, 11.8, -27.5, -24.5, -0.3, 0.6)
+    s.solid += watchtower(m, 26.0, 21.0, 5.0)
+    s.put(bus, 9.6, 53.4, 0.06, tint(112, 116, 112), DARK)
+    s.put(police_car, -9.4, 54.0, 2.3)
+    s.luggage(13.2, 56.5, 9, 3)    # they were told one bag each
+    s.marks.append((12.2, 14.2, 55.5, 57.5, 0.0))
     board(m, "prison", 14.0, 93.0, 5.0, 0.64, 2.4)
-    for x0, z0, x1, z1 in ((16.0, 52.0, 24.0, 58.0),):    # the guard post by the gate
-        m.box("RD_brick", x0, 0.0, z0, x1, 3.0, z1, (0.8, 0.78, 0.75), "-y")
-        m.box("RD_render", x0 - 0.4, 3.0, z0 - 0.4, x1 + 0.4, 3.25, z1 + 0.4, DARK)
-        m.picture("door_steel", x0 + 1.4, 1.1, z1 + 0.02, 1.0, 2.2)
-        m.picture("dark", x0 + 4.8, 1.7, z1 + 0.02, 3.4, 1.2)
-        m.picture("tag_out", x0 - 0.02, 1.3, (z0 + z1) / 2, 4.4, 1.1, "-x")
-        s.stop(x0, x1, z0, z1, -0.3, 3.0)
-    for k, (u, v) in enumerate(((2.0, -24.0), (7.4, -22.0), (-3.0, 20.0), (3.4, 46.0))):
+    board(m, "evac", 13.6, 49.4, 3.0, 0.4, 2.0, 0.3)
+    board(m, "block_a", -5.2, -30.2, 2.6, 0.34, 1.9)
+    board(m, "chapel", -58.6, -51.2, 2.8, 0.36, 1.6, np.pi / 2)
+    board(m, "triage", 8.4, 24.4, 2.8, 0.36, 1.8, -np.pi / 2)
+    for k, (u, v) in enumerate(((3.0, -24.0), (5.4, -20.6), (-3.0, 20.0), (3.4, 46.0))):
         bag(m, u, v, k * 1.3, tint(120, 84, 58))
         s.flat("blood", u + 0.4, v + 0.3, 1.6, 1.8)
-    s.crates(20.0, -26.0, 4, TIMBER, 5)
-    m.picture("arrow", 0.0, 0.06, 66.0, 2.0, 4.6, "+y")
+        s.marks.append((u - 0.5, u + 0.5, v - 0.5, v + 0.5, 0.0))
+    # the wall itself gave a little on the east side: cracks and fallen blocks, no way through
+    m.quad("RD_render", [(104.44, 0.2, 53.2), (104.44, 0.4, 48.6), (104.44, 3.4, 49.6), (104.44, 4.4, 52.0)], (0.2, 0.19, 0.18))
+    for y, a, b in ((1.0, 49.0, 52.6), (2.0, 49.4, 52.2), (3.0, 50.0, 51.9)):
+        m.beam("RD_render", (104.4, y, a), (104.4, y + 0.1, b), 0.04, RUST, 3)
+    for k in range(14):
+        a = rng.uniform(0.2, 0.55)
+        with m.at(103.6 - abs(rng.normal(0, 0.9)), 0.0, 51.0 + rng.normal(0, 1.1), rng.uniform(0, 3)):
+            m.box("RD_render", -a, 0.0, -a * 0.7, a, a * 1.1, a * 0.6, CONCRETE, "-y")
+    s.stop(102.2, 104.5, 49.2, 52.8, -0.3, 0.6)
     return s
 
 

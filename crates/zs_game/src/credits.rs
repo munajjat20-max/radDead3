@@ -19,6 +19,7 @@ pub struct Credit {
 pub const PER_PAGE: usize = 4;
 
 const CC_BY: &str = "CC BY 4.0";
+const CC_BY_3: &str = "CC BY 3.0";
 
 pub const CREDITS: &[Credit] = &[
     Credit {
@@ -68,6 +69,36 @@ pub const CREDITS: &[Credit] = &[
         author: "Burak Mescioglu",
         license: CC_BY,
         used_for: "House furniture",
+    },
+    Credit {
+        name: "Furniture Kit",
+        author: "Kenney",
+        license: "CC0",
+        used_for: "Interior props (armchair, basin, bear, bin, carton_open, coffee_machine, computer_screen, lamp_table, microwave, plant, radio, sofa; scaled and recoloured)",
+    },
+    Credit {
+        name: "Toolbox",
+        author: "jeremy",
+        license: CC_BY_3,
+        used_for: "Workshop and garage toolboxes (scaled and recoloured)",
+    },
+    Credit {
+        name: "Generator",
+        author: "KolosStudios",
+        license: CC_BY_3,
+        used_for: "Compound generator (scaled and recoloured)",
+    },
+    Credit {
+        name: "Wooden Pallet",
+        author: "J-Toastie",
+        license: CC_BY_3,
+        used_for: "Warehouse pallets (scaled, texture shrunk and recoloured)",
+    },
+    Credit {
+        name: "Interior furniture and interiors",
+        author: "RadDead",
+        license: "Own work",
+        used_for: "Parametric interior furniture, prison, compound, and civic, resort and terminal interiors",
     },
     Credit {
         name: "Walker zombies",

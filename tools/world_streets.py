@@ -160,7 +160,7 @@ def main():
                     hang(street["phone"], walk, side, v1 + 2.2, np.pi)
                 elif roll < 0.15 and clear_by(side * 0.8, 1.0):
                     hang(street["notice"], walk, side * 0.8, v1 + 2.3)
-                if rng.random() < (0.45 if town in ("City A", "City B") else 0.2):
+                if rng.random() < (0.72 if town in ("City A", "City B") else 0.42):
                     hang(trash[rng.choice(3, p=(0.6, 0.15, 0.25))], walk, rng.uniform(u0, u1), v1 + rng.uniform(1.4, 2.2), rng.uniform(0, 6.3), "D")
                 corner = left > u0 - 1.4 or right < u1 + 1.4
                 if corner and town in ("City A", "City B") and rng.random() < 0.3:
@@ -175,7 +175,7 @@ def main():
             choice = str(rng.choice([s for s in trades if s != last.get(town)]))
             last[town] = choice
             hang(shops[choice][0 if name.startswith("R3_") else 1], frame, 0.0, v1 - (0.06 if name.startswith("R3_") else 0.0), solids=[])
-        elif name.startswith("R2_") and rng.random() < 0.8:
+        elif name.startswith("R2_") and rng.random() < 0.92:
             extra = str(rng.choice(["porch", "dish", "boards", "store"], p=(0.3, 0.25, 0.25, 0.2)))
             roof = {"R2_A": 2.6, "R2_B": 2.7, "R2_C": 2.4, "R2_D": 2.5, "R2_E": 2.4, "R2_F": 2.4}[name[:4]]
             made = f"Pr_{extra}_{name[3]}"
@@ -186,10 +186,10 @@ def main():
 
         # the gap on the +u side, when a neighbour stands across it
         mid = u1 + 1.75
-        if town and fronts and not free(u1 + 4.6, v1 - 1.5) and free(mid, v1 - 1.5, 0.9) and rng.random() < 0.5:
+        if town and fronts and not free(u1 + 4.6, v1 - 1.5) and free(mid, v1 - 1.5, 0.9) and rng.random() < 0.75:
             hang(alleys[rng.integers(3)], frame, mid, v1 - 1.5)
         # the yard behind, up to 7 m deep
-        if town and rng.random() < 0.6 and all(free(u, v0 - d) and not on_road(u, v0 - d) for u in (-4.2, 0, 4.2) for d in (1.5, 4.0, 6.4)):
+        if town and rng.random() < 0.80 and all(free(u, v0 - d) and not on_road(u, v0 - d) for u in (-4.2, 0, 4.2) for d in (1.5, 4.0, 6.4)):
             px, pz = at(np.array((-4, 0, 4, 0)), np.array((v0 - 6, v0 - 6, v0 - 6, v0 - 2)))
             g = ground(px, pz)
             if np.ptp(g) < 0.5:
