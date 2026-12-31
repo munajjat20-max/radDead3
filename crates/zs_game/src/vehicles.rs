@@ -65,6 +65,41 @@ struct Wheel {
 #[derive(Component)]
 struct Lamp(Slot);
 
+/// Forward headlight beam attached to a drivable vehicle.
+#[derive(Component)]
+struct HeadlightBeam;
+
+/// Ambient fill light around a drivable vehicle when headlights are on.
+#[derive(Component)]
+struct HeadlightFill;
+
+/// Three-step headlight setting cycled with `L` (or touch `LIGHT`) while driving.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HeadlightMode {
+    Off = 0,
+    #[default]
+    Normal = 1,
+    High = 2,
+}
+
+impl HeadlightMode {
+    fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Normal,
+            Self::Normal => Self::High,
+            Self::High => Self::Off,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Normal => "LOW",
+            Self::High => "HIGH",
+        }
+    }
+}
+
 /// What the player is doing with vehicles.
 #[derive(Resource, Default)]
 pub struct Driving {
@@ -91,7 +126,8 @@ pub struct VehicleKit {
     paint: Vec<Handle<StandardMaterial>>,
     glass: Handle<StandardMaterial>,
     detail: Handle<StandardMaterial>,
-    head: [Handle<StandardMaterial>; 2],
+    /// Off, normal (low beam), and high beam.
+    head: [Handle<StandardMaterial>; 3],
     /// Off, on, and braking.
     tail: [Handle<StandardMaterial>; 3],
     rust: Handle<StandardMaterial>,
@@ -114,11 +150,12 @@ pub struct VehiclesPlugin;
 impl Plugin for VehiclesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Driving>()
+            .init_resource::<HeadlightMode>()
             .add_systems(PreStartup, build_kit)
             .add_systems(Startup, (park, spawn_line))
             .add_systems(
                 Update,
-                (enter_exit, drive, follow, seat_rider, bump, draw, show_line)
+                (enter_exit, toggle_headlights, drive, follow, seat_rider, bump, draw, show_line)
                     .chain()
                     .run_if(crate::settings::playing)
                     .after(crate::player::drive_player)
@@ -152,7 +189,8 @@ fn build_kit(
         .collect();
     let glass = material(Color::srgb(0.05, 0.06, 0.07), 0.08, 0.5, none);
     let detail = material(Color::WHITE, 0.6, 0.35, none);
-    let head = [none, LinearRgba::rgb(3.0, 2.7, 2.0)].map(|glow| material(Color::srgb(0.62, 0.62, 0.58), 0.12, 0.3, glow));
+    let head = [none, LinearRgba::rgb(3.0, 2.7, 2.0), LinearRgba::rgb(7.5, 7.0, 5.6)]
+        .map(|glow| material(Color::srgb(0.62, 0.62, 0.58), 0.12, 0.3, glow));
     let tail = [0.0, 0.35, 4.0].map(|red| material(Color::srgb(0.34, 0.02, 0.02), 0.2, 0.0, LinearRgba::rgb(red, red * 0.03, 0.0)));
     // With the glass out, the inside of the far side is seen through the windows.
     let mut shell = |colour| {
@@ -214,6 +252,45 @@ fn assemble(parent: &mut ChildSpawnerCommands, kit: &VehicleKit, index: usize, w
     let model = &kit.models[index];
     let radius = vehicle_mesh::wheel_radius(spec);
     dress(parent, kit, index, &model.body, wreck);
+    if wreck.is_none() {
+        let nose_z = -spec.length * 0.5 - 0.05;
+        let lamp_y = (spec.height * 0.42).max(0.55);
+        let xs: &[f32] = if spec.class == Class::Bike {
+            &[0.0]
+        } else {
+            &[-spec.width * 0.34, spec.width * 0.34]
+        };
+        for &lx in xs {
+            parent.spawn((
+                HeadlightBeam,
+                SpotLight {
+                    intensity: 2_800_000.0,
+                    range: 36.0,
+                    color: Color::srgb(1.0, 0.94, 0.80),
+                    shadows_enabled: false,
+                    inner_angle: 0.30,
+                    outer_angle: 0.62,
+                    ..default()
+                },
+                Transform::from_xyz(lx, lamp_y, nose_z)
+                    .with_rotation(Quat::from_rotation_x(-0.14)),
+                Visibility::Hidden,
+            ));
+        }
+        // Soft surrounding fill so the area right around the car is lit when beams are on.
+        parent.spawn((
+            HeadlightFill,
+            PointLight {
+                intensity: 65_000.0,
+                range: 9.0,
+                color: Color::srgb(1.0, 0.92, 0.78),
+                shadows_enabled: false,
+                ..default()
+            },
+            Transform::from_xyz(0.0, lamp_y + 0.45, nose_z - 1.2),
+            Visibility::Hidden,
+        ));
+    }
     // A motorcycle's pairs of wheels are one each.
     let places: &[usize] = if spec.class == Class::Bike { &[0, 2] } else { &[0, 1, 2, 3] };
     for (n, &place) in places.iter().enumerate() {
@@ -660,15 +737,35 @@ fn stance(spec: &Spec, v: &Vehicle) -> Transform {
     Transform::from_xyz(v.position.x, v.height(spec), v.position.y).with_rotation(turn)
 }
 
+/// Cycles vehicle headlights Off -> Normal (LOW) -> High -> Off on `L` / touch `LIGHT` while driving.
+fn toggle_headlights(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    keys: Res<ButtonInput<KeyCode>>,
+    driving: Res<Driving>,
+    mut mode: ResMut<HeadlightMode>,
+) {
+    if driving.car.is_some() && keys.just_pressed(KeyCode::KeyL) {
+        *mode = mode.next();
+        commands.spawn((
+            AudioPlayer::new(assets.load("audio/player/flashlight_click.ogg")),
+            PlaybackSettings::DESPAWN,
+        ));
+    }
+}
+
 /// Puts each vehicle where it is, its wheels on the ground, and lights its lamps.
 fn draw(
     time: Res<Time>,
     kit: Res<VehicleKit>,
     driving: Res<Driving>,
+    mode: Res<HeadlightMode>,
     player: Single<&Player>,
     mut cars: Query<(Entity, &Drivable, &mut Transform, &mut Visibility, &Children)>,
     mut wheels: Query<(&mut Wheel, &mut Transform), Without<Drivable>>,
     mut lamps: Query<(&Lamp, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut beams: Query<(&mut SpotLight, &mut Transform, &mut Visibility), (With<HeadlightBeam>, Without<Drivable>, Without<Wheel>, Without<HeadlightFill>)>,
+    mut fills: Query<(&mut PointLight, &mut Visibility), (With<HeadlightFill>, Without<Drivable>, Without<Wheel>, Without<HeadlightBeam>)>,
     tree: Query<&Children>,
     mut lit: Local<Option<Entity>>,
 ) {
@@ -699,14 +796,55 @@ fn draw(
             }
         }
         if mine || *lit == Some(entity) {
+            let head_idx = if mine { *mode as usize } else { 0 };
             for child in tree.iter_descendants(entity) {
                 if let Ok((lamp, mut material)) = lamps.get_mut(child) {
                     let want = match lamp.0 {
-                        Slot::Head => &kit.head[usize::from(mine)],
+                        Slot::Head => &kit.head[head_idx],
                         _ => &kit.tail[if mine { 1 + usize::from(v.braking) } else { 0 }],
                     };
                     if material.0 != *want {
                         material.0 = want.clone();
+                    }
+                }
+                if let Ok((mut spot, mut tf, mut vis)) = beams.get_mut(child) {
+                    match if mine { *mode } else { HeadlightMode::Off } {
+                        HeadlightMode::Off => {
+                            vis.set_if_neq(Visibility::Hidden);
+                        }
+                        HeadlightMode::Normal => {
+                            spot.intensity = 2_800_000.0;
+                            spot.range = 36.0;
+                            spot.inner_angle = 0.30;
+                            spot.outer_angle = 0.62;
+                            tf.rotation = Quat::from_rotation_x(-0.14);
+                            vis.set_if_neq(Visibility::Inherited);
+                        }
+                        HeadlightMode::High => {
+                            spot.intensity = 7_500_000.0;
+                            spot.range = 75.0;
+                            spot.inner_angle = 0.40;
+                            spot.outer_angle = 0.78;
+                            tf.rotation = Quat::from_rotation_x(-0.04);
+                            vis.set_if_neq(Visibility::Inherited);
+                        }
+                    }
+                }
+                if let Ok((mut fill, mut vis)) = fills.get_mut(child) {
+                    match if mine { *mode } else { HeadlightMode::Off } {
+                        HeadlightMode::Off => {
+                            vis.set_if_neq(Visibility::Hidden);
+                        }
+                        HeadlightMode::Normal => {
+                            fill.intensity = 65_000.0;
+                            fill.range = 9.0;
+                            vis.set_if_neq(Visibility::Inherited);
+                        }
+                        HeadlightMode::High => {
+                            fill.intensity = 140_000.0;
+                            fill.range = 14.0;
+                            vis.set_if_neq(Visibility::Inherited);
+                        }
                     }
                 }
             }
@@ -733,12 +871,18 @@ fn spawn_line(mut commands: Commands) {
 
 fn show_line(
     driving: Res<Driving>,
+    mode: Res<HeadlightMode>,
     cars: Query<&Drivable>,
     mut line: Single<&mut Text, With<VehicleLine>>,
 ) {
     let text = match (driving.car, driving.near) {
         (Some((entity, spec)), _) => cars.get(entity).map_or(String::new(), |car| {
-            format!("{}   {:.0} km/h", spec.name, car.state.speed().abs() * 3.6)
+            format!(
+                "{}   {:.0} km/h   [L] LIGHTS: {}",
+                spec.name,
+                car.state.speed().abs() * 3.6,
+                mode.label()
+            )
         }),
         (None, Some(spec)) => format!("{}: E / DRIVE to get in", spec.name),
         _ => String::new(),

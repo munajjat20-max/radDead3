@@ -69,10 +69,12 @@ fn toggle_flashlight(
     mut commands: Commands,
     assets: Res<AssetServer>,
     keys: Res<ButtonInput<KeyCode>>,
+    driving: Res<crate::vehicles::Driving>,
     mut light: Single<&mut Visibility, With<Flashlight>>,
     mut on: ResMut<FlashlightOn>,
 ) {
-    if keys.just_pressed(KeyCode::KeyL) {
+    // While driving, L / touch LIGHT cycles the vehicle's headlights instead.
+    if driving.car.is_none() && keys.just_pressed(KeyCode::KeyL) {
         commands.spawn((AudioPlayer::new(assets.load(CLICK)), PlaybackSettings::DESPAWN));
         let next = **light == Visibility::Hidden;
         on.0 = next;
