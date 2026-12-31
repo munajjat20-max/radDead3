@@ -20,8 +20,14 @@ use bevy::{
 
 use self::leaves::Leaf;
 use crate::map;
-use crate::player::Player;
+use crate::player::{Player, PlayerCamera};
 use crate::terrain::{HEIGHTFIELD, SPAWN_EAST, SPAWN_SOUTH};
+
+/// Marks a 16 m shadowless grass patch with its world `(x, z)` centre for view-cone culling.
+#[derive(Component)]
+struct GrassPatch {
+    center: Vec2,
+}
 
 static MASK: &[u8] = include_bytes!("../assets/terrain/grass_mask.bin");
 /// The mask's squares: 2 m, 2500 along a side.
@@ -45,7 +51,8 @@ pub struct GrassPlugin;
 impl Plugin for GrassPlugin {
     fn build(&self, app: &mut App) {
         if map::is_on() {
-            app.add_plugins((leaves::plugin, far_trees::plugin)).add_systems(Update, grow);
+            app.add_plugins((leaves::plugin, far_trees::plugin))
+                .add_systems(Update, (grow, cull_behind_camera));
         }
     }
 }
@@ -159,6 +166,7 @@ fn grow(
 ) {
     let _span = crate::perf::span("grass");
     let at = player.body.position;
+    let ahead = zs_core::math::forward(player.body.yaw);
     live.retain(|&patch, entity| {
         let keep = distance(at, patch) <= range() + PATCH;
         if let (false, Some(entity)) = (keep, entity) {
@@ -172,13 +180,49 @@ fn grow(
         .flat_map(|x| (cz - reach..=cz + reach).map(move |z| (x, z)))
         .filter(|p| !live.contains_key(p) && distance(at, *p) <= range())
         .collect();
-    missing.sort_by(|a, b| distance(at, *a).total_cmp(&distance(at, *b)));
+    // Build patches inside the camera's forward cone before patches behind the player.
+    let score = |p: &(i32, i32)| {
+        let d = distance(at, *p);
+        let center = zs_core::Vec2::new((p.0 as f32 + 0.5) * PATCH, (p.1 as f32 + 0.5) * PATCH);
+        let dir = (center - at).normalized_or_zero();
+        if dir.dot(ahead) >= 0.0 { d } else { d + PATCH * 2.0 }
+    };
+    missing.sort_by(|a, b| score(a).total_cmp(&score(b)));
     for patch in missing.into_iter().take(SPAWNS_PER_TICK) {
+        let center = Vec2::new((patch.0 as f32 + 0.5) * PATCH, (patch.1 as f32 + 0.5) * PATCH);
         let entity = patch_mesh(patch).map(|mesh| {
             commands
-                .spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(leaf.0.clone()), NotShadowCaster))
+                .spawn((
+                    GrassPatch { center },
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(leaf.0.clone()),
+                    NotShadowCaster,
+                ))
                 .id()
         });
         live.insert(patch, entity);
+    }
+}
+
+/// Hides shadowless 16 m grass patches sitting well behind the camera (zero pop-in, zero
+/// despawn/respawn thrash, and tree shadows stay completely intact).
+fn cull_behind_camera(
+    camera: Single<&GlobalTransform, With<PlayerCamera>>,
+    mut patches: Query<(&GrassPatch, &mut Visibility)>,
+) {
+    let eye = camera.translation();
+    let ahead = camera.forward().as_vec3();
+    let ahead_xz = Vec2::new(ahead.x, ahead.z).normalize_or_zero();
+    let eye_xz = Vec2::new(eye.x, eye.z);
+    for (patch, mut vis) in &mut patches {
+        let to = patch.center - eye_xz;
+        let dist = to.length();
+        // Keep nearby patches visible so quick downward looks or flicks never pop.
+        let behind = dist > 14.0 && (to / dist).dot(ahead_xz) < -0.25;
+        vis.set_if_neq(if behind {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
     }
 }
