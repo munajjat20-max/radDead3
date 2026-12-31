@@ -799,9 +799,11 @@ pub fn pose_zombies(
     }
 }
 
-/// Gives each zombie's skin a slightly different shade.
+/// Gives each zombie's skin a slightly different shade while sharing quantized material buckets
+/// (`4` buckets per base material) so Bevy 0.16 can GPU-instance/batch the zombie horde.
 pub fn tint_zombies(
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut buckets: Local<std::collections::HashMap<(AssetId<StandardMaterial>, i8), Handle<StandardMaterial>>>,
     mut added: Query<
         (Entity, &mut MeshMaterial3d<StandardMaterial>),
         Added<MeshMaterial3d<StandardMaterial>>,
@@ -827,10 +829,17 @@ pub fn tint_zombies(
         let Ok(variant) = variants.get(root) else {
             continue;
         };
+        // Quantize continuous tint (-1..1) into 4 shared buckets (-1, 0, 1, 2) for GPU instancing.
+        let bucket = ((variant.0.tint + 1.0) * 1.99).floor().clamp(0.0, 3.0) as i8 - 1;
+        let key = (handle.0.id(), bucket);
+        if let Some(shared) = buckets.get(&key) {
+            handle.0 = shared.clone();
+            continue;
+        }
         let Some(mut material) = materials.get(&handle.0).cloned() else {
             continue;
         };
-        let tint = variant.0.tint;
+        let tint = (bucket as f32 - 0.5) * 0.65;
         let colour = material.base_color.to_srgba();
         material.base_color = Color::srgba(
             (colour.red * (1.0 + tint * 0.15)).clamp(0.0, 1.0),
@@ -838,7 +847,9 @@ pub fn tint_zombies(
             (colour.blue * (1.0 - tint * 0.12)).clamp(0.0, 1.0),
             colour.alpha,
         );
-        handle.0 = materials.add(material);
+        let created = materials.add(material);
+        buckets.insert(key, created.clone());
+        handle.0 = created;
     }
 }
 

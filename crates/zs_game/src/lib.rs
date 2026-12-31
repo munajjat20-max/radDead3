@@ -17,6 +17,7 @@ mod daynight;
 mod dev;
 mod extra_sounds;
 mod flashlight;
+mod gore_fx;
 mod heart_monitor;
 mod house;
 mod hud;
@@ -122,6 +123,7 @@ pub fn main() {
     .add_plugins(player_health::PlayerHealthPlugin)
     .add_plugins(shot_alert::ShotAlertPlugin)
     .add_plugins(blood::BloodPlugin)
+    .add_plugins(gore_fx::GoreFxPlugin)
     .add_plugins(special_zombies::SpecialZombiesPlugin)
     .add_plugins(bodycam_film::BodycamFilmPlugin)
     .add_plugins(flashlight::FlashlightPlugin)

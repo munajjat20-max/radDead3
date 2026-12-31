@@ -477,13 +477,42 @@ fn merge(
                 Some(VertexAttributeValues::Float32x2(uv)) => build.uvs.extend_from_slice(uv),
                 _ => build.uvs.extend(std::iter::repeat_n([0.0, 0.0], p.len())),
             }
-            // bushes take their green from vertex colours; white where a part has none
+            // Procedural world-space weathering: dried mud/grime near ground, moss on upward
+            // faces, and subtle rust/soot pockets — zero extra draw calls on Android.
+            let weather_tint = |world_pos: Vec3, world_n: Vec3| -> [f32; 4] {
+                let patch = ((world_pos.x * 0.19).sin() * (world_pos.z * 0.23).cos() * 0.5 + 0.5)
+                    .clamp(0.0, 1.0);
+                // Dried mud / grime near low elevation.
+                let mud = (1.0 - ((world_pos.y - thing.at[1]) / 1.4).clamp(0.0, 1.0)) * 0.22;
+                // Damp moss on upward-facing horizontal surfaces.
+                let moss = ((world_n.y - 0.55) / 0.45).clamp(0.0, 1.0) * 0.18 * patch;
+                // Subtle rust/weathering stain variation.
+                let rust = (patch - 0.65).max(0.0) * 0.28;
+                [
+                    (1.0 - mud * 0.55 - moss * 0.45 + rust * 0.12).clamp(0.55, 1.05),
+                    (1.0 - mud * 0.62 + moss * 0.14 - rust * 0.18).clamp(0.55, 1.05),
+                    (1.0 - mud * 0.72 - moss * 0.52 - rust * 0.26).clamp(0.50, 1.05),
+                    1.0,
+                ]
+            };
             match source.attribute(Mesh::ATTRIBUTE_COLOR) {
                 Some(VertexAttributeValues::Float32x4(c)) => {
-                    build.colours.extend_from_slice(c);
+                    build.colours.extend(c.iter().enumerate().map(|(i, base_c)| {
+                        let wp = place.transform_point3(Vec3::from(p[i]));
+                        let wn = (turn * (Vec3::from(n[i]) / scale)).normalize_or_zero();
+                        let w = weather_tint(wp, wn);
+                        [base_c[0] * w[0], base_c[1] * w[1], base_c[2] * w[2], base_c[3]]
+                    }));
                     build.coloured = true;
                 }
-                _ => build.colours.extend(std::iter::repeat_n([1.0; 4], p.len())),
+                _ => {
+                    build.colours.extend((0..p.len()).map(|i| {
+                        let wp = place.transform_point3(Vec3::from(p[i]));
+                        let wn = (turn * (Vec3::from(n[i]) / scale)).normalize_or_zero();
+                        weather_tint(wp, wn)
+                    }));
+                    build.coloured = true;
+                }
             }
             match source.indices() {
                 Some(indices) => build.indices.extend(indices.iter().map(|i| base + i as u32)),
@@ -507,13 +536,17 @@ fn merge(
         .collect()
 }
 
-/// Haze that swallows the distance, so things are not seen popping in at the edge of their range.
+/// Layered atmospheric depth fog with directional scattering that builds tension and smoothly
+/// hides low-poly background geometry.
 fn add_fog(mut commands: Commands, cameras: Query<Entity, Added<PlayerCamera>>) {
     for camera in &cameras {
         commands.entity(camera).insert(DistanceFog {
-            color: Color::linear_rgb(0.05, 0.052, 0.058),
-            falloff: FogFalloff::Exponential { density: FOG_DENSITY },
-            ..default()
+            color: Color::linear_rgb(0.048, 0.054, 0.062),
+            directional_light_color: Color::linear_rgba(0.18, 0.20, 0.24, 0.45),
+            directional_light_exponent: 12.0,
+            falloff: FogFalloff::ExponentialSquared {
+                density: FOG_DENSITY * 1.15,
+            },
         });
     }
 }
