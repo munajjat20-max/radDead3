@@ -286,8 +286,9 @@ pub fn remove_far_zombies(
 }
 
 /// A free dry spot for a new zombie that the player cannot see appear: 20 to 90 m from `you`
-/// and behind a wall, or well behind their back (`facing` is the way they look). Inside a house
-/// about two times in five when there is one in reach. `rand` gives numbers from 0 up to 1.
+/// and behind a wall, well behind their back, or far out of their central view (`facing` is the
+/// way they look). Mostly outdoors so zombies roam the streets; inside a building about 15% of
+/// the time when one is in reach. `rand` gives numbers from 0 up to 1.
 fn hidden_spot(
     arena: &Arena,
     nav: &NavGrid,
@@ -302,8 +303,8 @@ fn hidden_spot(
         .map(|room| room.center())
         .filter(|c| (20.0..90.0).contains(&c.distance(you)))
         .collect();
-    let indoors = !near.is_empty() && rand() < 0.4;
-    (0..16).find_map(|_| {
+    let indoors = !near.is_empty() && rand() < 0.15;
+    (0..24).find_map(|_| {
         let at = if indoors {
             let room = near[(rand() * near.len() as f32) as usize % near.len()];
             room + Ground::new(rand() - 0.5, rand() - 0.5) * 3.0
@@ -312,8 +313,11 @@ fn hidden_spot(
             you + Ground::new(angle.cos(), angle.sin()) * (20.0 + 70.0 * rand())
         };
         let away = at - you;
+        let dist = away.length();
+        let dot = away.normalized_or_zero().dot(facing);
         let unseen = !arena.sight_clear(you, at)
-            || (away.length() > 30.0 && away.normalized_or_zero().dot(facing) < -0.3);
+            || (dist > 22.0 && dot < -0.2)
+            || (dist > 45.0 && dot < 0.55);
         let fine = unseen && arena.ground(at) > DRY_LAND && arena.is_walkable(at, 0.45) && nav.is_free(at);
         // Facing the player, so it starts out looking their way.
         fine.then(|| (at.x, at.y, (you - at).x.atan2(-(you - at).y)))

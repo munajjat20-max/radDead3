@@ -104,6 +104,7 @@ pub fn player_vitals_audio(
     health: Res<PlayerHealthRes>,
     heart: Res<Heart>,
     player: Single<&Player>,
+    driving: Res<crate::vehicles::Driving>,
     settings: Res<Settings>,
     mut heartbeat: Query<&mut AudioSink, (With<LowHealthHeartbeat>, Without<HeavyBreathing>)>,
     mut breathing: Query<&mut AudioSink, (With<HeavyBreathing>, Without<LowHealthHeartbeat>)>,
@@ -130,7 +131,7 @@ pub fn player_vitals_audio(
 
     if dead {
         *exertion = 0.0;
-    } else if player.body.speed() > 3.2 {
+    } else if driving.car.is_none() && player.body.speed() > 3.2 {
         *exertion = (*exertion + 0.28 * dt).min(1.0);
     } else {
         let floor = if frac < 0.35 { 0.55 } else { 0.0 };

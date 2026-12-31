@@ -381,14 +381,24 @@ pub fn add_listener(mut commands: Commands, cameras: Query<Entity, Added<PlayerC
 /// single shots, the reload clip when a reload starts and a dry click when the gun is empty.
 pub fn play_gun_sounds(
     mut commands: Commands,
+    time: Res<Time>,
     mut sfx: ResMut<Sfx>,
     mut events: EventReader<GunSound>,
     interiors: Res<Interiors>,
     player: Single<&Player>,
+    mut last_shot_gap: Local<f32>,
 ) {
+    *last_shot_gap = (*last_shot_gap + time.delta_secs()).min(1.0);
     // The shooter is the player, so the room they stand in decides which version plays.
     let indoors = interiors.contains(player.body.position);
     for event in events.read() {
+        // Avoid piling up multiple long indoor reverb decoders inside the same 55 ms window.
+        if indoors && matches!(*event, GunSound::Shot(_)) && *last_shot_gap < 0.055 {
+            continue;
+        }
+        if matches!(*event, GunSound::Shot(_)) {
+            *last_shot_gap = 0.0;
+        }
         let (key, pitch, gain) = match *event {
             GunSound::Shot(kind) if indoors => (
                 Key::ShotRoom(group(kind)),

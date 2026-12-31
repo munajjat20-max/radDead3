@@ -164,8 +164,8 @@ pub fn spawn_muzzle_flash(
             }
             flash.spawn((
                 PointLight {
-                    intensity: 90_000.0,
-                    range: 7.0,
+                    intensity: 75_000.0,
+                    range: 4.5,
                     color: Color::srgb(1.0, 0.7, 0.35),
                     shadows_enabled: false,
                     ..default()

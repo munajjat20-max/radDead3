@@ -89,7 +89,7 @@ fn bridges(arena: &Arena) -> Vec<Bridge> {
             others: runs.iter().enumerate().filter(|(j, _)| *j != k).flat_map(|(_, r)| r.clone()).collect(),
         })
         .collect();
-    assert_eq!(found.len(), 5);
+    assert_eq!(found.len(), 6);
     found
 }
 

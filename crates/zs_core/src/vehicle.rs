@@ -349,10 +349,23 @@ impl Vehicle {
         let near = arena.solids_round(self.position, (spec.length + spec.width) / 2.0 + far + 1.0);
         for _ in 0..steps {
             let before = *self;
-            self.step(input, spec, arena, dt / steps as f32);
+            let step_dt = dt / steps as f32;
+            self.step(input, spec, arena, step_dt);
             self.collide(spec, arena, &near, others);
-            if self.lowest(spec, arena) < SHORE.min(before.lowest(spec, arena)) {
-                *self = Vehicle { velocity: Vec2::ZERO, spin: 0.0, ..before };
+            let now_low = self.lowest(spec, arena);
+            let was_low = before.lowest(spec, arena);
+            if now_low < SHORE && now_low < was_low {
+                // Moving deeper past the shoreline stops the vehicle without blocking reversing out.
+                *self = Vehicle {
+                    velocity: Vec2::ZERO,
+                    spin: 0.0,
+                    ..before
+                };
+            } else if now_low < SHORE && arena.water_depth(self.position, self.height) > 0.05 {
+                // Shallow water already under the vehicle adds drag while allowing escape.
+                let drag = (-3.2 * step_dt).exp();
+                self.velocity = self.velocity * drag;
+                self.spin *= drag;
             }
         }
     }
