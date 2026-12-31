@@ -40,25 +40,44 @@ use crate::shared::{
     ArenaRes, CrowdConfigRes, JointShaping, MAX_STEP_SECONDS, NavRes, NoiseBus, ZombieConfigRes,
 };
 
-/// Every body, in the order of `Archetype::bodies`.
+/// Every body, in the order of `Archetype::bodies` (30 total: 22 regular + 8 special).
 const BODY_FILES: [&str; TOTAL_BODIES] = [
-    "models/zombies/zombie_walker_male_a.glb", // walker
-    "models/zombies/zombie_walker_male_b.glb", // walker
-    "models/zombies/zombie_walker_female_a.glb", // walker
-    "models/zombies/zombie_walker_female_b.glb", // walker
-    "models/zombies/zombie_sprinter_male.glb", // sprinter
-    "models/zombies/zombie_sprinter_female.glb", // sprinter
-    "models/zombies/zombie_limper_male.glb", // limper
-    "models/zombies/zombie_limper_female.glb", // limper
-    "models/zombies/zombie_listener_male.glb", // listener
-    "models/zombies/zombie_listener_female.glb", // listener
-    "models/zombies/zombie_brute_male.glb", // brute
-    "models/zombies/zombie_brute_female.glb", // brute
+    // Walkers (0..8)
+    "models/zombies/zombie_walker_male_a.glb",
+    "models/zombies/zombie_walker_male_b.glb",
+    "models/zombies/zombie_walker_male_c.glb",
+    "models/zombies/zombie_walker_male_d.glb",
+    "models/zombies/zombie_walker_female_a.glb",
+    "models/zombies/zombie_walker_female_b.glb",
+    "models/zombies/zombie_walker_female_c.glb",
+    "models/zombies/zombie_walker_female_d.glb",
+    // Sprinters (8..12)
+    "models/zombies/zombie_sprinter_male.glb",
+    "models/zombies/zombie_sprinter_male_b.glb",
+    "models/zombies/zombie_sprinter_female.glb",
+    "models/zombies/zombie_sprinter_female_b.glb",
+    // Limpers (12..16)
+    "models/zombies/zombie_limper_male.glb",
+    "models/zombies/zombie_limper_male_b.glb",
+    "models/zombies/zombie_limper_female.glb",
+    "models/zombies/zombie_limper_female_b.glb",
+    // Listeners (16..19)
+    "models/zombies/zombie_listener_male.glb",
+    "models/zombies/zombie_listener_male_b.glb",
+    "models/zombies/zombie_listener_female.glb",
+    // Brutes (19..22)
+    "models/zombies/zombie_brute_male.glb",
+    "models/zombies/zombie_brute_male_b.glb",
+    "models/zombies/zombie_brute_female.glb",
+    // Specials (22..30)
     "models/zombies/zombie_berserker.glb",
     "models/zombies/zombie_crawler.glb",
     "models/zombies/zombie_screamer.glb",
     "models/zombies/zombie_bloater.glb",
     "models/zombies/zombie_riot.glb",
+    "models/zombies/zombie_stalker.glb",
+    "models/zombies/zombie_spitter.glb",
+    "models/zombies/zombie_hazmat.glb",
 ];
 
 /// The file that holds `body`.

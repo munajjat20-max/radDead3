@@ -174,4 +174,10 @@ impl Setting {
         let value = ((moved / step).round() * step).clamp(low, high);
         self.set(value, settings, look);
     }
+
+    /// Flips a boolean/two-state setting between its low and high values.
+    pub fn toggle(self, settings: &mut Settings, look: &mut LookScale) {
+        let dir = if self.get(settings, look) > 0.5 { -1.0 } else { 1.0 };
+        self.step(dir, settings, look);
+    }
 }

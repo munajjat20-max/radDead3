@@ -15,8 +15,8 @@ use crate::variation::{Archetype, Carriage, Variant};
 use crate::walk::{cycles_per_second, stride_share, walk_pose};
 use crate::zombie::ZombieState;
 
-/// How many styles each motion has.
-pub const STYLES: usize = 8;
+/// How many styles each motion has (8 original + 10 added for Walk, Run, and Idle).
+pub const STYLES: usize = 18;
 /// Idle sway speed, in radians per second.
 const IDLE_RATE: f32 = TAU * 0.18;
 /// Below this ground speed (m/s) a zombie counts as standing still.
@@ -134,6 +134,12 @@ fn kind_style(kind: Archetype, motion: Motion) -> Style {
         (Archetype::Sprinter, Motion::Run) => Style { lean: 0.25, head_pitch: -0.3, arm_swing: 0.2, ..Style::ZERO },
         // Heaves itself over the bad leg.
         (Archetype::Limper, Motion::Walk | Motion::Run) => Style { lurch: 0.06, hip_roll: 0.06, arm_asym: 0.2, ..Style::ZERO },
+        // Stalker: low predatory crouch-lean.
+        (Archetype::Stalker, _) => Style { lean: 0.26, knee: 0.14, arm_up: 0.22, head_pitch: -0.20, ..Style::ZERO },
+        // Spitter: hunched twitchy posture.
+        (Archetype::Spitter, _) => Style { lean: 0.22, tremor: 0.05, head_roll: 0.18, elbow: 0.35, ..Style::ZERO },
+        // Hazmat: stiff heavy biohazard suit stride.
+        (Archetype::Hazmat, _) => Style { arm_out: 0.18, hip_roll: 0.05, lean: 0.08, ..Style::ZERO },
         _ => Style::ZERO,
     }
 }
@@ -154,10 +160,21 @@ const IDLE: [Style; STYLES] = [
     Style { head_roll: 0.45, head_pitch: -0.15, hip_roll: 0.04, lean: 0.08, ..Style::ZERO },
     Style { arm_up: 0.1, elbow: 1.0, lean: 0.15, head_pitch: 0.1, ..Style::ZERO },
     Style { head_pitch: -0.4, lean: -0.1, head_turn: 0.1, ..Style::ZERO },
+    // +10 added idle styles
+    Style { lean: 0.32, head_pitch: 0.22, tremor: 0.04, arm_out: 0.18, ..Style::ZERO },
+    Style { lean: 0.12, twist: 0.22, head_roll: -0.28, elbow: 0.35, ..Style::ZERO },
+    Style { lean: 0.18, arm_asym: 0.45, arm_up: 0.25, hip_roll: 0.06, ..Style::ZERO },
+    Style { lean: 0.04, head_turn: 0.42, head_pitch: -0.12, tremor: 0.03, ..Style::ZERO },
+    Style { lean: 0.28, elbow: 0.65, arm_up: 0.30, lurch: 0.05, ..Style::ZERO },
+    Style { lean: 0.14, hip_roll: 0.12, arm_swing: 0.12, head_roll: 0.22, ..Style::ZERO },
+    Style { lean: 0.22, knee: 0.12, arm_out: 0.25, head_pitch: 0.18, ..Style::ZERO },
+    Style { lean: 0.08, arm_up: 0.42, tremor: 0.06, twist: 0.10, ..Style::ZERO },
+    Style { lean: 0.36, head_pitch: -0.25, elbow: 0.40, hip_roll: 0.04, ..Style::ZERO },
+    Style { lean: 0.16, arm_asym: 0.30, head_turn: 0.35, knee: 0.08, ..Style::ZERO },
 ];
 
-/// Eight ways to walk: a classic shamble, dragging a leg, stiff arms, swinging arms,
-/// lurching, hunched, one arm up, and a bobbing head.
+/// Eighteen ways to walk (8 original + 10 added: staggering, stiff-shoulder, creeping,
+/// head-low stalk, broken-arm drag, wide swagger, twitching march, heavy stomp, swaying, hunched).
 const WALK: [Style; STYLES] = [
     Style { arm_up: 0.6, elbow: 0.2, lean: 0.12, arm_swing: 0.1, ..Style::ZERO },
     Style { lean: 0.2, arm_asym: 0.5, hip_roll: 0.1, knee: 0.1, arm_up: 0.25, ..Style::ZERO },
@@ -167,23 +184,43 @@ const WALK: [Style; STYLES] = [
     Style { lean: 0.45, head_pitch: -0.4, arm_up: 0.3, elbow: 0.2, ..Style::ZERO },
     Style { arm_asym: 1.0, arm_up: 0.2, twist: 0.12, lean: 0.12, ..Style::ZERO },
     Style { head_roll: 0.3, head_pitch: 0.15, head_turn: 0.25, arm_up: 0.45, ..Style::ZERO },
+    // +10 new walking styles
+    Style { lean: 0.24, lurch: 0.12, hip_roll: 0.16, arm_up: 0.35, ..Style::ZERO },
+    Style { lean: 0.08, arm_out: 0.28, elbow: 0.40, twist: 0.16, ..Style::ZERO },
+    Style { lean: 0.34, knee: 0.16, arm_up: 0.48, head_pitch: -0.22, ..Style::ZERO },
+    Style { lean: 0.15, head_pitch: 0.30, arm_swing: 0.35, tremor: 0.04, ..Style::ZERO },
+    Style { lean: 0.20, arm_asym: 0.45, elbow: 0.45, hip_roll: 0.14, ..Style::ZERO },
+    Style { lean: 0.10, arm_out: 0.36, hip_roll: 0.16, head_roll: -0.22, ..Style::ZERO },
+    Style { lean: 0.18, tremor: 0.06, arm_up: 0.55, elbow: 0.30, ..Style::ZERO },
+    Style { lean: 0.28, lurch: 0.16, knee: 0.14, arm_swing: 0.22, ..Style::ZERO },
+    Style { lean: 0.14, twist: 0.24, head_turn: 0.28, arm_swing: 0.40, ..Style::ZERO },
+    Style { lean: 0.36, elbow: 0.55, arm_up: 0.40, head_roll: 0.24, ..Style::ZERO },
 ];
 
-/// Eight ways to run: a lunging sprint, flailing, hunched charge, gallop, lurching,
-/// arms swept back, a wide stance, and a hobbling run.
+/// Eighteen ways to run (8 original + 10 added: feral lunge, low predator, frantic flail,
+/// crooked charge, head-down bull, wide clawing, twitch-sprint, bounding lurch, asymmetric dash, heavy rush).
 const RUN: [Style; STYLES] = [
     Style { lean: 0.5, arm_swing: 0.9, elbow: 0.9, head_pitch: -0.2, ..Style::ZERO },
     Style { arm_up: 0.9, arm_out: 0.5, arm_swing: 0.7, tremor: 0.05, head_roll: 0.2, ..Style::ZERO },
     Style { lean: 0.6, head_pitch: -0.5, arm_up: 0.8, elbow: 0.2, ..Style::ZERO },
     Style { twist: 0.25, hip_roll: 0.1, arm_swing: 0.6, arm_asym: 0.4, lean: 0.35, ..Style::ZERO },
     Style { lurch: 0.25, lean: 0.35, arm_up: 0.2, arm_swing: 0.3, ..Style::ZERO },
-    Style { lean: 0.35, arm_up: -0.5, arm_swing: 0.2, head_pitch: -0.3, ..Style::ZERO },
+    Style { lean: 0.35, arm_up: -0.30, arm_swing: 0.2, head_pitch: -0.3, ..Style::ZERO },
     Style { arm_out: 0.8, arm_up: 0.3, head_roll: 0.25, hip_roll: 0.1, lean: 0.3, ..Style::ZERO },
     Style { hip_roll: 0.25, lean: 0.3, arm_swing: 0.4, knee: 0.15, head_roll: 0.15, ..Style::ZERO },
+    // +10 new running styles
+    Style { lean: 0.50, arm_up: 0.75, elbow: 0.35, lurch: 0.12, ..Style::ZERO },
+    Style { lean: 0.56, knee: 0.18, arm_swing: 0.75, head_pitch: -0.40, ..Style::ZERO },
+    Style { lean: 0.28, arm_out: 0.55, arm_swing: 0.75, tremor: 0.06, ..Style::ZERO },
+    Style { lean: 0.40, twist: 0.28, head_roll: -0.24, arm_asym: 0.50, ..Style::ZERO },
+    Style { lean: 0.52, head_pitch: 0.22, elbow: 0.70, arm_swing: 0.65, ..Style::ZERO },
+    Style { lean: 0.34, arm_up: 0.65, arm_out: 0.48, elbow: 0.45, ..Style::ZERO },
+    Style { lean: 0.44, tremor: 0.07, arm_swing: 0.72, head_turn: 0.20, ..Style::ZERO },
+    Style { lean: 0.38, lurch: 0.24, hip_roll: 0.16, arm_swing: 0.52, ..Style::ZERO },
+    Style { lean: 0.44, arm_asym: 0.55, twist: 0.20, knee: 0.12, ..Style::ZERO },
+    Style { lean: 0.40, hip_roll: 0.20, arm_out: 0.42, elbow: 0.75, ..Style::ZERO },
 ];
 
-/// Eight upright ways to stand: breathing, shifting weight, looking around, resting hands,
-/// slight head tilt, arms slightly folded, alert watch, and relaxed sway.
 const UPRIGHT_IDLE: [Style; STYLES] = [
     Style { lean: 0.01, head_pitch: 0.02, hip_roll: 0.03, elbow: 0.14, arm_up: 0.02, ..Style::ZERO },
     Style { lean: 0.0, hip_roll: 0.07, twist: 0.08, arm_swing: 0.06, elbow: 0.10, ..Style::ZERO },
@@ -193,10 +230,19 @@ const UPRIGHT_IDLE: [Style; STYLES] = [
     Style { lean: 0.01, head_roll: 0.25, head_pitch: -0.03, hip_roll: 0.04, elbow: 0.16, ..Style::ZERO },
     Style { lean: 0.02, arm_up: 0.06, elbow: 0.30, head_pitch: 0.01, ..Style::ZERO },
     Style { lean: -0.02, head_pitch: -0.05, head_turn: 0.18, elbow: 0.12, arm_up: -0.04, ..Style::ZERO },
+    // +10 added upright idle styles
+    Style { lean: 0.02, head_turn: 0.32, hip_roll: 0.05, elbow: 0.20, ..Style::ZERO },
+    Style { lean: 0.0, head_roll: -0.18, arm_up: 0.06, tremor: 0.02, ..Style::ZERO },
+    Style { lean: 0.03, twist: 0.12, elbow: 0.26, arm_asym: 0.14, ..Style::ZERO },
+    Style { lean: 0.01, head_pitch: 0.08, arm_out: 0.10, elbow: 0.16, ..Style::ZERO },
+    Style { lean: -0.01, hip_roll: 0.06, head_turn: 0.24, arm_up: 0.04, ..Style::ZERO },
+    Style { lean: 0.02, elbow: 0.34, tremor: 0.03, head_roll: 0.12, ..Style::ZERO },
+    Style { lean: 0.01, arm_swing: 0.08, twist: 0.09, head_pitch: -0.04, ..Style::ZERO },
+    Style { lean: 0.03, arm_up: 0.12, head_roll: -0.14, hip_roll: 0.04, ..Style::ZERO },
+    Style { lean: 0.0, head_turn: 0.38, elbow: 0.22, knee: 0.04, ..Style::ZERO },
+    Style { lean: 0.02, arm_out: 0.12, elbow: 0.18, head_pitch: 0.03, ..Style::ZERO },
 ];
 
-/// Eight upright ways to walk: natural stride, brisk march, loose swing, hip sway,
-/// watchful walk, stiff-necked stride, uneven limp-ready walk, and relaxed wander.
 const UPRIGHT_WALK: [Style; STYLES] = [
     Style { lean: 0.02, arm_swing: 0.48, elbow: 0.22, twist: 0.10, hip_roll: 0.05, ..Style::ZERO },
     Style { lean: 0.01, arm_asym: 0.22, hip_roll: 0.09, twist: 0.12, arm_swing: 0.36, knee: 0.05, ..Style::ZERO },
@@ -206,19 +252,39 @@ const UPRIGHT_WALK: [Style; STYLES] = [
     Style { lean: 0.02, arm_swing: 0.38, elbow: 0.14, head_pitch: 0.02, arm_up: 0.08, ..Style::ZERO },
     Style { lean: 0.0, arm_asym: 0.30, arm_swing: 0.44, twist: 0.14, head_roll: 0.08, ..Style::ZERO },
     Style { lean: 0.02, arm_swing: 0.54, elbow: 0.26, head_turn: 0.16, head_pitch: -0.01, hip_roll: 0.04, ..Style::ZERO },
+    // +10 new upright walking styles
+    Style { lean: 0.03, arm_swing: 0.58, elbow: 0.32, hip_roll: 0.07, ..Style::ZERO },
+    Style { lean: 0.01, arm_swing: 0.34, arm_out: 0.14, twist: 0.15, ..Style::ZERO },
+    Style { lean: 0.04, arm_swing: 0.46, knee: 0.08, head_pitch: 0.05, ..Style::ZERO },
+    Style { lean: 0.0, arm_swing: 0.52, head_roll: -0.12, twist: 0.16, ..Style::ZERO },
+    Style { lean: 0.02, arm_asym: 0.38, elbow: 0.28, hip_roll: 0.08, ..Style::ZERO },
+    Style { lean: 0.03, arm_swing: 0.40, head_turn: 0.26, elbow: 0.20, ..Style::ZERO },
+    Style { lean: 0.01, arm_swing: 0.64, elbow: 0.34, lurch: 0.04, ..Style::ZERO },
+    Style { lean: 0.02, arm_up: 0.14, arm_swing: 0.36, tremor: 0.02, ..Style::ZERO },
+    Style { lean: 0.04, hip_roll: 0.11, twist: 0.20, arm_swing: 0.48, ..Style::ZERO },
+    Style { lean: 0.01, arm_swing: 0.50, elbow: 0.16, head_roll: 0.14, ..Style::ZERO },
 ];
 
-/// Eight upright ways to run: athletic sprint, wide-armed dash, driven charge, twisting run,
-/// pumping stride, quick jog, wide stance, and urgent lope.
 const UPRIGHT_RUN: [Style; STYLES] = [
     Style { lean: 0.12, arm_swing: 0.95, elbow: 0.95, twist: 0.16, head_pitch: -0.06, ..Style::ZERO },
     Style { lean: 0.08, arm_swing: 0.78, elbow: 0.70, arm_out: 0.30, twist: 0.18, ..Style::ZERO },
     Style { lean: 0.14, arm_swing: 0.85, elbow: 0.88, twist: 0.14, head_pitch: -0.10, ..Style::ZERO },
     Style { lean: 0.10, arm_swing: 0.90, elbow: 0.80, twist: 0.22, hip_roll: 0.08, arm_asym: 0.18, ..Style::ZERO },
-    Style { lean: 0.06, arm_swing: 1.02, elbow: 1.05, twist: 0.16, lurch: 0.06, ..Style::ZERO },
+    Style { lean: 0.06, arm_swing: 0.90, elbow: 0.95, twist: 0.16, lurch: 0.06, ..Style::ZERO },
     Style { lean: 0.08, arm_swing: 0.68, elbow: 0.60, head_pitch: -0.05, hip_roll: 0.05, ..Style::ZERO },
     Style { lean: 0.11, arm_swing: 0.74, elbow: 0.72, arm_out: 0.40, hip_roll: 0.09, ..Style::ZERO },
     Style { lean: 0.10, arm_swing: 0.82, elbow: 0.84, twist: 0.15, knee: 0.08, head_roll: 0.08, ..Style::ZERO },
+    // +10 new upright running styles
+    Style { lean: 0.14, arm_swing: 0.82, elbow: 0.84, twist: 0.20, ..Style::ZERO },
+    Style { lean: 0.09, arm_swing: 0.76, arm_out: 0.26, head_pitch: -0.08, ..Style::ZERO },
+    Style { lean: 0.13, arm_swing: 0.80, elbow: 0.76, lurch: 0.08, ..Style::ZERO },
+    Style { lean: 0.07, arm_swing: 0.74, hip_roll: 0.10, arm_asym: 0.22, ..Style::ZERO },
+    Style { lean: 0.15, arm_swing: 0.82, elbow: 0.88, knee: 0.10, ..Style::ZERO },
+    Style { lean: 0.11, arm_swing: 0.78, twist: 0.22, head_roll: -0.10, ..Style::ZERO },
+    Style { lean: 0.08, arm_swing: 0.70, elbow: 0.66, tremor: 0.03, ..Style::ZERO },
+    Style { lean: 0.13, arm_swing: 0.82, arm_out: 0.30, elbow: 0.80, ..Style::ZERO },
+    Style { lean: 0.10, arm_swing: 0.78, hip_roll: 0.12, head_turn: 0.12, ..Style::ZERO },
+    Style { lean: 0.12, arm_swing: 0.80, elbow: 0.78, lurch: 0.05, ..Style::ZERO },
 ];
 
 fn table(motion: Motion, carriage: Carriage) -> &'static [Style; STYLES] {

@@ -179,7 +179,7 @@ fn handle_buttons(
                 exit.write(AppExit::Success);
             }
             Action::Step(setting, dir) => setting.step(dir, &mut settings, &mut look),
-            Action::Toggle(setting) => setting.step(1.0, &mut settings, &mut look),
+            Action::Toggle(setting) => setting.toggle(&mut settings, &mut look),
             Action::EditLayout => *screen = Screen::EditLayout,
             Action::DoneEditing => *screen = Screen::Settings,
             Action::ResetLayout => settings.touch_layout.reset_positions(),

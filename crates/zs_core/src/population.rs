@@ -219,10 +219,16 @@ mod tests {
                 None => assert!(seen >= 3, "{kind:?} {seen}"),
             }
         }
-        // With every rare kind full, 95 parts are left: a walker is 34 of them.
+        // With every rare kind full, check walker share matches remaining non-rare pool.
         let full = |kind| most_alive(kind).unwrap_or(0);
+        let non_rare_total: f32 = Archetype::ALL
+            .into_iter()
+            .filter(|&k| most_alive(k).is_none())
+            .map(|k| k.share() as f32)
+            .sum();
+        let expected_pct = Archetype::Walker.share() as f32 * 100.0 / non_rare_total;
         let walkers = (0..10_000).filter(|_| next_kind(&mut rng, full) == Archetype::Walker).count();
-        assert!((walkers as f32 / 100.0 - 34.0 / 0.95).abs() < 1.5, "{walkers}");
+        assert!((walkers as f32 / 100.0 - expected_pct).abs() < 1.5, "{walkers}");
     }
 
     #[test]

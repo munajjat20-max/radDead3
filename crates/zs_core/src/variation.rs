@@ -10,14 +10,17 @@ use std::ops::Range;
 use crate::rng::Rng;
 
 /// Every body there is. The numbers are handed out in [`Archetype::bodies`].
-pub const TOTAL_BODIES: usize = 17;
+pub const TOTAL_BODIES: usize = 30;
 
 /// The bodies only one of the special kinds wears.
-pub const BERSERKER_BODY: usize = 12;
-pub const CRAWLER_BODY: usize = 13;
-pub const SCREAMER_BODY: usize = 14;
-pub const BLOATER_BODY: usize = 15;
-pub const RIOT_BODY: usize = 16;
+pub const BERSERKER_BODY: usize = 22;
+pub const CRAWLER_BODY: usize = 23;
+pub const SCREAMER_BODY: usize = 24;
+pub const BLOATER_BODY: usize = 25;
+pub const RIOT_BODY: usize = 26;
+pub const STALKER_BODY: usize = 27;
+pub const SPITTER_BODY: usize = 28;
+pub const HAZMAT_BODY: usize = 29;
 
 /// Share of spawned zombies that stand and move upright instead of hunched.
 pub const UPRIGHT_SHARE: f32 = 0.5;
@@ -34,7 +37,10 @@ pub enum Carriage {
 
 /// Whether `body` is a woman: the second half of each common kind's bodies, and the screamer.
 pub fn is_female(body: usize) -> bool {
-    matches!(body, 2 | 3 | 5 | 7 | 9 | 11 | SCREAMER_BODY)
+    matches!(
+        body,
+        4 | 5 | 6 | 7 | 10 | 11 | 14 | 15 | 18 | 21 | SCREAMER_BODY | SPITTER_BODY
+    )
 }
 
 /// A broad kind of zombie. Each shifts the rolled numbers in its own direction.
@@ -62,11 +68,17 @@ pub enum Archetype {
     Bloater,
     /// In a police helmet and vest that stop light rounds (see [`crate::special::armour`]).
     Riot,
+    /// Pale, lean, near-silent ambusher: fast and low-profile, fragile when caught.
+    Stalker,
+    /// Acid-soaked gaunt infected: slower, corrosive close/mid hazard.
+    Spitter,
+    /// Torn yellow biohazard suit & respirator: tougher torso and gas resistance.
+    Hazmat,
 }
 
 impl Archetype {
     /// All kinds, for picking one at random.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Walker,
         Self::Brute,
         Self::Sprinter,
@@ -77,18 +89,21 @@ impl Archetype {
         Self::Screamer,
         Self::Bloater,
         Self::Riot,
+        Self::Stalker,
+        Self::Spitter,
+        Self::Hazmat,
     ];
 
     /// How many of every hundred zombies are this kind.
     pub fn share(self) -> u32 {
         match self {
-            Self::Walker => 34,
-            Self::Limper | Self::Sprinter => 15,
-            Self::Crawler => 12,
+            Self::Walker => 30,
+            Self::Limper | Self::Sprinter => 14,
+            Self::Crawler => 11,
             Self::Listener | Self::Brute => 8,
             Self::Berserker => 3,
-            Self::Screamer | Self::Bloater => 2,
-            Self::Riot => 1,
+            Self::Screamer | Self::Bloater | Self::Stalker | Self::Spitter => 2,
+            Self::Riot | Self::Hazmat => 2,
         }
     }
 
@@ -114,16 +129,19 @@ impl Archetype {
     /// The bodies this kind wears, and no other: men first, then women.
     pub fn bodies(self) -> Range<usize> {
         match self {
-            Self::Walker => 0..4,
-            Self::Sprinter => 4..6,
-            Self::Limper => 6..8,
-            Self::Listener => 8..10,
-            Self::Brute => 10..12,
+            Self::Walker => 0..8,
+            Self::Sprinter => 8..12,
+            Self::Limper => 12..16,
+            Self::Listener => 16..19,
+            Self::Brute => 19..22,
             Self::Berserker => BERSERKER_BODY..BERSERKER_BODY + 1,
             Self::Crawler => CRAWLER_BODY..CRAWLER_BODY + 1,
             Self::Screamer => SCREAMER_BODY..SCREAMER_BODY + 1,
             Self::Bloater => BLOATER_BODY..BLOATER_BODY + 1,
             Self::Riot => RIOT_BODY..RIOT_BODY + 1,
+            Self::Stalker => STALKER_BODY..STALKER_BODY + 1,
+            Self::Spitter => SPITTER_BODY..SPITTER_BODY + 1,
+            Self::Hazmat => HAZMAT_BODY..HAZMAT_BODY + 1,
         }
     }
 
@@ -139,7 +157,9 @@ impl Archetype {
     pub fn toughness(self) -> f32 {
         match self {
             Self::Crawler => 0.6,
-            Self::Screamer => 0.4,
+            Self::Screamer | Self::Spitter => 0.45,
+            Self::Stalker => 0.7,
+            Self::Hazmat => 1.35,
             _ => 1.0,
         }
     }
@@ -165,6 +185,9 @@ impl Archetype {
             Self::Screamer => (0.7, 0.95, 1.0),
             Self::Bloater => (1.9, 0.6, 1.08),
             Self::Riot => (1.6, 0.85, 1.04),
+            Self::Stalker => (0.72, 1.45, 0.96),
+            Self::Spitter => (0.85, 0.82, 0.98),
+            Self::Hazmat => (1.45, 0.88, 1.03),
         }
     }
 
@@ -172,6 +195,8 @@ impl Archetype {
     pub fn strength(self) -> f32 {
         match self {
             Self::Berserker => 1.4,
+            Self::Spitter => 1.25,
+            Self::Stalker => 1.15,
             Self::Crawler | Self::Screamer => 0.6,
             _ => 1.0,
         }
@@ -356,10 +381,9 @@ mod tests {
             }
             let women = worn.iter().filter(|&&body| is_female(body)).count();
             match kind {
-                Archetype::Walker => assert_eq!((worn.len(), women), (4, 2)),
-                Archetype::Sprinter | Archetype::Limper | Archetype::Listener | Archetype::Brute => {
-                    assert_eq!((worn.len(), women), (2, 1), "{kind:?}");
-                }
+                Archetype::Walker => assert_eq!((worn.len(), women), (8, 4)),
+                Archetype::Sprinter | Archetype::Limper => assert_eq!((worn.len(), women), (4, 2), "{kind:?}"),
+                Archetype::Listener | Archetype::Brute => assert_eq!((worn.len(), women), (3, 1), "{kind:?}"),
                 _ => assert_eq!(worn.len(), 1, "{kind:?}"),
             }
         }

@@ -50,6 +50,34 @@ const CHEST_UP_FLAT: f32 = 0.215;
 const CHEST_UP_HIGH: f32 = 0.270;
 const CHEST_DEAD: f32 = 0.125;
 const STUMP_UP: f32 = 0.095;
+/// How many distinct crawling animation styles exist (rolled from `CrawlBody::seed`).
+pub const CRAWL_STYLES: usize = 10;
+
+/// Per-crawler style variation: reach, hand width, lift arc, and chest carriage bias.
+#[derive(Debug, Clone, Copy)]
+pub struct CrawlStyle {
+    pub reach_scale: f32,
+    pub width_scale: f32,
+    pub lift_scale: f32,
+    pub chest_bias: f32,
+}
+
+/// Ten distinct crawling styles: steady haul, wide-elbow drag, frantic short scramble,
+/// long lunge-pull, belly-flat slither, high-chest stalk, uneven wounded pull, low-drag,
+/// brisk claw-reach, and heavy lurch.
+pub const CRAWL_STYLE_TABLE: [CrawlStyle; CRAWL_STYLES] = [
+    CrawlStyle { reach_scale: 1.00, width_scale: 1.00, lift_scale: 1.00, chest_bias: 0.000 },
+    CrawlStyle { reach_scale: 0.96, width_scale: 1.12, lift_scale: 0.90, chest_bias: -0.008 },
+    CrawlStyle { reach_scale: 0.91, width_scale: 0.96, lift_scale: 1.12, chest_bias: 0.010 },
+    CrawlStyle { reach_scale: 1.04, width_scale: 0.94, lift_scale: 1.06, chest_bias: 0.007 },
+    CrawlStyle { reach_scale: 0.98, width_scale: 1.08, lift_scale: 0.84, chest_bias: -0.012 },
+    CrawlStyle { reach_scale: 1.02, width_scale: 0.92, lift_scale: 1.08, chest_bias: 0.012 },
+    CrawlStyle { reach_scale: 0.94, width_scale: 1.10, lift_scale: 0.94, chest_bias: -0.006 },
+    CrawlStyle { reach_scale: 0.92, width_scale: 1.04, lift_scale: 0.88, chest_bias: -0.010 },
+    CrawlStyle { reach_scale: 1.03, width_scale: 1.05, lift_scale: 1.14, chest_bias: 0.011 },
+    CrawlStyle { reach_scale: 0.97, width_scale: 1.09, lift_scale: 0.92, chest_bias: 0.004 },
+];
+
 /// How far ahead of the shoulder a hand lands, how far behind that it lets go, and how wide.
 const REACH_AHEAD: f32 = 0.50;
 const LET_GO: f32 = 0.10;
@@ -334,7 +362,11 @@ impl CrawlBody {
         let stump_at = chest_at - self.lie * trail;
 
         // Heights, eased so a step in the floor does not jolt it. A dead one drops with a bounce.
-        let chest_base = if input.carriage == Carriage::Upright { CHEST_UP_HIGH } else { CHEST_UP_FLAT };
+        let style = CRAWL_STYLE_TABLE[(self.seed as usize) % CRAWL_STYLES];
+        let bias = if input.grab.is_some() { 0.0 } else { style.chest_bias };
+        let chest_base = (if input.carriage == Carriage::Upright { CHEST_UP_HIGH } else { CHEST_UP_FLAT }
+            + bias)
+            .max(0.16);
         let up = (chest_base + 0.05 * rear + 0.6 * self.surge.position.max(0.0)) * (1.0 - limp) + CHEST_DEAD * limp;
         let chest_floor = floor(chest_at);
         self.chest.update(chest_floor + (up - flinch.drop) * k, 260.0, 20.0, dt);
@@ -455,7 +487,8 @@ impl CrawlBody {
         let other_holds = self.hands[1 - i].hold == Hold::Planted;
         let alive = input.dead.is_none();
         // Each crawler has its own stride, so no two keep time.
-        let stride = REACH_AHEAD - 0.07 * (self.seed >> 24) as f32 / 255.0;
+        let style = CRAWL_STYLE_TABLE[(self.seed as usize) % CRAWL_STYLES];
+        let stride = (REACH_AHEAD - 0.07 * (self.seed >> 24) as f32 / 255.0) * style.reach_scale;
 
         // Its turn to go for the leg?
         let grab = input.grab.filter(|(time, _)| {
@@ -490,7 +523,7 @@ impl CrawlBody {
                 *time += dt;
                 let u = (*time / *lasts).min(1.0);
                 // Dead, the arm only drops where it is.
-                let (reach, wide) = if alive { (stride, HAND_OUT) } else { (0.30, 0.16) };
+                let (reach, wide) = if alive { (stride, HAND_OUT * style.width_scale) } else { (0.30, 0.16) };
                 let spot = ground(shoulder)
                     + ahead * (reach * k)
                     + out * (wide * k)
@@ -504,7 +537,7 @@ impl CrawlBody {
                 let land = Vec3::new(spot.x, floor(spot), spot.y);
                 let flat_hand = palm_down(s, flat(ahead), slope(floor, spot));
                 let mut tip = from.lerp(land, smooth(u));
-                tip.y += HAND_LIFT * k * (std::f32::consts::PI * u).sin().max(0.0);
+                tip.y += HAND_LIFT * style.lift_scale * k * (std::f32::consts::PI * u).sin().max(0.0);
                 tip.y = tip.y.max(floor(ground(tip)));
                 hand.tip = tip;
                 hand.turn = turn.slerp(flat_hand, smooth(u));

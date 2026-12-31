@@ -188,6 +188,9 @@ pub fn style_for(variant: &Variant, swing: u32) -> AttackStyle {
         Archetype::Riot => [1, 4, 2, 0, 3, 5, 5, 0],
         // A crawler has its own grab (`crate::crawl`).
         Archetype::Walker | Archetype::Limper | Archetype::Listener | Archetype::Crawler => [4, 3, 3, 3, 2, 2, 2, 1],
+        Archetype::Stalker => [2, 4, 4, 1, 3, 2, 1, 1],
+        Archetype::Spitter => [3, 2, 2, 4, 3, 1, 2, 1],
+        Archetype::Hazmat => [3, 2, 2, 2, 1, 3, 4, 3],
     };
     for (style, share) in AttackStyle::ALL.into_iter().zip(shares) {
         if roll < share {

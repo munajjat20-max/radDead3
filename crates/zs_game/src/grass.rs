@@ -37,9 +37,9 @@ const MASK_SIDE: usize = 2500;
 const GRID: usize = 512;
 const CELL: f32 = 5000.0 / 511.0;
 const PATCH: f32 = 16.0;
-/// Metres between tufts.
-const SPACING: f32 = 1.0;
-const SPAWNS_PER_TICK: usize = 3;
+/// Metres between tufts (~7x more tufts per m² × 4 blades = ~10x denser ground foliage).
+const SPACING: f32 = 0.38;
+const SPAWNS_PER_TICK: usize = 2;
 
 /// How far from the player grass grows.
 fn range() -> f32 {
@@ -113,13 +113,19 @@ fn patch_mesh((px, pz): (i32, i32)) -> Option<Mesh> {
                 continue;
             }
             let base = Vec3::new(x, height(east, south) - 0.02, z);
-            let tall = 0.18 + 0.3 * size * size;
-            let shade = 0.8 + 0.4 * u;
-            // Mostly green, one tuft in five dry.
-            let tint = if turn < 0.2 { [0.17, 0.135, 0.06] } else { [0.075, 0.1, 0.032] };
-            // three blades leaning out from one root
-            for k in 0..3 {
-                let a = (turn + k as f32 / 3.0) * std::f32::consts::TAU;
+            let tall = 0.20 + 0.38 * size * size;
+            let shade = 0.75 + 0.45 * u;
+            // Richer mix of lush forest green, deep fern green, and dry golden tufts.
+            let tint = if turn < 0.18 {
+                [0.17, 0.135, 0.06]
+            } else if turn < 0.55 {
+                [0.055, 0.095, 0.028]
+            } else {
+                [0.075, 0.11, 0.034]
+            };
+            // Four blades leaning out from one root for fuller ground cover.
+            for k in 0..4 {
+                let a = (turn + k as f32 / 4.0) * std::f32::consts::TAU;
                 let out = Vec3::new(a.cos(), 0.0, a.sin());
                 let across = Vec3::new(-out.z, 0.0, out.x) * 0.045;
                 positions.push((base + out * 0.05 - across).to_array());

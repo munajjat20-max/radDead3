@@ -53,6 +53,10 @@ struct AttachmentMount;
 #[derive(Component)]
 struct AttachmentLens;
 
+/// Real SpotLight mounted directly on the front bezel of the gun's flashlight attachment.
+#[derive(Component)]
+struct GunFlashlightBeam;
+
 #[derive(Component)]
 struct LaserBeam;
 
@@ -151,51 +155,26 @@ fn spawn_laser_fx(
     ));
 }
 
-/// Attaches the compact 65.5 × 29.9 × 38.1 mm anodized light/laser module to every spawned gun.
+/// Attaches the Blender-modeled compact 65.5 × 29.9 × 38.1 mm anodized light/laser GLB
+/// (`models/att_flashlight_laser.glb`) plus real front-bezel SpotLight to every spawned gun.
 fn mount_on_guns(
     mut commands: Commands,
+    assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
     mats: Res<AttachmentMats>,
     guns: Query<(Entity, &GunModel), Added<GunModel>>,
 ) {
     if guns.is_empty() {
         return;
     }
-    let body_mesh = meshes.add(Cuboid::new(0.026, 0.026, 0.056));
-    let clamp_mesh = meshes.add(Cuboid::new(0.029, 0.010, 0.036));
-    let bezel_mesh = meshes.add(
-        Cylinder::new(0.0135, 0.016)
-            .mesh()
-            .build()
-            .rotated_by(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
-    );
+    let scene: Handle<Scene> =
+        assets.load(GltfAssetLabel::Scene(0).from_asset("models/att_flashlight_laser.glb"));
     let lens_mesh = meshes.add(
-        Cylinder::new(0.0115, 0.004)
+        Cylinder::new(0.0112, 0.002)
             .mesh()
             .build()
             .rotated_by(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
     );
-    let diode_mesh = meshes.add(
-        Cylinder::new(0.0045, 0.018)
-            .mesh()
-            .build()
-            .rotated_by(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
-    );
-
-    let body_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.09, 0.095, 0.10),
-        metallic: 0.72,
-        perceptual_roughness: 0.36,
-        ..default()
-    });
-    let diode_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.35, 0.08, 0.08),
-        emissive: LinearRgba::rgb(1.4, 0.1, 0.1),
-        metallic: 0.5,
-        perceptual_roughness: 0.25,
-        ..default()
-    });
 
     for (entity, gun) in &guns {
         let offset = rail_mount_offset(gun.0);
@@ -203,40 +182,33 @@ fn mount_on_guns(
             parent
                 .spawn((
                     AttachmentMount,
-                    Mesh3d(body_mesh.clone()),
-                    MeshMaterial3d(body_mat.clone()),
+                    SceneRoot(scene.clone()),
                     Transform::from_translation(offset),
-                    NotShadowCaster,
+                    Visibility::default(),
                 ))
                 .with_children(|unit| {
-                    // Picatinny rail clamp on top.
-                    unit.spawn((
-                        Mesh3d(clamp_mesh.clone()),
-                        MeshMaterial3d(body_mat.clone()),
-                        Transform::from_xyz(0.0, 0.014, 0.004),
-                        NotShadowCaster,
-                    ));
-                    // Forward light bezel ring.
-                    unit.spawn((
-                        Mesh3d(bezel_mesh.clone()),
-                        MeshMaterial3d(body_mat.clone()),
-                        Transform::from_xyz(0.0, -0.002, -0.030),
-                        NotShadowCaster,
-                    ));
-                    // LED lens (glows warm white while flashlight is ON).
+                    // Emissive LED overlay disc at the front bezel (-Z) when gun light is ON.
                     unit.spawn((
                         AttachmentLens,
                         Mesh3d(lens_mesh.clone()),
                         MeshMaterial3d(mats.lens_off.clone()),
-                        Transform::from_xyz(0.0, -0.002, -0.038),
+                        Transform::from_xyz(0.0, 0.001, -0.0405),
                         NotShadowCaster,
                     ));
-                    // Integrated laser emitter pod tucked beneath bezel.
+                    // Actual SpotLight beam emitted directly from the gun's flashlight lens (-Z).
                     unit.spawn((
-                        Mesh3d(diode_mesh.clone()),
-                        MeshMaterial3d(diode_mat.clone()),
-                        Transform::from_xyz(0.007, -0.013, -0.022),
-                        NotShadowCaster,
+                        GunFlashlightBeam,
+                        SpotLight {
+                            intensity: 5_200_000.0,
+                            range: 52.0,
+                            color: Color::srgb(1.0, 0.95, 0.84),
+                            shadows_enabled: true,
+                            inner_angle: 0.16,
+                            outer_angle: 0.42,
+                            ..default()
+                        },
+                        Transform::from_xyz(0.0, 0.001, -0.055),
+                        Visibility::Hidden,
                     ));
                 });
         });
@@ -262,7 +234,8 @@ fn sync_lens_and_mounts(
     config: Res<WeaponAttachmentConfig>,
     light_on: Res<FlashlightOn>,
     mats: Res<AttachmentMats>,
-    mut mounts: Query<&mut Visibility, With<AttachmentMount>>,
+    mut mounts: Query<&mut Visibility, (With<AttachmentMount>, Without<GunFlashlightBeam>)>,
+    mut beams: Query<&mut Visibility, (With<GunFlashlightBeam>, Without<AttachmentMount>)>,
     mut lenses: Query<&mut MeshMaterial3d<StandardMaterial>, With<AttachmentLens>>,
 ) {
     let show = config.flashlight_attached || config.laser_attached;
@@ -274,10 +247,18 @@ fn sync_lens_and_mounts(
     for mut v in &mut mounts {
         v.set_if_neq(vis);
     }
-    let want_mat = if light_on.on
+    let gun_lit = light_on.on
         && light_on.source == crate::flashlight::LightSource::Gun
-        && config.flashlight_attached
-    {
+        && config.flashlight_attached;
+    let beam_vis = if gun_lit {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut b in &mut beams {
+        b.set_if_neq(beam_vis);
+    }
+    let want_mat = if gun_lit {
         &mats.lens_on
     } else {
         &mats.lens_off

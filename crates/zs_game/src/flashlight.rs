@@ -18,10 +18,10 @@ struct Flashlight;
 /// Which flashlight source is currently active when lights are switched on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum LightSource {
-    /// Player bodycam/shoulder flashlight (broader beam).
-    #[default]
+    /// Player bodycam/shoulder flashlight (broader beam from the player).
     Body,
-    /// Weapon-mounted compact rail flashlight (tighter, brighter tactical beam).
+    /// Weapon-mounted compact rail flashlight (beam emitted directly from the gun's bezel).
+    #[default]
     Gun,
 }
 
@@ -48,7 +48,7 @@ impl Plugin for FlashlightPlugin {
         let on = std::env::var_os("RADDEAD_LIGHT").is_some();
         app.insert_resource(FlashlightOn {
             on,
-            source: LightSource::Body,
+            source: LightSource::Gun,
         })
         .add_systems(Update, (attach_flashlight, toggle_flashlight, let_light_through_glass));
     }
@@ -109,22 +109,15 @@ fn toggle_flashlight(
         commands.spawn((AudioPlayer::new(assets.load(CLICK)), PlaybackSettings::DESPAWN));
         state.on = !state.on;
     }
-    // Tune cone profile: Body = wider warm beam; Gun = tighter brighter tactical beam.
-    match state.source {
-        LightSource::Body => {
-            light.0.intensity = POWER;
-            light.0.inner_angle = 0.25;
-            light.0.outer_angle = 0.60;
-        }
-        LightSource::Gun => {
-            light.0.intensity = POWER * 1.45;
-            light.0.inner_angle = 0.14;
-            light.0.outer_angle = 0.36;
-        }
-    }
-    *light.1 = if state.on {
+    // The player camera SpotLight only turns on when Body light is selected; Gun light is emitted
+    // directly from the SpotLight attached to the gun's flashlight bezel (`weapon_attachments.rs`).
+    light.0.intensity = POWER;
+    light.0.inner_angle = 0.25;
+    light.0.outer_angle = 0.60;
+    let body_lit = state.on && state.source == LightSource::Body;
+    light.1.set_if_neq(if body_lit {
         Visibility::Inherited
     } else {
         Visibility::Hidden
-    };
+    });
 }
