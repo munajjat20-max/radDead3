@@ -141,14 +141,47 @@ struct Visuals {
     since_tick: f32,
 }
 
+/// Marks a shadowless map cell (`Foliage`, `Debris`, `Interior`) for behind-camera culling.
+#[derive(Component)]
+struct ShadowlessCell {
+    center: Vec2,
+}
+
 pub struct MapVisualsPlugin;
 
 impl Plugin for MapVisualsPlugin {
     fn build(&self, app: &mut App) {
         if map::is_on() {
             app.add_systems(Startup, load)
-                .add_systems(Update, (stream, add_fog, spawn_roads));
+                .add_systems(Update, (stream, cull_shadowless_cells, add_fog, spawn_roads));
         }
+    }
+}
+
+fn cell_center(cell: &Cell) -> Vec2 {
+    let side = square_side(cell.category);
+    Vec2::new((cell.x as f32 + 0.5) * side, (cell.z as f32 + 0.5) * side)
+}
+
+/// Hides shadowless flora/debris/interior cells well behind the camera so mobile GPUs skip them
+/// while shadow-casting trees and buildings keep casting accurate shadows into the view.
+fn cull_shadowless_cells(
+    camera: Single<&GlobalTransform, With<crate::player::PlayerCamera>>,
+    mut cells: Query<(&ShadowlessCell, &mut Visibility)>,
+) {
+    let eye = camera.translation();
+    let ahead = camera.forward().as_vec3();
+    let ahead_xz = Vec2::new(ahead.x, ahead.z).normalize_or_zero();
+    let eye_xz = Vec2::new(eye.x, eye.z);
+    for (cell, mut vis) in &mut cells {
+        let to = cell.center - eye_xz;
+        let dist = to.length();
+        let behind = dist > 36.0 && (to / dist).dot(ahead_xz) < -0.30;
+        vis.set_if_neq(if behind {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
     }
 }
 
@@ -262,8 +295,15 @@ fn stream(
             merging += 1;
         } else if let Some(merged) = block_on(future::poll_once(task)) {
             uploads += 1;
-            let shadows = Cat::from_code(map.cells[index].category).is_some_and(Cat::casts_shadow);
-            *state = Live::Drawn(spawn_merged(&mut commands, merged, shadows, &mut meshes));
+            let cell = &map.cells[index];
+            let shadows = Cat::from_code(cell.category).is_some_and(Cat::casts_shadow);
+            let entity = spawn_merged(&mut commands, merged, shadows, &mut meshes);
+            if !shadows {
+                commands.entity(entity).insert(ShadowlessCell {
+                    center: cell_center(cell),
+                });
+            }
+            *state = Live::Drawn(entity);
         } else {
             merging += 1;
         }
@@ -282,7 +322,13 @@ fn stream(
             let (sources, things) = (kit.sources.clone(), map.things(&cell));
             live.insert(index, Live::Merging(AsyncComputeTaskPool::get().spawn(async move { merge(things, &sources) })));
         } else {
-            live.insert(index, Live::Drawn(spawn_cell(&mut commands, map, &cell, cat, kit, &vehicles)));
+            let entity = spawn_cell(&mut commands, map, &cell, cat, kit, &vehicles);
+            if !cat.casts_shadow() {
+                commands.entity(entity).insert(ShadowlessCell {
+                    center: cell_center(&cell),
+                });
+            }
+            live.insert(index, Live::Drawn(entity));
         }
         if began.elapsed() > SPAWN_BUDGET {
             break;

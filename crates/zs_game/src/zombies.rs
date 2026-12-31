@@ -588,19 +588,46 @@ pub fn attach_animation(
     }
 }
 
+/// Compact numeric animation/state code paired with `ZombieNumber` as `(id, anim_code)`.
+pub fn anim_code(brain: &ZombieBrain) -> u8 {
+    if brain.0.is_dead() {
+        8
+    } else if brain.0.is_reeling() {
+        4
+    } else {
+        match brain.0.posture() {
+            Posture::Falling => 5,
+            Posture::Down => 6,
+            Posture::GettingUp => 7,
+            Posture::Upright => match brain.0.state {
+                ZombieState::Idle => 0,
+                ZombieState::Investigate => 1,
+                ZombieState::Chase => 2,
+                ZombieState::Attack => 3,
+                ZombieState::Suspicious => 9,
+                ZombieState::Search => 10,
+            },
+        }
+    }
+}
+
 /// Sets how fast the walk clip plays: with the zombie's real speed, and frozen while it is down.
 ///
 /// The speed eases toward its target so a zombie that starts or stops does not snap.
+/// Off-screen zombies (`Visibility::Hidden`) skip animation updates to save CPU/battery.
 pub fn drive_animation(
     time: Res<Time>,
-    zombies: Query<(&ZombieBrain, &ZombieVariant)>,
+    zombies: Query<(&ZombieBrain, &ZombieVariant, &Visibility)>,
     mut players: Query<(&mut ZombieAnimator, &mut AnimationPlayer)>,
 ) {
     let ease = 1.0 - (-10.0 * time.delta_secs()).exp();
     for (mut animator, mut player) in &mut players {
-        let Ok((brain, variant)) = zombies.get(animator.root) else {
+        let Ok((brain, variant, vis)) = zombies.get(animator.root) else {
             continue;
         };
+        if *vis == Visibility::Hidden {
+            continue;
+        }
         let target = match brain.0.posture() {
             Posture::Upright => variant
                 .0
