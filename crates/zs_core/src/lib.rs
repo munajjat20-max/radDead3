@@ -24,6 +24,7 @@ pub mod gun_action;
 pub mod health;
 pub mod hit;
 pub mod ik;
+pub mod loot;
 pub mod math;
 pub mod math3;
 pub mod motion;

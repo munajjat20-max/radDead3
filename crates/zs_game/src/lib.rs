@@ -21,6 +21,8 @@ mod heart_monitor;
 mod house;
 mod hud;
 mod left_eye_squint;
+mod loot;
+mod loot_assets;
 mod menu;
 mod mobile;
 mod music;
@@ -121,6 +123,7 @@ pub fn main() {
     .add_plugins(special_zombies::SpecialZombiesPlugin)
     .add_plugins(bodycam_film::BodycamFilmPlugin)
     .add_plugins(flashlight::FlashlightPlugin)
+    .add_plugins(loot::LootPlugin)
     .add_plugins(house::HousePlugin)
     .add_plugins(grass::GrassPlugin)
     .add_plugins(daynight::DayNightPlugin)

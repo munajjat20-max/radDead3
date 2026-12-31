@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::{env, fs};
 
-use zs_core::{Solid, parse_solids, placements};
+use zs_core::{Solid, loot, parse_solids, placements};
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
@@ -17,8 +17,24 @@ fn main() {
     let write = |name: &str, bytes: Vec<u8>| {
         fs::write(Path::new(&out).join(format!("{name}.bin")), bytes).expect("OUT_DIR is writable");
     };
-    write("map_instances", placements::pack(&read("map_instances")).unwrap_or_else(|e| panic!("map_instances.csv: {e}")));
-    for name in ["map_solids", "map_windows", "map_brick"] {
+    let instances_csv = read("map_instances");
+    let solids_csv = read("map_solids");
+    write(
+        "map_instances",
+        placements::pack(&instances_csv).unwrap_or_else(|e| panic!("map_instances.csv: {e}")),
+    );
+    write(
+        "loot_anchors",
+        loot::scatter_and_pack_csv(&instances_csv, &solids_csv, 0x2AD_DEAD),
+    );
+    write(
+        "map_solids",
+        parse_solids(&solids_csv)
+            .iter()
+            .flat_map(Solid::to_le_bytes)
+            .collect(),
+    );
+    for name in ["map_windows", "map_brick"] {
         write(name, parse_solids(&read(name)).iter().flat_map(Solid::to_le_bytes).collect());
     }
 }

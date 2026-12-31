@@ -521,6 +521,23 @@ impl Armory {
         }
     }
 
+    /// Adds up to `rounds` to every gun matching `class`, capped at each magazine's size.
+    /// Returns the total rounds added.
+    pub fn refill_class(&mut self, class: WeaponClass, rounds: u32) -> u32 {
+        let mut added = 0u32;
+        for kind in WeaponKind::ALL {
+            if kind.spec().class != class {
+                continue;
+            }
+            let max = kind.spec().magazine_size;
+            let cur = &mut self.rounds[kind.index()];
+            let take = rounds.min(max.saturating_sub(*cur));
+            *cur += take;
+            added += take;
+        }
+        added
+    }
+
     /// True while a reload is in progress.
     pub fn is_reloading(&self) -> bool {
         self.reload_left > 0.0

@@ -2,6 +2,8 @@
 
 Newest first. One or two lines each.
 
+- 2026-12-31: Added hybrid loot & scattering system: `zs_core::loot` (organic cluster + Poisson-disc scatter from `map_instances.csv`/`map_solids.csv`, 64 m `RDLT` binary packing, zone loot tables, `SlotSize` gating, `Vec<u64>` looted bitset, cone+LOS pickup query), `Armory::refill_class`, `build.rs` packing to `loot_anchors.bin`, and `zs_game::loot::LootPlugin` (56 m/72 m cell streaming, shared PBR meshes with `NotShadowCaster`, minimalist `[E]` bodycam prompt & OSD feedback).
+
 - 2026-12-27: Phase 2 map upgrade: smoothed roads (`13% -> 9%` steepest grade, 6 river bridges, short-segment fix in `tools/road_lines.py`), expanded island (`1,441 -> 1,738` buildings, wider house pads), increased debris/cars (`6,553` rubble, `95` pile-ups, `110` barricades, `288` cars, `659` litter), and stronger facade weathering (`tools/world_variants.py`).
 - 2026-12-27: Interiors overhaul complete across 89 areas (prison, compound, houses, and 18 civic/resort/terminal buildings) in `tools/interiors/` and `tools/furnish.py`; `map_kit.glb` (133,910 tris), `raddead_map.blend`, and `interior_furniture.json` updated.
 - 2026-12-26: Tasks 4–8 done: 17-part hit springs & events (`HitSprings`, `BodyPart`, `HitTaken`, `LimbLost`, `KnockedDown`, `Died`), mass-weighted ragdoll with tube repulsion & sleep (`step_on`), limb loss & crawling (`dismember.rs`, bone hiding in `zombie_motion.rs`, 20 s limbless bleed-out), hand follow-through & Bloater Smash/Hammer clamp, AI Director (`director.rs`), fair spawning (`KillMemory`, `can_spawn_fair`), stuck recovery, and far 26 m/40 m speedups.

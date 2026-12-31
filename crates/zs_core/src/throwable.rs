@@ -23,7 +23,7 @@ pub fn surface_height(arena: &Arena, at: Vec2, height: f32) -> f32 {
 }
 
 /// What is thrown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// A dull thud, heard fairly near.
     Brick,
