@@ -69,6 +69,20 @@ enum View {
     StickKnob,
 }
 
+/// Compact popup shown while holding the flashlight button to pick Body vs Gun light.
+#[derive(Component)]
+struct LightPickerPopup;
+
+#[derive(Component)]
+struct LightPickerText;
+
+#[derive(Resource, Default)]
+struct LightHoldUi {
+    show_popup: bool,
+    hold_s: f32,
+    flipped: bool,
+}
+
 pub struct TouchPlugin;
 
 impl Plugin for TouchPlugin {
@@ -78,6 +92,7 @@ impl Plugin for TouchPlugin {
             .insert_resource(LookScale(START_LOOK_SCALE))
             .init_resource::<TouchWalk>()
             .init_resource::<Injected>()
+            .init_resource::<LightHoldUi>()
             .add_systems(Startup, spawn_controls)
             // After Bevy has gathered this frame's keys and mouse, so what is added here is seen
             // by every system in `Update` and cleared again before the next frame.
@@ -177,6 +192,7 @@ fn edit_layout(
 
 /// Feeds this frame's fingers into the game's input.
 fn read_touch(
+    time: Res<Time>,
     mut events: EventReader<TouchInput>,
     mut pad: ResMut<TouchRes>,
     mut injected: ResMut<Injected>,
@@ -184,6 +200,7 @@ fn read_touch(
     mut walk: ResMut<TouchWalk>,
     mut look: ResMut<LookScale>,
     mut last_held: Local<HashSet<TouchButton>>,
+    mut light_ui: ResMut<LightHoldUi>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut motion: ResMut<AccumulatedMouseMotion>,
@@ -275,7 +292,15 @@ fn read_touch(
                 want_keys.insert(KeyCode::KeyB);
             }
             TouchButton::Light => {
-                want_keys.insert(KeyCode::KeyL);
+                // Short tap toggles ON/OFF (L); holding > 0.20 s shows Body/Gun selector and flips at 0.35 s (O).
+                light_ui.hold_s += time.delta_secs();
+                light_ui.show_popup = light_ui.hold_s >= 0.20;
+                if light_ui.hold_s >= 0.35 && !light_ui.flipped {
+                    light_ui.flipped = true;
+                    want_keys.insert(KeyCode::KeyO);
+                } else if !last_held.contains(&TouchButton::Light) {
+                    want_keys.insert(KeyCode::KeyL);
+                }
             }
             TouchButton::Laser => {
                 want_keys.insert(KeyCode::KeyK);
@@ -293,6 +318,11 @@ fn read_touch(
     // Sprinting tucks the gun away, so it is left out while the sights are up.
     if frame.sprint && !now.contains(&TouchButton::Aim) {
         want_keys.insert(KeyCode::ShiftLeft);
+    }
+    if !now.contains(&TouchButton::Light) {
+        light_ui.hold_s = 0.0;
+        light_ui.flipped = false;
+        light_ui.show_popup = false;
     }
     *last_held = now;
     // Any tap brings you back after dying.
@@ -326,13 +356,17 @@ fn label(button: TouchButton) -> String {
 
 fn button_color(button: TouchButton, alpha: f32) -> Color {
     match button {
-        TouchButton::Fire | TouchButton::FireLeft => Color::srgba(0.9, 0.2, 0.15, alpha),
-        _ => Color::srgba(1.0, 1.0, 1.0, alpha),
+        TouchButton::Fire | TouchButton::FireLeft => Color::srgba(0.68, 0.16, 0.12, alpha * 0.85),
+        _ => Color::srgba(0.06, 0.07, 0.08, alpha * 0.78),
     }
 }
 
 /// Makes a node for every button, the stick's base and its knob. `draw_controls` places them.
-fn spawn_controls(mut commands: Commands, pad: Res<TouchRes>) {
+fn spawn_controls(
+    mut commands: Commands,
+    pad: Res<TouchRes>,
+    mut images: ResMut<Assets<Image>>,
+) {
     let circle = |view: View| {
         (
             view,
@@ -340,30 +374,78 @@ fn spawn_controls(mut commands: Commands, pad: Res<TouchRes>) {
                 position_type: PositionType::Absolute,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
+                border: UiRect::all(Val::Px(1.5)),
                 ..default()
             },
+            BorderColor(Color::srgba(1.0, 1.0, 1.0, 0.42)),
             BackgroundColor(Color::NONE),
             BorderRadius::all(Val::Percent(50.0)),
             Visibility::Hidden,
         )
     };
     for (button, shape) in &pad.0.layout().buttons {
-        let size = (shape.radius * 0.5).clamp(11.0, 26.0);
-        commands
-            .spawn(circle(View::Pad(*button)))
-            .with_children(|parent| {
+        let mut entity = commands.spawn(circle(View::Pad(*button)));
+        if let Some(icon) = crate::touch_icons::make_icon(*button) {
+            let icon_px = (shape.radius * 1.15).clamp(20.0, 56.0);
+            let handle = images.add(icon);
+            entity.with_children(|parent| {
+                parent.spawn((
+                    ImageNode {
+                        image: handle,
+                        color: Color::srgba(1.0, 1.0, 1.0, 0.90),
+                        ..default()
+                    },
+                    Node {
+                        width: Val::Px(icon_px),
+                        height: Val::Px(icon_px),
+                        ..default()
+                    },
+                ));
+            });
+        } else {
+            let size = (shape.radius * 0.55).clamp(11.0, 22.0);
+            entity.with_children(|parent| {
                 parent.spawn((
                     Text::new(label(*button)),
                     TextFont {
                         font_size: size,
                         ..default()
                     },
-                    TextColor(Color::srgba(1.0, 1.0, 1.0, 0.8)),
+                    TextColor(Color::srgba(1.0, 1.0, 1.0, 0.85)),
                 ));
             });
+        }
     }
     commands.spawn(circle(View::StickBase));
     commands.spawn(circle(View::StickKnob));
+    // Hold-popup badge for choosing Body vs Gun flashlight source.
+    commands
+        .spawn((
+            LightPickerPopup,
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Percent(29.0),
+                right: Val::Percent(6.0),
+                padding: UiRect::axes(Val::Px(12.0), Val::Px(6.0)),
+                border: UiRect::all(Val::Px(1.5)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.86)),
+            BorderColor(Color::srgba(1.0, 0.82, 0.38, 0.85)),
+            BorderRadius::all(Val::Px(14.0)),
+            Visibility::Hidden,
+        ))
+        .with_children(|p| {
+            p.spawn((
+                LightPickerText,
+                Text::new("[BODY]   GUN"),
+                TextFont {
+                    font_size: 13.0,
+                    ..default()
+                },
+                TextColor(Color::srgba(1.0, 0.94, 0.78, 0.95)),
+            ));
+        });
 }
 
 /// Puts each control where `Touchpad`'s layout says and lights the ones being pressed.
@@ -372,7 +454,10 @@ fn draw_controls(
     shown: Res<TouchShown>,
     screen: Res<Screen>,
     settings: Res<Settings>,
+    light_ui: Res<LightHoldUi>,
+    flashlight: Option<Res<crate::flashlight::FlashlightOn>>,
     mut views: Query<(&View, &mut Node, &mut BackgroundColor, &mut Visibility, Option<&Children>)>,
+    mut popup: Single<(&mut Visibility, &Children), (With<LightPickerPopup>, Without<View>)>,
     mut texts: Query<&mut Text>,
     driving: Res<Driving>,
     loot_in_reach: Option<Res<crate::loot::LootInReach>>,
@@ -387,6 +472,25 @@ fn draw_controls(
     let layout = pad.0.layout();
     let stick = pad.0.stick();
     let riding = driving.car.is_some();
+    let show_popup = on && light_ui.show_popup && !riding;
+    popup.0.set_if_neq(if show_popup {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+    if show_popup {
+        let is_gun = flashlight
+            .as_ref()
+            .is_some_and(|f| f.source == crate::flashlight::LightSource::Gun);
+        let label = if is_gun { "BODY   [GUN]" } else { "[BODY]   GUN" };
+        for &child in popup.1 {
+            if let Ok(mut text) = texts.get_mut(child)
+                && text.0 != label
+            {
+                text.0 = label.into();
+            }
+        }
+    }
     for (view, mut node, mut color, mut visibility, children) in &mut views {
         // In a vehicle only the driving buttons show, and DRIVE shows only when there is one.
         let mut wanted_button = true;

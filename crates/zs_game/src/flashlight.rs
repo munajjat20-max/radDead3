@@ -15,16 +15,42 @@ const RANGE: f32 = 45.0;
 #[derive(Component)]
 struct Flashlight;
 
-/// Whether the weapon flashlight beam is currently switched on.
+/// Which flashlight source is currently active when lights are switched on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LightSource {
+    /// Player bodycam/shoulder flashlight (broader beam).
+    #[default]
+    Body,
+    /// Weapon-mounted compact rail flashlight (tighter, brighter tactical beam).
+    Gun,
+}
+
+impl LightSource {
+    pub fn flip(self) -> Self {
+        match self {
+            Self::Body => Self::Gun,
+            Self::Gun => Self::Body,
+        }
+    }
+}
+
+/// Whether the flashlight is on, and which source (player body or gun mount) is selected.
 #[derive(Resource, Default)]
-pub struct FlashlightOn(pub bool);
+pub struct FlashlightOn {
+    pub on: bool,
+    pub source: LightSource,
+}
 
 pub struct FlashlightPlugin;
 
 impl Plugin for FlashlightPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(FlashlightOn(std::env::var_os("RADDEAD_LIGHT").is_some()))
-            .add_systems(Update, (attach_flashlight, toggle_flashlight, let_light_through_glass));
+        let on = std::env::var_os("RADDEAD_LIGHT").is_some();
+        app.insert_resource(FlashlightOn {
+            on,
+            source: LightSource::Body,
+        })
+        .add_systems(Update, (attach_flashlight, toggle_flashlight, let_light_through_glass));
     }
 }
 
@@ -70,18 +96,35 @@ fn toggle_flashlight(
     assets: Res<AssetServer>,
     keys: Res<ButtonInput<KeyCode>>,
     driving: Res<crate::vehicles::Driving>,
-    mut light: Single<&mut Visibility, With<Flashlight>>,
-    mut on: ResMut<FlashlightOn>,
+    mut light: Single<(&mut SpotLight, &mut Visibility), With<Flashlight>>,
+    mut state: ResMut<FlashlightOn>,
 ) {
+    // O switches active flashlight source between Player Body and Gun Mount.
+    if keys.just_pressed(KeyCode::KeyO) {
+        state.source = state.source.flip();
+        commands.spawn((AudioPlayer::new(assets.load(CLICK)), PlaybackSettings::DESPAWN));
+    }
     // While driving, L / touch LIGHT cycles the vehicle's headlights instead.
     if driving.car.is_none() && keys.just_pressed(KeyCode::KeyL) {
         commands.spawn((AudioPlayer::new(assets.load(CLICK)), PlaybackSettings::DESPAWN));
-        let next = **light == Visibility::Hidden;
-        on.0 = next;
-        **light = if next {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
+        state.on = !state.on;
     }
+    // Tune cone profile: Body = wider warm beam; Gun = tighter brighter tactical beam.
+    match state.source {
+        LightSource::Body => {
+            light.0.intensity = POWER;
+            light.0.inner_angle = 0.25;
+            light.0.outer_angle = 0.60;
+        }
+        LightSource::Gun => {
+            light.0.intensity = POWER * 1.45;
+            light.0.inner_angle = 0.14;
+            light.0.outer_angle = 0.36;
+        }
+    }
+    *light.1 = if state.on {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
 }

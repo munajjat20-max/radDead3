@@ -8,8 +8,10 @@
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
+use bevy::asset::RenderAssetUsages;
 use bevy::pbr::NotShadowCaster;
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use zs_core::hit::{Hit, Zone, falloff, part_radii, segment_vs_body, segment_vs_capsule};
 use zs_core::throwable::Kind;
 use zs_core::{Rng, Vec2 as Ground, WeaponClass, WeaponKind};
@@ -89,7 +91,40 @@ pub struct MuzzleFlash {
     time_left: f32,
 }
 
-/// One drifting, expanding muzzle smoke puff spawned after a gunshot.
+/// Builds a soft, irregular wispy smoke alpha texture (not a hard circle/sphere).
+fn smoke_wisp_texture() -> Image {
+    const SIZE: usize = 64;
+    let mut data = Vec::with_capacity(SIZE * SIZE * 4);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let u = (x as f32 / (SIZE - 1) as f32) * 2.0 - 1.0;
+            let v = (y as f32 / (SIZE - 1) as f32) * 2.0 - 1.0;
+            // Elongated vertical wisp with gentle S-curve curl.
+            let curl = (v * 3.1).sin() * 0.22;
+            let dx = (u - curl) * 1.45;
+            let dy = v * 0.92;
+            let r2 = dx * dx + dy * dy;
+            let falloff = (1.0 - r2).clamp(0.0, 1.0);
+            let n = ((u * 7.3 + v * 5.1).sin() * 0.5 + 0.5)
+                * ((v * 11.7 - u * 4.9).cos() * 0.5 + 0.5);
+            let alpha = (falloff * falloff * (0.45 + 0.55 * n)).clamp(0.0, 1.0);
+            data.extend_from_slice(&[218, 222, 226, (alpha * 255.0) as u8]);
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: SIZE as u32,
+            height: SIZE as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    )
+}
+
+/// One drifting, curling muzzle smoke wisp spawned after a gunshot.
 #[derive(Component)]
 pub struct SmokePuff {
     velocity: Vec3,
@@ -98,14 +133,17 @@ pub struct SmokePuff {
     start_scale: f32,
     grow_rate: f32,
     base_alpha: f32,
+    roll: f32,
+    phase: f32,
 }
 
-/// The tracer and smoke mesh every bullet shares.
+/// The tracer and smoke wisp assets every bullet shares.
 #[derive(Resource)]
 pub struct HitFx {
     tracer_mesh: Handle<Mesh>,
     tracer: Handle<StandardMaterial>,
     smoke_mesh: Handle<Mesh>,
+    smoke_tex: Handle<Image>,
 }
 
 /// Builds the tracer and the muzzle flash on the gun.
@@ -113,6 +151,7 @@ pub fn spawn_muzzle_flash(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     pivot: Single<Entity, With<WeaponPivot>>,
 ) {
     commands.insert_resource(HitFx {
@@ -123,7 +162,8 @@ pub fn spawn_muzzle_flash(
             alpha_mode: AlphaMode::Add,
             ..default()
         }),
-        smoke_mesh: meshes.add(Sphere::new(1.0).mesh().ico(1).unwrap()),
+        smoke_mesh: meshes.add(Rectangle::new(1.0, 1.4)),
+        smoke_tex: images.add(smoke_wisp_texture()),
     });
 
     let glow = materials.add(StandardMaterial {
@@ -260,54 +300,61 @@ pub fn fire_bullets(
         transform.scale = Vec3::splat(flash_size(kind) * aiming * (0.85 + 0.3 * random(rng)));
         **visibility = Visibility::Inherited;
 
-        // Post-shot muzzle smoke puffs: expand, rise gently, and fade out.
+        // Subtle wispy gunsmoke: low opacity, elongated curling billboards flowing upward.
         let mut room = MAX_SMOKE_PUFFS.saturating_sub(smoke_query.iter().count());
-        let puffs = if matches!(kind, WeaponKind::Shotgun | WeaponKind::Awm) { 3 } else { 2 };
-        let size_mul = flash_size(kind);
+        let puffs = if matches!(kind, WeaponKind::Shotgun | WeaponKind::Awm) { 2 } else { 1 };
+        let size_mul = flash_size(kind).min(1.3);
         for i in 0..puffs {
             if room == 0 {
                 break;
             }
             room -= 1;
-            let drift = aimed * (0.35 + 0.55 * random(rng) + i as f32 * 0.2)
-                + side * (rng.signed() * 0.18)
-                + Vec3::Y * (0.28 + 0.35 * random(rng));
-            let base_alpha = (0.24 + 0.10 * random(rng)).min(0.36);
+            let drift = aimed * (0.22 + 0.30 * random(rng) + i as f32 * 0.10)
+                + side * (rng.signed() * 0.10)
+                + Vec3::Y * (0.32 + 0.25 * random(rng));
+            let base_alpha = 0.07 + 0.04 * random(rng);
             let mat = materials.add(StandardMaterial {
-                base_color: Color::srgba(0.68, 0.70, 0.72, base_alpha),
+                base_color: Color::srgba(0.76, 0.78, 0.80, base_alpha),
+                base_color_texture: Some(fx.smoke_tex.clone()),
                 perceptual_roughness: 1.0,
                 alpha_mode: AlphaMode::Blend,
+                double_sided: true,
+                cull_mode: None,
                 unlit: false,
                 ..default()
             });
-            let start_scale = (0.042 + 0.025 * random(rng)) * size_mul;
+            let start_scale = (0.065 + 0.030 * random(rng)) * size_mul;
             commands.spawn((
                 SmokePuff {
                     velocity: drift,
                     age: 0.0,
-                    lifetime: 0.55 + 0.40 * random(rng),
+                    lifetime: 0.65 + 0.35 * random(rng),
                     start_scale,
-                    grow_rate: (0.24 + 0.16 * random(rng)) * size_mul,
+                    grow_rate: (0.18 + 0.10 * random(rng)) * size_mul,
                     base_alpha,
+                    roll: rng.signed() * 0.45,
+                    phase: random(rng) * std::f32::consts::TAU,
                 },
                 Mesh3d(fx.smoke_mesh.clone()),
                 MeshMaterial3d(mat),
                 Transform::from_translation(muzzle + aimed * 0.04)
-                    .with_scale(Vec3::splat(start_scale)),
+                    .with_scale(Vec3::new(start_scale * 0.75, start_scale * 1.2, 1.0)),
                 NotShadowCaster,
             ));
         }
     }
 }
 
-/// Expands, drifts upward, and fades muzzle smoke puffs until despawn.
+/// Expands, curls upward, faces the camera, and gently fades muzzle smoke wisps.
 pub fn animate_smoke(
     mut commands: Commands,
     time: Res<Time>,
+    cam: Single<&GlobalTransform, With<crate::player::PlayerCamera>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut puffs: Query<(Entity, &mut SmokePuff, &mut Transform, &MeshMaterial3d<StandardMaterial>)>,
 ) {
     let dt = time.delta_secs().min(MAX_STEP_SECONDS);
+    let eye = cam.translation();
     for (entity, mut puff, mut transform, mat_handle) in &mut puffs {
         puff.age += dt;
         if puff.age >= puff.lifetime {
@@ -315,14 +362,18 @@ pub fn animate_smoke(
             continue;
         }
         let t = puff.age / puff.lifetime;
-        puff.velocity.y += 0.35 * dt;
-        puff.velocity *= (-2.6 * dt).exp();
+        // Soft thermal rise + gentle sideways curl.
+        puff.velocity.y += 0.28 * dt;
+        puff.velocity.x += (puff.age * 4.5 + puff.phase).sin() * 0.14 * dt;
+        puff.velocity *= (-2.8 * dt).exp();
         transform.translation += puff.velocity * dt;
+        transform.look_at(eye, Vec3::Y);
+        transform.rotate_local_z(puff.roll + puff.age * 0.35);
         let scale = puff.start_scale + puff.grow_rate * puff.age;
-        transform.scale = Vec3::splat(scale);
+        transform.scale = Vec3::new(scale * 0.85, scale * (1.25 + t * 0.35), 1.0);
         if let Some(mat) = materials.get_mut(&mat_handle.0) {
             let fade = (1.0 - t) * (1.0 - t);
-            mat.base_color = Color::srgba(0.68, 0.70, 0.72, puff.base_alpha * fade);
+            mat.base_color = Color::srgba(0.76, 0.78, 0.80, puff.base_alpha * fade);
         }
     }
 }

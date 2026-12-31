@@ -142,25 +142,29 @@ impl Layout {
             radius: r * u,
         };
         let mut buttons = vec![
-            // PUBG Mobile / Delta Force right-thumb radial arc + far-right posture column.
-            (Button::Fire, at(right(0.28), 0.66, 0.135)),
-            (Button::Aim, at(right(0.56), 0.49, 0.09)),
-            (Button::Reload, at(right(0.52), 0.80, 0.07)),
-            (Button::Jump, at(right(0.09), 0.42, 0.07)),
-            (Button::Crouch, at(right(0.09), 0.60, 0.062)),
-            (Button::Prone, at(right(0.09), 0.78, 0.06)),
-            // Left-index claw secondary fire (fixed trigger, no drag-to-aim).
-            (Button::FireLeft, at(0.12 * u, 0.34, 0.09)),
-            (Button::SensDown, at(width / 2.0 - 0.09 * u, 0.06, 0.045)),
-            (Button::SensUp, at(width / 2.0 + 0.09 * u, 0.06, 0.045)),
-            // Upper utility rail (throwables, med, light, laser).
-            (Button::Bottle, at(right(0.20), 0.17, 0.058)),
-            (Button::Brick, at(right(0.34), 0.17, 0.058)),
-            (Button::Heal, at(right(0.48), 0.17, 0.058)),
-            (Button::Light, at(right(0.62), 0.17, 0.058)),
-            (Button::Laser, at(right(0.76), 0.17, 0.058)),
-            // Contextual interact (vehicle enter/exit or loot pickup).
-            (Button::Use, at(right(0.30), 0.38, 0.065)),
+            // Exact PUBG Mobile / Delta Force grouping (adapted to RadDead's actual controls):
+            // 1. Right-thumb combat arc: Hero Fire, ADS above-right, Reload inner-left.
+            (Button::Fire, at(right(0.30), 0.70, 0.125)),
+            (Button::Aim, at(right(0.10), 0.49, 0.082)),
+            (Button::Reload, at(right(0.49), 0.62, 0.064)),
+            // 2. Bottom-right posture row & Jump above corner (exact PUBG bottom-right cluster).
+            (Button::Jump, at(right(0.09), 0.67, 0.064)),
+            (Button::Crouch, at(right(0.22), 0.89, 0.058)),
+            (Button::Prone, at(right(0.09), 0.89, 0.055)),
+            // 3. Left-index claw secondary fire (fixed trigger, no drag-to-aim).
+            (Button::FireLeft, at(0.11 * u, 0.44, 0.085)),
+            // 4. Top-center compact sensitivity controls.
+            (Button::SensDown, at(width / 2.0 - 0.09 * u, 0.06, 0.042)),
+            (Button::SensUp, at(width / 2.0 + 0.09 * u, 0.06, 0.042)),
+            // 5. Mid-right contextual interact (PUBG Drive / Get in / Exit / Take column).
+            (Button::Use, at(right(0.33), 0.44, 0.066)),
+            // 6. Upper-right tactical optics/utility pair (Light w/ hold popup + Laser).
+            (Button::Light, at(right(0.12), 0.22, 0.058)),
+            (Button::Laser, at(right(0.26), 0.22, 0.055)),
+            // 7. Flanking bottom-center weapon bar (PUBG Med on left, Throwables on right).
+            (Button::Heal, at(width / 2.0 - 0.18 * u, 0.80, 0.055)),
+            (Button::Brick, at(width / 2.0 + 0.06 * u, 0.80, 0.050)),
+            (Button::Bottle, at(width / 2.0 + 0.18 * u, 0.80, 0.050)),
         ];
         for n in 0..SLOTS {
             let along = f32::from(n) - f32::from(SLOTS - 1) / 2.0;

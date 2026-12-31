@@ -355,15 +355,24 @@ impl Vehicle {
             let now_low = self.lowest(spec, arena);
             let was_low = before.lowest(spec, arena);
             if now_low < SHORE && now_low < was_low {
-                // Moving deeper past the shoreline stops the vehicle without blocking reversing out.
-                *self = Vehicle {
-                    velocity: Vec2::ZERO,
-                    spin: 0.0,
-                    ..before
-                };
+                // Only block the velocity component driving deeper into water, so reversing/backing
+                // away from the shoreline ALWAYS works cleanly (like GTA/PUBG/Battlefield).
+                let l = spec.length * 0.5;
+                let nose_h = arena.footing(self.world(Vec2::new(0.0, l)));
+                let tail_h = arena.footing(self.world(Vec2::new(0.0, -l)));
+                let fwd = crate::math::forward(self.yaw);
+                let along = before.velocity.dot(fwd);
+                let moving_deeper = (nose_h < tail_h && along > 0.0) || (tail_h < nose_h && along < 0.0);
+                if moving_deeper || (nose_h - tail_h).abs() < 0.05 {
+                    *self = Vehicle {
+                        velocity: before.velocity - fwd * along,
+                        spin: before.spin * 0.2,
+                        ..before
+                    };
+                }
             } else if now_low < SHORE && arena.water_depth(self.position, self.height) > 0.05 {
                 // Shallow water already under the vehicle adds drag while allowing escape.
-                let drag = (-3.2 * step_dt).exp();
+                let drag = (-2.4 * step_dt).exp();
                 self.velocity = self.velocity * drag;
                 self.spin *= drag;
             }

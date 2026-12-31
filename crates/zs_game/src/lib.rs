@@ -42,6 +42,7 @@ mod perf;
 mod terrain;
 mod throwables;
 mod touch;
+mod touch_icons;
 mod vehicle_mesh;
 mod vehicles;
 mod water_fx;

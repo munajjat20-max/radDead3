@@ -94,13 +94,23 @@ const NUMBER_KEYS: [KeyCode; 9] = [
     KeyCode::Digit8,
 ];
 
-/// The throw the player would make right now.
-fn throw_from(player: &Player, kind: Kind) -> Thrown {
+/// The throw the player would make right now, originating from their actual right hand (or a
+/// right-shoulder fallback if the hand rig is not yet bound).
+fn throw_from(player: &Player, kind: Kind, hand_world: Option<Vec3>) -> Thrown {
+    let forward_v = Vec3::new(-player.body.yaw.sin(), 0.0, -player.body.yaw.cos());
+    let right_v = Vec3::new(player.body.yaw.cos(), 0.0, -player.body.yaw.sin());
+    let origin = hand_world.unwrap_or_else(|| {
+        Vec3::new(
+            player.body.position.x,
+            player.body.height() + EYE_HEIGHT - HAND_DROP * 0.65,
+            player.body.position.y,
+        ) + right_v * 0.24
+            + forward_v * 0.22
+    });
     Thrown::new(
         kind,
-        player.body.position,
-        // Heights here are from sea level, and the body's feet stand on the land.
-        player.body.height() + EYE_HEIGHT - HAND_DROP,
+        zs_core::Vec2::new(origin.x, origin.z),
+        origin.y,
         player.body.yaw,
         player.pitch + LIFT,
     )
@@ -186,6 +196,7 @@ pub fn advance_throw(
     assets: Res<ThrowAssets>,
     mut holding: ResMut<Holding>,
     player: Single<&Player>,
+    rigs: Query<(&HandRig, &GlobalTransform)>,
     mut visibility: Query<&mut Visibility>,
 ) {
     let (Some(kind), Some(seconds)) = (holding.kind, holding.swing) else {
@@ -196,7 +207,11 @@ pub fn advance_throw(
     let item = holding.item.and_then(|item| visibility.get_mut(item).ok());
     if progress >= RELEASE_AT && !holding.released {
         holding.released = true;
-        let thrown = throw_from(&player, kind);
+        let hand_pos = rigs
+            .iter()
+            .find(|(rig, _)| rig.0 == Hand::Right)
+            .map(|(_, gt)| gt.translation());
+        let thrown = throw_from(&player, kind, hand_pos);
         let at = Transform::from_xyz(thrown.position.x, thrown.height, thrown.position.y);
         let flying = commands.spawn((Flying(thrown), Thing(kind), at, Visibility::default())).id();
         let shape = props::spawn_item(&mut commands, &assets, kind, Transform::IDENTITY);
@@ -240,12 +255,17 @@ pub fn show_landing(
     holding: Res<Holding>,
     arena: Res<ArenaRes>,
     player: Single<&Player>,
+    rigs: Query<(&HandRig, &GlobalTransform)>,
     mut gizmos: Gizmos,
 ) {
     let (Some(kind), None, true) = (holding.kind, holding.swing, holding.raise >= 1.0) else {
         return;
     };
-    let points = throw_from(&player, kind).preview(&arena.0, 0.04, 250);
+    let hand_pos = rigs
+        .iter()
+        .find(|(rig, _)| rig.0 == Hand::Right)
+        .map(|(_, gt)| gt.translation());
+    let points = throw_from(&player, kind, hand_pos).preview(&arena.0, 0.04, 250);
     let world = |(at, height): (zs_core::Vec2, f32)| Vec3::new(at.x, height, at.y);
     let line = Color::srgba(1.0, 0.95, 0.6, 0.8);
     gizmos.linestrip(points.iter().copied().map(world), line);

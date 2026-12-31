@@ -274,7 +274,10 @@ fn sync_lens_and_mounts(
     for mut v in &mut mounts {
         v.set_if_neq(vis);
     }
-    let want_mat = if light_on.0 && config.flashlight_attached {
+    let want_mat = if light_on.on
+        && light_on.source == crate::flashlight::LightSource::Gun
+        && config.flashlight_attached
+    {
         &mats.lens_on
     } else {
         &mats.lens_off
