@@ -277,6 +277,9 @@ fn read_touch(
             TouchButton::Light => {
                 want_keys.insert(KeyCode::KeyL);
             }
+            TouchButton::Laser => {
+                want_keys.insert(KeyCode::KeyK);
+            }
             TouchButton::Use => {
                 want_keys.insert(KeyCode::KeyE);
             }
@@ -313,6 +316,7 @@ fn label(button: TouchButton) -> String {
         TouchButton::Brick => "G".into(),
         TouchButton::Bottle => "B".into(),
         TouchButton::Light => "LIGHT".into(),
+        TouchButton::Laser => "LASER".into(),
         TouchButton::Use => "DRIVE".into(),
         TouchButton::SensDown => "-".into(),
         TouchButton::SensUp => "+".into(),
@@ -371,6 +375,7 @@ fn draw_controls(
     mut views: Query<(&View, &mut Node, &mut BackgroundColor, &mut Visibility, Option<&Children>)>,
     mut texts: Query<&mut Text>,
     driving: Res<Driving>,
+    loot_in_reach: Option<Res<crate::loot::LootInReach>>,
 ) {
     // Hidden behind the menus; always drawn while the player is arranging them.
     let on = match *screen {
@@ -387,14 +392,24 @@ fn draw_controls(
         let mut wanted_button = true;
         if let View::Pad(button) = *view {
             if *screen == Screen::Playing {
+                let has_loot = loot_in_reach.as_ref().is_some_and(|r| r.0);
                 wanted_button = match button {
-                    TouchButton::Use => riding || driving.near.is_some(),
+                    TouchButton::Use => riding || driving.near.is_some() || has_loot,
                     TouchButton::Jump | TouchButton::Light | TouchButton::SensUp | TouchButton::SensDown => true,
                     _ => !riding,
                 };
             }
+            let has_loot = loot_in_reach.as_ref().is_some_and(|r| r.0);
             let renamed = match button {
-                TouchButton::Use => Some(if riding { "EXIT" } else { "DRIVE" }),
+                TouchButton::Use => Some(if riding {
+                    "EXIT"
+                } else if driving.near.is_some() {
+                    "DRIVE"
+                } else if has_loot {
+                    "TAKE"
+                } else {
+                    "USE"
+                }),
                 TouchButton::Jump => Some(if riding { "BRAKE" } else { "JUMP" }),
                 _ => None,
             };

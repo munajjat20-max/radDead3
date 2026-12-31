@@ -33,6 +33,11 @@ const MAX_RANGE: f32 = 250.0;
 const TRACER_LENGTH: f32 = 3.0;
 /// Seconds the muzzle flash stays lit.
 const FLASH_SECONDS: f32 = 0.06;
+/// Maximum simultaneous muzzle smoke puffs (kept low for Android fill-rate).
+#[cfg(target_os = "android")]
+const MAX_SMOKE_PUFFS: usize = 36;
+#[cfg(not(target_os = "android"))]
+const MAX_SMOKE_PUFFS: usize = 64;
 /// How near a bullet must pass the middle of a thrown brick or bottle to break it, in metres.
 const THING_RADIUS: f32 = 0.13;
 
@@ -84,11 +89,23 @@ pub struct MuzzleFlash {
     time_left: f32,
 }
 
-/// The tracer every bullet shares.
+/// One drifting, expanding muzzle smoke puff spawned after a gunshot.
+#[derive(Component)]
+pub struct SmokePuff {
+    velocity: Vec3,
+    age: f32,
+    lifetime: f32,
+    start_scale: f32,
+    grow_rate: f32,
+    base_alpha: f32,
+}
+
+/// The tracer and smoke mesh every bullet shares.
 #[derive(Resource)]
 pub struct HitFx {
     tracer_mesh: Handle<Mesh>,
     tracer: Handle<StandardMaterial>,
+    smoke_mesh: Handle<Mesh>,
 }
 
 /// Builds the tracer and the muzzle flash on the gun.
@@ -106,6 +123,7 @@ pub fn spawn_muzzle_flash(
             alpha_mode: AlphaMode::Add,
             ..default()
         }),
+        smoke_mesh: meshes.add(Sphere::new(1.0).mesh().ico(1).unwrap()),
     });
 
     let glow = materials.add(StandardMaterial {
@@ -185,10 +203,12 @@ pub fn fire_bullets(
     mut commands: Commands,
     mut shots: EventReader<GunSound>,
     fx: Option<Res<HitFx>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     sight: Res<SightRay>,
     player: Single<&Player>,
     pivot: Single<&GlobalTransform, With<WeaponPivot>>,
     mut flash: Single<(&mut MuzzleFlash, &mut Transform, &mut Visibility)>,
+    smoke_query: Query<(), With<SmokePuff>>,
     mut rng: Local<Option<Rng>>,
 ) {
     let rng = rng.get_or_insert_with(|| Rng::new(0x5107));
@@ -239,6 +259,71 @@ pub fn fire_bullets(
         transform.rotation = Quat::from_rotation_z(rng.signed() * PI);
         transform.scale = Vec3::splat(flash_size(kind) * aiming * (0.85 + 0.3 * random(rng)));
         **visibility = Visibility::Inherited;
+
+        // Post-shot muzzle smoke puffs: expand, rise gently, and fade out.
+        let mut room = MAX_SMOKE_PUFFS.saturating_sub(smoke_query.iter().count());
+        let puffs = if matches!(kind, WeaponKind::Shotgun | WeaponKind::Awm) { 3 } else { 2 };
+        let size_mul = flash_size(kind);
+        for i in 0..puffs {
+            if room == 0 {
+                break;
+            }
+            room -= 1;
+            let drift = aimed * (0.35 + 0.55 * random(rng) + i as f32 * 0.2)
+                + side * (rng.signed() * 0.18)
+                + Vec3::Y * (0.28 + 0.35 * random(rng));
+            let base_alpha = (0.24 + 0.10 * random(rng)).min(0.36);
+            let mat = materials.add(StandardMaterial {
+                base_color: Color::srgba(0.68, 0.70, 0.72, base_alpha),
+                perceptual_roughness: 1.0,
+                alpha_mode: AlphaMode::Blend,
+                unlit: false,
+                ..default()
+            });
+            let start_scale = (0.042 + 0.025 * random(rng)) * size_mul;
+            commands.spawn((
+                SmokePuff {
+                    velocity: drift,
+                    age: 0.0,
+                    lifetime: 0.55 + 0.40 * random(rng),
+                    start_scale,
+                    grow_rate: (0.24 + 0.16 * random(rng)) * size_mul,
+                    base_alpha,
+                },
+                Mesh3d(fx.smoke_mesh.clone()),
+                MeshMaterial3d(mat),
+                Transform::from_translation(muzzle + aimed * 0.04)
+                    .with_scale(Vec3::splat(start_scale)),
+                NotShadowCaster,
+            ));
+        }
+    }
+}
+
+/// Expands, drifts upward, and fades muzzle smoke puffs until despawn.
+pub fn animate_smoke(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut puffs: Query<(Entity, &mut SmokePuff, &mut Transform, &MeshMaterial3d<StandardMaterial>)>,
+) {
+    let dt = time.delta_secs().min(MAX_STEP_SECONDS);
+    for (entity, mut puff, mut transform, mat_handle) in &mut puffs {
+        puff.age += dt;
+        if puff.age >= puff.lifetime {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        let t = puff.age / puff.lifetime;
+        puff.velocity.y += 0.35 * dt;
+        puff.velocity *= (-2.6 * dt).exp();
+        transform.translation += puff.velocity * dt;
+        let scale = puff.start_scale + puff.grow_rate * puff.age;
+        transform.scale = Vec3::splat(scale);
+        if let Some(mat) = materials.get_mut(&mat_handle.0) {
+            let fade = (1.0 - t) * (1.0 - t);
+            mat.base_color = Color::srgba(0.68, 0.70, 0.72, puff.base_alpha * fade);
+        }
     }
 }
 

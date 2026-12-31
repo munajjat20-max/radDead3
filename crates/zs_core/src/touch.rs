@@ -21,7 +21,8 @@ const SPRINT_OFF: f32 = 0.8;
 /// Sprinting needs the stick at least this far forward (1 is straight up).
 const SPRINT_MIN_FORWARD: f32 = 0.3;
 /// A finger can land this much (a share of the radius) outside a button and still press it.
-const FAT_FINGER: f32 = 1.2;
+/// Matches PUBG Mobile / Delta Force hit-target forgiveness (1.25x-1.40x).
+const FAT_FINGER: f32 = 1.32;
 
 /// How many weapon slots there are: guns 1 to 8, then 0 for empty hands.
 pub const SLOTS: u8 = 9;
@@ -48,7 +49,9 @@ pub enum Button {
     Bottle,
     /// Turns the flashlight on or off.
     Light,
-    /// Gets into a vehicle, or out of it.
+    /// Turns the weapon laser sight on or off.
+    Laser,
+    /// Gets into a vehicle, or out of it, or picks up targeted loot.
     Use,
     /// Turns the look sensitivity down a step.
     SensDown,
@@ -139,19 +142,24 @@ impl Layout {
             radius: r * u,
         };
         let mut buttons = vec![
-            (Button::Fire, at(right(0.28), 0.64, 0.13)),
-            (Button::Aim, at(right(0.56), 0.50, 0.09)),
-            (Button::Reload, at(right(0.52), 0.78, 0.07)),
-            (Button::Jump, at(right(0.09), 0.40, 0.07)),
-            (Button::Crouch, at(right(0.09), 0.58, 0.06)),
-            (Button::Prone, at(right(0.09), 0.76, 0.06)),
-            (Button::FireLeft, at(0.14 * u, 0.45, 0.09)),
+            // PUBG Mobile / Delta Force right-thumb radial arc + far-right posture column.
+            (Button::Fire, at(right(0.28), 0.66, 0.135)),
+            (Button::Aim, at(right(0.56), 0.49, 0.09)),
+            (Button::Reload, at(right(0.52), 0.80, 0.07)),
+            (Button::Jump, at(right(0.09), 0.42, 0.07)),
+            (Button::Crouch, at(right(0.09), 0.60, 0.062)),
+            (Button::Prone, at(right(0.09), 0.78, 0.06)),
+            // Left-index claw secondary fire (fixed trigger, no drag-to-aim).
+            (Button::FireLeft, at(0.12 * u, 0.34, 0.09)),
             (Button::SensDown, at(width / 2.0 - 0.09 * u, 0.06, 0.045)),
             (Button::SensUp, at(width / 2.0 + 0.09 * u, 0.06, 0.045)),
-            (Button::Bottle, at(right(0.20), 0.17, 0.06)),
-            (Button::Brick, at(right(0.34), 0.17, 0.06)),
-            (Button::Heal, at(right(0.48), 0.17, 0.06)),
-            (Button::Light, at(right(0.62), 0.17, 0.06)),
+            // Upper utility rail (throwables, med, light, laser).
+            (Button::Bottle, at(right(0.20), 0.17, 0.058)),
+            (Button::Brick, at(right(0.34), 0.17, 0.058)),
+            (Button::Heal, at(right(0.48), 0.17, 0.058)),
+            (Button::Light, at(right(0.62), 0.17, 0.058)),
+            (Button::Laser, at(right(0.76), 0.17, 0.058)),
+            // Contextual interact (vehicle enter/exit or loot pickup).
             (Button::Use, at(right(0.30), 0.38, 0.065)),
         ];
         for n in 0..SLOTS {

@@ -34,6 +34,10 @@ const OSD_FLASH_SECONDS: f32 = 1.2;
 #[derive(Resource)]
 pub struct LootWorldRes(pub LootWorld);
 
+/// Whether a lootable item is currently inside the player's pickup reach cone.
+#[derive(Resource, Default)]
+pub struct LootInReach(pub bool);
+
 #[derive(Component)]
 struct LootEntity {
     anchor_idx: u32,
@@ -62,6 +66,7 @@ impl Plugin for LootPlugin {
             LootWorld::empty()
         };
         app.insert_resource(LootWorldRes(world))
+            .init_resource::<LootInReach>()
             .init_resource::<LootStreamState>()
             .add_systems(Startup, (load_loot_assets, spawn_prompt_ui))
             .add_systems(
@@ -203,6 +208,7 @@ fn interact_and_prompt(
     keys: Res<ButtonInput<KeyCode>>,
     arena: Res<ArenaRes>,
     mut loot: ResMut<LootWorldRes>,
+    mut in_reach: ResMut<LootInReach>,
     mut player: Single<&mut Player>,
     mut health: ResMut<PlayerHealthRes>,
     cam: Single<&GlobalTransform, With<PlayerCamera>>,
@@ -227,12 +233,14 @@ fn interact_and_prompt(
         loot.0
             .find_pickup_target(&arena.0, eye_core, dir_core, PICKUP_DIST, PICKUP_MIN_DOT)
     else {
+        in_reach.0 = false;
         if !prompt.0.is_empty() {
             prompt.0.clear();
         }
         return;
     };
 
+    in_reach.0 = true;
     prompt.0 = format!("[E] {}", candidate.item.label());
 
     if !keys.just_pressed(KeyCode::KeyE) {

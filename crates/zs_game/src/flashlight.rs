@@ -15,11 +15,16 @@ const RANGE: f32 = 45.0;
 #[derive(Component)]
 struct Flashlight;
 
+/// Whether the weapon flashlight beam is currently switched on.
+#[derive(Resource, Default)]
+pub struct FlashlightOn(pub bool);
+
 pub struct FlashlightPlugin;
 
 impl Plugin for FlashlightPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (attach_flashlight, toggle_flashlight, let_light_through_glass));
+        app.insert_resource(FlashlightOn(std::env::var_os("RADDEAD_LIGHT").is_some()))
+            .add_systems(Update, (attach_flashlight, toggle_flashlight, let_light_through_glass));
     }
 }
 
@@ -65,10 +70,13 @@ fn toggle_flashlight(
     assets: Res<AssetServer>,
     keys: Res<ButtonInput<KeyCode>>,
     mut light: Single<&mut Visibility, With<Flashlight>>,
+    mut on: ResMut<FlashlightOn>,
 ) {
     if keys.just_pressed(KeyCode::KeyL) {
         commands.spawn((AudioPlayer::new(assets.load(CLICK)), PlaybackSettings::DESPAWN));
-        **light = if **light == Visibility::Hidden {
+        let next = **light == Visibility::Hidden;
+        on.0 = next;
+        **light = if next {
             Visibility::Inherited
         } else {
             Visibility::Hidden

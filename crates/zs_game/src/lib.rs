@@ -45,6 +45,7 @@ mod touch;
 mod vehicle_mesh;
 mod vehicles;
 mod water_fx;
+mod weapon_attachments;
 mod weapons;
 mod weather;
 mod fx;
@@ -123,6 +124,7 @@ pub fn main() {
     .add_plugins(special_zombies::SpecialZombiesPlugin)
     .add_plugins(bodycam_film::BodycamFilmPlugin)
     .add_plugins(flashlight::FlashlightPlugin)
+    .add_plugins(weapon_attachments::WeaponAttachmentsPlugin)
     .add_plugins(loot::LootPlugin)
     .add_plugins(house::HousePlugin)
     .add_plugins(grass::GrassPlugin)
@@ -179,6 +181,7 @@ pub fn main() {
             bullets::fire_bullets,
             bullets::move_bullets,
             bullets::animate_muzzle_flash,
+            bullets::animate_smoke,
             (
                 throwables::hold_and_throw.run_if(player_health::alive.and(vehicles::on_foot)),
                 throwables::advance_throw.run_if(player_health::alive),
