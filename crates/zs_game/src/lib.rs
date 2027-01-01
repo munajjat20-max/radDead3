@@ -26,6 +26,7 @@ mod loot;
 mod loot_assets;
 mod menu;
 mod mobile;
+mod mobile_lighting;
 mod music;
 mod player;
 mod player_health;
@@ -132,6 +133,7 @@ pub fn main() {
     .add_plugins(house::HousePlugin)
     .add_plugins(grass::GrassPlugin)
     .add_plugins(daynight::DayNightPlugin)
+    .add_plugins(mobile_lighting::MobileLightingPlugin)
     .add_plugins(weather::WeatherPlugin)
     .add_plugins(fx::FxPlugin)
     .add_plugins(water_fx::WaterFxPlugin)

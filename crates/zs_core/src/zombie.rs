@@ -52,6 +52,21 @@ const ROAM_LOOK_SECONDS: f32 = 2.0;
 /// Fastest a crawler comes round, in radians per second: it turns on the spot.
 const CRAWL_TURN: f32 = 2.4;
 
+/// Tactical approach role assigned deterministically per zombie so a chasing pack
+/// spreads, flanks, and intercepts instead of marching in a single-file parade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChaseRole {
+    /// Presses straight toward a personal slot on the melee ring around the player.
+    #[default]
+    Direct,
+    /// Arcs wide to the left before curving inward to pinch the player's flank.
+    FlankLeft,
+    /// Arcs wide to the right before curving inward to pinch the player's flank.
+    FlankRight,
+    /// Leads the player's movement velocity to cut off escape routes (favored by Sprinters/Stalkers).
+    Intercept,
+}
+
 /// What a zombie is doing right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ZombieState {
@@ -256,11 +271,100 @@ pub struct Zombie {
     scream: Scream,
     /// Seconds a killed bloater has been swelling, or `None`.
     swelling: Option<f32>,
+    /// Tactical chase role (Direct / FlankLeft / FlankRight / Intercept).
+    chase_role: ChaseRole,
+    /// Persistent left (-1) or right (+1) preference for overtaking & flanking.
+    flank_sign: f32,
+    /// Persistent lateral corridor bias (-1 .. +1) for A* corner jitter.
+    lane_bias: f32,
+    /// Personal melee-ring slot angle around the player (0 .. TAU).
+    slot_angle: f32,
+    /// Sinusoidal chase sway phase & frequency for organic movement imperfection.
+    sway_phase: f32,
+    sway_freq: f32,
+    chase_time: f32,
+    /// Pre-computed soft crowd separation + overtake steering vector (set each tick by crowd::compute_steering).
+    steer_bias: Vec2,
+    /// Pre-sampled O(1) FlowField direction toward the player (set each tick by the game loop).
+    flow_hint: Option<Vec2>,
+    /// Slightly lagged perception of player position & estimated velocity for natural juke overshoot & interception.
+    perceived_player: Option<Vec2>,
+    perceived_vel: Vec2,
+    react_timer: f32,
+    react_interval: f32,
+}
+
+fn pick_chase_role(kind: Archetype, roll: f32) -> ChaseRole {
+    match kind {
+        Archetype::Sprinter | Archetype::Stalker => {
+            if roll < 0.45 {
+                ChaseRole::Intercept
+            } else if roll < 0.65 {
+                ChaseRole::FlankLeft
+            } else if roll < 0.85 {
+                ChaseRole::FlankRight
+            } else {
+                ChaseRole::Direct
+            }
+        }
+        Archetype::Brute | Archetype::Hazmat => {
+            if roll < 0.75 {
+                ChaseRole::Direct
+            } else if roll < 0.875 {
+                ChaseRole::FlankLeft
+            } else {
+                ChaseRole::FlankRight
+            }
+        }
+        _ => {
+            if roll < 0.42 {
+                ChaseRole::Direct
+            } else if roll < 0.64 {
+                ChaseRole::FlankLeft
+            } else if roll < 0.86 {
+                ChaseRole::FlankRight
+            } else {
+                ChaseRole::Intercept
+            }
+        }
+    }
+}
+
+fn reaction_interval_for(kind: Archetype, roll: f32) -> f32 {
+    let (lo, hi) = match kind {
+        Archetype::Sprinter | Archetype::Stalker => (0.06, 0.13),
+        Archetype::Brute | Archetype::Hazmat | Archetype::Limper => (0.16, 0.28),
+        _ => (0.10, 0.22),
+    };
+    lo + (hi - lo) * roll
+}
+
+fn seed_unit(seed: &mut u32) -> f32 {
+    let mut x = *seed;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *seed = x;
+    (x >> 8) as f32 / (1u32 << 24) as f32
 }
 
 impl Zombie {
     /// An idle, unaware zombie.
     pub fn new(position: Vec2, yaw: f32) -> Self {
+        let mut seed = (position.x.to_bits() ^ position.y.to_bits().rotate_left(13) ^ yaw.to_bits().rotate_left(7)) | 1;
+        let r_role = seed_unit(&mut seed);
+        let r_side = seed_unit(&mut seed);
+        let r_lane = seed_unit(&mut seed);
+        let r_slot = seed_unit(&mut seed);
+        let r_phase = seed_unit(&mut seed);
+        let r_freq = seed_unit(&mut seed);
+        let r_react = seed_unit(&mut seed);
+        let chase_role = pick_chase_role(Archetype::Walker, r_role);
+        let flank_sign = match chase_role {
+            ChaseRole::FlankLeft => -1.0,
+            ChaseRole::FlankRight => 1.0,
+            _ => if r_side < 0.5 { -1.0 } else { 1.0 },
+        };
         Self {
             position,
             feet: 0.0,
@@ -299,7 +403,7 @@ impl Zombie {
             roam_to: None,
             roam_rest: 1.0 + position.x.abs() % 3.0,
             roam_turn: 0.0,
-            roam_seed: (position.x.to_bits() ^ position.y.to_bits().rotate_left(13)) | 1,
+            roam_seed: seed,
             path: VecDeque::new(),
             path_goal: None,
             repath_timer: 0.0,
@@ -311,6 +415,19 @@ impl Zombie {
             hurry: false,
             scream: Scream::default(),
             swelling: None,
+            chase_role,
+            flank_sign,
+            lane_bias: (r_lane * 2.0 - 1.0),
+            slot_angle: r_slot * std::f32::consts::TAU,
+            sway_phase: r_phase * std::f32::consts::TAU,
+            sway_freq: 1.25 + r_freq * 1.05,
+            chase_time: 0.0,
+            steer_bias: Vec2::new(0.0, 0.0),
+            flow_hint: None,
+            perceived_player: None,
+            perceived_vel: Vec2::new(0.0, 0.0),
+            react_timer: 0.0,
+            react_interval: reaction_interval_for(Archetype::Walker, r_react),
         }
     }
 
@@ -322,7 +439,36 @@ impl Zombie {
             .with_senses(kind.hearing(), kind.sight());
         zombie.kind = kind;
         zombie.health = MAX_HEALTH * kind.toughness();
+        let r_role = zombie.roam_roll();
+        let r_react = zombie.roam_roll();
+        zombie.chase_role = pick_chase_role(kind, r_role);
+        zombie.flank_sign = match zombie.chase_role {
+            ChaseRole::FlankLeft => -1.0,
+            ChaseRole::FlankRight => 1.0,
+            _ => zombie.flank_sign,
+        };
+        zombie.react_interval = reaction_interval_for(kind, r_react);
         zombie
+    }
+
+    /// Persistent left (`-1.0`) or right (`+1.0`) overtake/flank preference.
+    pub fn flank_sign(&self) -> f32 {
+        self.flank_sign
+    }
+
+    /// This zombie's tactical chase role.
+    pub fn chase_role(&self) -> ChaseRole {
+        self.chase_role
+    }
+
+    /// Feeds the per-tick soft crowd steering vector (separation + overtake side-step).
+    pub fn set_crowd_steering(&mut self, steer: Vec2) {
+        self.steer_bias = steer;
+    }
+
+    /// Feeds the per-tick O(1) FlowField steering direction toward the player.
+    pub fn set_flow_hint(&mut self, dir: Option<Vec2>) {
+        self.flow_hint = dir;
     }
 
     /// What kind it is.
@@ -824,10 +970,11 @@ impl Zombie {
         nav: &NavGrid,
         dt: f32,
     ) {
-        let Some(target) = self.last_known else {
+        let Some(raw_target) = self.last_known else {
             self.enter(ZombieState::Idle);
             return;
         };
+        self.chase_time += dt;
         let target_feet = if sees { player_feet } else { self.last_known_feet };
         if sees
             && (self.feet - player_feet).abs() < 1.5
@@ -836,9 +983,105 @@ impl Zombie {
             self.enter(ZombieState::Attack);
             return;
         }
-        self.walk_to(target, target_feet, config.chase_speed, config, arena, nav, dt);
-        if !sees && (self.arrived_at(target) || self.since_seen > LOSE_TRAIL_AFTER) {
+        // Staggered reaction lag & player velocity estimation so a mob fans out organically
+        // when the player jukes sharply instead of pivoting in lockstep.
+        self.react_timer -= dt;
+        let close_to_player = self.position.distance(raw_target) < 3.5;
+        if self.perceived_player.is_none() || close_to_player || self.react_timer <= 0.0 {
+            let elapsed = (self.react_interval - self.react_timer).max(dt).max(1e-3);
+            if let Some(prev) = self.perceived_player {
+                let inst_vel = (raw_target - prev) * (1.0 / elapsed);
+                // Smooth velocity estimate and cap to sprint speed to ignore teleports.
+                self.perceived_vel =
+                    (self.perceived_vel * 0.55 + inst_vel * 0.45).clamp_length_max(9.0);
+            }
+            self.perceived_player = Some(raw_target);
+            self.react_timer = self.react_interval;
+        }
+        let target = self.perceived_player.unwrap_or(raw_target);
+
+        let depth = if self.limbs.crawls() {
+            crate::nav::CRAWL_DEPTH
+        } else {
+            self.kind.max_water_depth()
+        };
+        let tactical = self.tactical_chase_goal(target, target_feet, sees, depth, arena, nav);
+
+        // Organic speed surges + short-range adrenaline lunge so a pack stretches & compresses.
+        let dist = self.position.distance(raw_target);
+        let surge = 1.0 + 0.11 * (self.chase_time * 1.15 + self.sway_phase).sin();
+        let lunge = if sees && dist > 1.5 && dist < 4.5 {
+            1.14
+        } else {
+            1.0
+        };
+        let chase_speed = config.chase_speed * surge * lunge;
+
+        self.walk_to_inner(tactical, target_feet, chase_speed, true, config, arena, nav, dt);
+        if !sees && (self.arrived_at(raw_target) || self.since_seen > LOSE_TRAIL_AFTER) {
             self.enter(ZombieState::Search);
+        }
+    }
+
+    /// Computes a per-zombie tactical chase goal (encirclement slot, flank arc, velocity-lead
+    /// intercept, or Spitter mid-range strafe) validated against walkable ground.
+    fn tactical_chase_goal(
+        &self,
+        target: Vec2,
+        target_feet: f32,
+        sees: bool,
+        depth: f32,
+        arena: &Arena,
+        nav: &NavGrid,
+    ) -> Vec2 {
+        let to_target = target - self.position;
+        let dist = to_target.length();
+        // Inside close melee range or when on a different floor, converge directly on the target.
+        if dist < 2.2 || (self.feet - target_feet).abs() > 1.0 {
+            return target;
+        }
+        let dir = to_target * (1.0 / dist);
+        let perp = Vec2::new(-dir.y, dir.x);
+
+        let candidate = if self.kind == Archetype::Spitter && sees && dist > 6.5 && dist < 12.0 {
+            // Spitters strafe laterally at mid-range instead of marching straight into melee.
+            self.position + perp * (self.flank_sign * 3.0) + dir * 0.8
+        } else {
+            match self.chase_role {
+                ChaseRole::Direct => {
+                    // Aim for a personal slot on a 0.9 m ring around the player, fading in close.
+                    let blend = ((dist - 2.2) / 3.0).clamp(0.0, 1.0);
+                    let slot = Vec2::new(self.slot_angle.cos(), self.slot_angle.sin()) * (0.9 * blend);
+                    target + slot
+                }
+                ChaseRole::FlankLeft | ChaseRole::FlankRight => {
+                    // Arc wide laterally when > 3 m away, then curve smoothly inward to surround.
+                    let sign = if self.chase_role == ChaseRole::FlankLeft { -1.0 } else { 1.0 };
+                    let arc = ((dist - 2.5) * 0.45).clamp(0.0, 4.6);
+                    target + perp * (sign * arc)
+                }
+                ChaseRole::Intercept => {
+                    // Lead the player's velocity to cut off escape routes.
+                    let lead_s = (dist / 7.5).clamp(0.2, 0.95);
+                    let lead = self.perceived_vel * lead_s;
+                    if lead.dot(lead) > 0.25 {
+                        target + lead.clamp_length_max(4.5)
+                    } else {
+                        // Player is standing still: fall back to a light side-flank slot.
+                        let arc = ((dist - 2.4) * 0.24).clamp(0.0, 2.5);
+                        target + perp * (self.flank_sign * arc)
+                    }
+                }
+            }
+        };
+
+        // Only commit to the tactical offset if it sits on walkable ground and is reachable.
+        if nav.line_walkable(target, candidate, depth)
+            && arena.water_depth(candidate, arena.floor_at(candidate)) <= depth
+        {
+            candidate
+        } else {
+            target
         }
     }
 
@@ -907,43 +1150,104 @@ impl Zombie {
         nav: &NavGrid,
         dt: f32,
     ) {
+        self.walk_to_inner(target, target_feet, speed, false, config, arena, nav, dt);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk_to_inner(
+        &mut self,
+        target: Vec2,
+        target_feet: f32,
+        speed: f32,
+        chasing: bool,
+        config: &ZombieConfig,
+        arena: &Arena,
+        nav: &NavGrid,
+        dt: f32,
+    ) {
         let depth = if self.limbs.crawls() {
             crate::nav::CRAWL_DEPTH
         } else {
             self.kind.max_water_depth()
         };
-        let next = if nav.line_walkable_3d(self.position, self.feet, target, target_feet, depth, arena) {
-            // Clear direct line: steer straight at the target every frame and drop any stale route.
+        let direct_line =
+            nav.line_walkable_3d(self.position, self.feet, target, target_feet, depth, arena);
+        let on_ground = (self.feet - arena.floor_at(self.position)).abs() < 0.8
+            && (target_feet - arena.floor_at(target)).abs() < 0.8;
+
+        // Determine base desired direction:
+        // 1. Direct walkable line -> head straight at target (tactical goal).
+        // 2. Chasing on ground with an O(1) FlowField vector & not stuck -> follow flow field!
+        // 3. Otherwise -> congestion-aware, lane-jittered 3D A* path.
+        let (base_dir, max_step_dist) = if direct_line {
             self.path.clear();
             self.path_goal = None;
-            target
+            let to = target - self.position;
+            let d = to.length();
+            if d < 1e-4 {
+                return;
+            }
+            (to * (1.0 / d), d)
+        } else if chasing && on_ground && self.stuck_time < 0.6 {
+            if let Some(flow_dir) = self.flow_hint.filter(|v| v.dot(*v) > 0.25) {
+                self.path.clear();
+                self.path_goal = None;
+                (flow_dir.normalized_or_zero(), f32::INFINITY)
+            } else {
+                let Some(w) = self.follow_astar_path(target, target_feet, depth, config, arena, nav, dt) else {
+                    return;
+                };
+                let to = w - self.position;
+                let d = to.length();
+                if d < 1e-4 {
+                    return;
+                }
+                (to * (1.0 / d), d)
+            }
         } else {
-            self.repath_timer -= dt;
-            let goal_moved = self
-                .path_goal
-                .is_none_or(|goal| goal.distance(target) > REPATH_GOAL_DRIFT);
-            if self.may_route && (self.repath_timer <= 0.0 || goal_moved) {
-                self.routed = true;
-                self.path = nav
-                    .find_path_3d(self.position, self.feet, target, target_feet, depth, arena)
-                    .unwrap_or_default()
-                    .into();
-                self.path_goal = Some(target);
-                self.repath_timer = config.repath_interval;
-            }
-            while self
-                .path
-                .front()
-                .is_some_and(|&(w, wy)| self.position.distance(w) < WAYPOINT_RADIUS && (self.feet - wy).abs() < 0.7)
-            {
-                self.path.pop_front();
-            }
-            let Some(&(w, _)) = self.path.front() else {
+            let Some(w) = self.follow_astar_path(target, target_feet, depth, config, arena, nav, dt) else {
                 return;
             };
-            w
+            let to = w - self.position;
+            let d = to.length();
+            if d < 1e-4 {
+                return;
+            }
+            (to * (1.0 / d), d)
         };
-        let wanted_yaw = yaw_toward(self.position, next);
+
+        // Blend base path/flow direction with soft crowd steering (separation + overtake)
+        // and gentle sinusoidal chase sway, only when the steered probe stays on walkable ground.
+        let mut desired = base_dir;
+        if self.steer_bias.dot(self.steer_bias) > 1e-4 {
+            let steered = (base_dir + self.steer_bias * 0.72).normalized_or_zero();
+            let probe = self.position + steered * 0.65;
+            if nav.line_walkable(self.position, probe, depth) {
+                desired = steered;
+            }
+        }
+        if chasing {
+            let dist_to_target = self.position.distance(target);
+            if dist_to_target > 3.2 {
+                let sway_scale = ((dist_to_target - 3.2) / 5.0).clamp(0.0, 1.0);
+                let sway_amp = match self.kind {
+                    Archetype::Walker | Archetype::Limper => 0.20,
+                    Archetype::Sprinter | Archetype::Stalker => 0.12,
+                    _ => 0.10,
+                };
+                let sway = (self.chase_time * self.sway_freq + self.sway_phase).sin()
+                    * sway_amp
+                    * sway_scale;
+                let perp = Vec2::new(-desired.y, desired.x);
+                let swayed = (desired + perp * sway).normalized_or_zero();
+                let probe = self.position + swayed * 0.65;
+                if nav.line_walkable(self.position, probe, depth) {
+                    desired = swayed;
+                }
+            }
+        }
+
+        let wanted_yaw = (-desired.x).atan2(-desired.y);
         self.yaw = approach_angle(self.yaw, wanted_yaw, config.turn_rate * dt);
         let turn_err = wrap_angle(wanted_yaw - self.yaw).abs();
         if turn_err > MAX_WALK_TURN_ERROR {
@@ -951,8 +1255,7 @@ impl Zombie {
         }
         // Move strictly along the facing direction and slow down in sharp turns (no moonwalking).
         let align = turn_err.cos().max(0.0).powi(2);
-        let dist = (speed * self.speed_scale * self.mobility() * align * dt)
-            .min(self.position.distance(next));
+        let dist = (speed * self.speed_scale * self.mobility() * align * dt).min(max_step_dist);
         let step = forward(self.yaw) * dist;
         let before = self.position;
         self.position = arena.resolve_circle_between(
@@ -961,7 +1264,7 @@ impl Zombie {
             self.feet,
             self.feet + self.body_height(),
         );
-        // Task 8 stuck recovery: if barely moving for 1.5 s while trying to walk, force a fresh route.
+        // Stuck recovery: if barely moving for 1.5 s while trying to walk, force a fresh route.
         if self.position.distance(self.stuck_pos) < 0.15 && dist > 1e-4 {
             self.stuck_time += dt;
             if self.stuck_time >= 1.5 {
@@ -974,6 +1277,49 @@ impl Zombie {
             self.stuck_pos = self.position;
             self.stuck_time = 0.0;
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn follow_astar_path(
+        &mut self,
+        target: Vec2,
+        target_feet: f32,
+        depth: f32,
+        config: &ZombieConfig,
+        arena: &Arena,
+        nav: &NavGrid,
+        dt: f32,
+    ) -> Option<Vec2> {
+        self.repath_timer -= dt;
+        let goal_moved = self
+            .path_goal
+            .is_none_or(|goal| goal.distance(target) > REPATH_GOAL_DRIFT);
+        if self.may_route && (self.repath_timer <= 0.0 || goal_moved) {
+            self.routed = true;
+            self.path = nav
+                .find_path_3d_biased(
+                    self.position,
+                    self.feet,
+                    target,
+                    target_feet,
+                    depth,
+                    self.lane_bias,
+                    arena,
+                )
+                .unwrap_or_default()
+                .into();
+            self.path_goal = Some(target);
+            // Stagger repath intervals per zombie so a mob never replans in lockstep.
+            self.repath_timer = config.repath_interval * (0.75 + 0.5 * self.roam_roll());
+        }
+        while self
+            .path
+            .front()
+            .is_some_and(|&(w, wy)| self.position.distance(w) < WAYPOINT_RADIUS && (self.feet - wy).abs() < 0.7)
+        {
+            self.path.pop_front();
+        }
+        self.path.front().map(|&(w, _)| w)
     }
 }
 

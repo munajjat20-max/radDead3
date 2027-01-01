@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::arena::{Arena, STEP_UP};
 use crate::math::Vec2;
@@ -41,6 +42,108 @@ struct UpperCell {
     kind: u8,
 }
 
+/// Player-centered 2D Flow Field computed once via Dijkstra flood-fill from the target.
+///
+/// Serves O(1) smooth steering vectors to every chasing ground zombie within `radius_m`,
+/// incorporating live crowd congestion so large hordes flow like liquid around obstacles
+/// instead of queueing single-file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowField {
+    goal: Vec2,
+    cell_size: f32,
+    origin: Vec2,
+    columns: usize,
+    rows: usize,
+    /// Unit steering vector per cell (`Vec2::ZERO` for unreachable/blocked cells).
+    dirs: Vec<Vec2>,
+}
+
+impl FlowField {
+    /// Target position this flow field was built around.
+    pub fn goal(&self) -> Vec2 {
+        self.goal
+    }
+
+    /// Samples a smooth O(1) unit steering vector toward `goal` at world position `at`.
+    /// Returns `None` if `at` is outside the flow window or on an unreachable cell.
+    pub fn sample(&self, at: Vec2) -> Option<Vec2> {
+        let fx = (at.x - self.origin.x) / self.cell_size - 0.5;
+        let fy = (at.y - self.origin.y) / self.cell_size - 0.5;
+        if fx < -0.5 || fy < -0.5 || fx > self.columns as f32 - 0.5 || fy > self.rows as f32 - 0.5 {
+            return None;
+        }
+        let c0 = (fx.floor() as isize).clamp(0, self.columns as isize - 1) as usize;
+        let r0 = (fy.floor() as isize).clamp(0, self.rows as isize - 1) as usize;
+        let c1 = (c0 + 1).min(self.columns - 1);
+        let r1 = (r0 + 1).min(self.rows - 1);
+        let tx = (fx - c0 as f32).clamp(0.0, 1.0);
+        let ty = (fy - r0 as f32).clamp(0.0, 1.0);
+
+        let d00 = self.dirs[r0 * self.columns + c0];
+        let d10 = self.dirs[r0 * self.columns + c1];
+        let d01 = self.dirs[r1 * self.columns + c0];
+        let d11 = self.dirs[r1 * self.columns + c1];
+
+        let mut blended = Vec2::new(0.0, 0.0);
+        let mut w_sum = 0.0;
+        for (d, w) in [
+            (d00, (1.0 - tx) * (1.0 - ty)),
+            (d10, tx * (1.0 - ty)),
+            (d01, (1.0 - tx) * ty),
+            (d11, tx * ty),
+        ] {
+            if d.dot(d) > 1e-4 {
+                blended += d * w;
+                w_sum += w;
+            }
+        }
+        if w_sum > 1e-4 && blended.dot(blended) > 1e-6 {
+            Some(blended.normalized_or_zero())
+        } else {
+            let direct = self.dirs[r0 * self.columns + c0];
+            (direct.dot(direct) > 1e-4).then_some(direct)
+        }
+    }
+}
+
+/// Lock-free per-cell crowd heat map stored on [`NavGrid`] so `Arc<NavGrid>` can be stamped
+/// every frame without cloning or locking, while keeping static grid equality intact.
+#[derive(Debug)]
+struct Congestion(Vec<AtomicU8>);
+
+impl Congestion {
+    fn new(len: usize) -> Self {
+        Self((0..len).map(|_| AtomicU8::new(0)).collect())
+    }
+
+    fn clear(&self) {
+        for cell in &self.0 {
+            cell.store(0, Ordering::Relaxed);
+        }
+    }
+
+    fn get(&self, idx: usize) -> u8 {
+        self.0[idx].load(Ordering::Relaxed)
+    }
+
+    fn add_capped(&self, idx: usize, delta: u8, cap: u8) {
+        let cur = self.0[idx].load(Ordering::Relaxed);
+        self.0[idx].store(cur.saturating_add(delta).min(cap), Ordering::Relaxed);
+    }
+}
+
+impl Clone for Congestion {
+    fn clone(&self) -> Self {
+        Self::new(self.0.len())
+    }
+}
+
+impl PartialEq for Congestion {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+    }
+}
+
 /// A grid over the arena where each cell is free, under water or blocked.
 ///
 /// Cells within `clearance` of an obstacle or the room edge are blocked, so a
@@ -53,6 +156,9 @@ pub struct NavGrid {
     columns: usize,
     rows: usize,
     cells: Vec<u8>,
+    /// Live per-cell crowd density heat map stamped each tick so A* and FlowField
+    /// route trailing zombies around congested bottlenecks and both sides of obstacles.
+    congestion: Congestion,
     /// For crawlers and for walkers: which patch of joined-up free ground each cell belongs to (0 for a blocked cell), so a goal
     /// that cannot be reached is known at once instead of after searching the whole grid.
     patch: [Vec<u32>; 2],
@@ -133,6 +239,7 @@ impl NavGrid {
             columns: side,
             rows: side,
             cells: Vec::new(),
+            congestion: Congestion::new(side * side),
             patch: [Vec::new(), Vec::new()],
             extra: Vec::new(),
             upper_at: HashMap::new(),
@@ -190,6 +297,179 @@ impl NavGrid {
             *number = joined[*number as usize];
         }
         patch
+    }
+
+    /// Clears live crowd congestion heat.
+    pub fn clear_congestion(&self) {
+        self.congestion.clear();
+    }
+
+    /// Stamps live zombie positions onto the grid's congestion heat map so A* and FlowField
+    /// naturally spill trailing zombies around crowded bottlenecks and both sides of obstacles.
+    pub fn stamp_congestion(&self, positions: &[Vec2]) {
+        self.congestion.clear();
+        for &p in positions {
+            let (c, r) = self.cell_of(p);
+            let idx = self.index(c, r);
+            self.congestion.add_capped(idx, 3, 24);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if let Some((nc, nr)) = self.offset(c, r, dx, dy) {
+                    let nidx = self.index(nc, nr);
+                    self.congestion.add_capped(nidx, 1, 24);
+                }
+            }
+        }
+    }
+
+    /// Builds a player-centered 2D Flow Field over `radius_m` metres around `goal`.
+    ///
+    /// Runs one Dijkstra integration pass outward from `goal` (including live congestion costs)
+    /// and precomputes smooth 8-neighbor gradient vectors for O(1) per-zombie sampling.
+    pub fn build_flow_field(&self, goal: Vec2, radius_m: f32, max_depth: f32) -> FlowField {
+        let most = if max_depth >= WADE_DEPTH { WADE } else { FREE };
+        let rad_cells = (radius_m / self.cell_size).ceil().max(4.0) as isize;
+        let (gc, gr) = self.cell_of(goal);
+        let min_c = (gc as isize - rad_cells).max(0) as usize;
+        let max_c = (gc as isize + rad_cells).min(self.columns as isize - 1) as usize;
+        let min_r = (gr as isize - rad_cells).max(0) as usize;
+        let max_r = (gr as isize + rad_cells).min(self.rows as isize - 1) as usize;
+        let w = max_c - min_c + 1;
+        let h = max_r - min_r + 1;
+        let origin = Vec2::new(
+            self.origin.x + min_c as f32 * self.cell_size,
+            self.origin.y + min_r as f32 * self.cell_size,
+        );
+        let mut dirs = vec![Vec2::new(0.0, 0.0); w * h];
+        let Some((sc, sr)) = self.nearest_open((gc, gr), most) else {
+            return FlowField {
+                goal,
+                cell_size: self.cell_size,
+                origin,
+                columns: w,
+                rows: h,
+                dirs,
+            };
+        };
+        if sc < min_c || sc > max_c || sr < min_r || sr > max_r {
+            return FlowField {
+                goal,
+                cell_size: self.cell_size,
+                origin,
+                columns: w,
+                rows: h,
+                dirs,
+            };
+        }
+
+        let mut dist = vec![u32::MAX; w * h];
+        let mut open = BinaryHeap::new();
+        let start_local = (sr - min_r) * w + (sc - min_c);
+        dist[start_local] = 0;
+        open.push(Reverse((0u32, sc - min_c, sr - min_r)));
+
+        while let Some(Reverse((cost, lc, lr))) = open.pop() {
+            let li = lr * w + lc;
+            if cost > dist[li] {
+                continue;
+            }
+            let c = min_c + lc;
+            let r = min_r + lr;
+            for (dx, dy) in NEIGHBOURS {
+                let nlc = lc as isize + dx;
+                let nlr = lr as isize + dy;
+                if nlc < 0 || nlr < 0 || nlc >= w as isize || nlr >= h as isize {
+                    continue;
+                }
+                let nc = min_c + nlc as usize;
+                let nr = min_r + nlr as usize;
+                let gidx = self.index(nc, nr);
+                if self.cells[gidx] > most {
+                    continue;
+                }
+                let diagonal = dx != 0 && dy != 0;
+                if diagonal
+                    && (self.cells[self.index(nc, r)] > most
+                        || self.cells[self.index(c, nr)] > most)
+                {
+                    continue;
+                }
+                let base_step = if diagonal { DIAGONAL_COST } else { STRAIGHT_COST };
+                // Congestion adds mild cost so flow bends smoothly around packed bottlenecks.
+                let heat = u32::from(self.congestion.get(gidx)) * 4;
+                let next_cost = cost + base_step + heat;
+                let nli = nlr as usize * w + nlc as usize;
+                if next_cost < dist[nli] {
+                    dist[nli] = next_cost;
+                    open.push(Reverse((next_cost, nlc as usize, nlr as usize)));
+                }
+            }
+        }
+
+        // Convert integration field into smooth gradient vectors (pointing downhill to goal).
+        for lr in 0..h {
+            for lc in 0..w {
+                let li = lr * w + lc;
+                let here = dist[li];
+                if here == u32::MAX {
+                    continue;
+                }
+                if li == start_local {
+                    let center = self.cell_centre(min_c + lc, min_r + lr);
+                    let to_goal = goal - center;
+                    dirs[li] = if to_goal.dot(to_goal) > 1e-4 {
+                        to_goal.normalized_or_zero()
+                    } else {
+                        Vec2::new(0.0, 0.0)
+                    };
+                    continue;
+                }
+                let c = min_c + lc;
+                let r = min_r + lr;
+                let mut best_cost = here;
+                let mut best_dir = Vec2::new(0.0, 0.0);
+                let mut grad = Vec2::new(0.0, 0.0);
+                for (dx, dy) in NEIGHBOURS {
+                    let nlc = lc as isize + dx;
+                    let nlr = lr as isize + dy;
+                    if nlc < 0 || nlr < 0 || nlc >= w as isize || nlr >= h as isize {
+                        continue;
+                    }
+                    let nc = min_c + nlc as usize;
+                    let nr = min_r + nlr as usize;
+                    if dx != 0
+                        && dy != 0
+                        && (self.cells[self.index(nc, r)] > most
+                            || self.cells[self.index(c, nr)] > most)
+                    {
+                        continue;
+                    }
+                    let ncost = dist[nlr as usize * w + nlc as usize];
+                    if ncost < here {
+                        let delta = (here - ncost) as f32;
+                        let v = Vec2::new(dx as f32, dy as f32).normalized_or_zero();
+                        grad += v * delta;
+                        if ncost < best_cost {
+                            best_cost = ncost;
+                            best_dir = v;
+                        }
+                    }
+                }
+                dirs[li] = if grad.dot(grad) > 1e-4 {
+                    grad.normalized_or_zero()
+                } else {
+                    best_dir
+                };
+            }
+        }
+
+        FlowField {
+            goal,
+            cell_size: self.cell_size,
+            origin,
+            columns: w,
+            rows: h,
+            dirs,
+        }
     }
 
     /// The middle of the grid.
@@ -418,12 +698,29 @@ impl NavGrid {
         max_depth: f32,
         arena: &Arena,
     ) -> Option<Vec<(Vec2, f32)>> {
+        self.find_path_3d_biased(from, from_feet, to, to_feet, max_depth, 0.0, arena)
+    }
+
+    /// Like [`NavGrid::find_path_3d`], but nudges intermediate corner waypoints laterally by
+    /// `lane_bias` (`-1.0 .. 1.0`, up to `±0.55 m`) when open space allows so zombies rounding
+    /// corners fan out across a corridor instead of hugging the exact same pixel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_path_3d_biased(
+        &self,
+        from: Vec2,
+        from_feet: f32,
+        to: Vec2,
+        to_feet: f32,
+        max_depth: f32,
+        lane_bias: f32,
+        arena: &Arena,
+    ) -> Option<Vec<(Vec2, f32)>> {
         if self.line_walkable_3d(from, from_feet, to, to_feet, max_depth, arena) {
             return Some(vec![(to, to_feet)]);
         }
         let most = if max_depth >= WADE_DEPTH { WADE } else { FREE };
         if (from_feet - arena.floor_at(from)).abs() < 0.8 && (to_feet - arena.floor_at(to)).abs() < 0.8 {
-            return self.find_path_within(from, to, max_depth).map(|v| {
+            return self.find_path_within_biased(from, to, max_depth, lane_bias).map(|v| {
                 v.into_iter().map(|p| (p, arena.floor_at(p))).collect()
             });
         }
@@ -558,6 +855,18 @@ impl NavGrid {
     /// shortcut: the grid only tells [`CRAWL_DEPTH`] from [`WADE_DEPTH`], so any `max_depth` below
     /// the second counts as the first; add a cell kind when a zombie needs a depth of its own.
     pub fn find_path_within(&self, from: Vec2, to: Vec2, max_depth: f32) -> Option<Vec<Vec2>> {
+        self.find_path_within_biased(from, to, max_depth, 0.0)
+    }
+
+    /// Like [`NavGrid::find_path_within`], with optional per-zombie lateral corner jitter
+    /// (`lane_bias` in `-1.0 .. 1.0`) so trailing zombies do not scrape the exact same corner.
+    pub fn find_path_within_biased(
+        &self,
+        from: Vec2,
+        to: Vec2,
+        max_depth: f32,
+        lane_bias: f32,
+    ) -> Option<Vec<Vec2>> {
         let most = if max_depth >= WADE_DEPTH { WADE } else { FREE };
         // A straight walk needs no search (this is also what `smooth` would cut it down to),
         // which matters when dozens of zombies ask at once.
@@ -583,7 +892,41 @@ impl NavGrid {
                 route.push(to);
             }
         }
-        Some(self.smooth(from, &route, most))
+        let mut smoothed = self.smooth(from, &route, most);
+        if lane_bias.abs() > 0.05 && smoothed.len() >= 2 {
+            self.apply_lane_jitter(from, &mut smoothed, most, lane_bias.clamp(-1.0, 1.0));
+        }
+        Some(smoothed)
+    }
+
+    /// Nudges intermediate corner waypoints laterally into open space so a horde fans out
+    /// around corners instead of hugging one identical corner pixel.
+    fn apply_lane_jitter(&self, start: Vec2, waypoints: &mut [Vec2], most: u8, lane_bias: f32) {
+        let offset_m = lane_bias * 0.55;
+        let mut prev = start;
+        for i in 0..(waypoints.len() - 1) {
+            let cur = waypoints[i];
+            let next = waypoints[i + 1];
+            let seg = next - prev;
+            if seg.dot(seg) < 1e-4 {
+                prev = cur;
+                continue;
+            }
+            let dir = seg.normalized_or_zero();
+            let perp = Vec2::new(-dir.y, dir.x);
+            // Try preferred lane side first, then half-offset if tight.
+            for scale in [1.0_f32, 0.5] {
+                let candidate = cur + perp * (offset_m * scale);
+                if self.is_open(candidate, most)
+                    && self.line_open(prev, candidate, most)
+                    && self.line_open(candidate, next, most)
+                {
+                    waypoints[i] = candidate;
+                    break;
+                }
+            }
+            prev = waypoints[i];
+        }
     }
 
     /// The cells of the cheapest route, from `goal` back to the one after `start`. The two must be
@@ -627,7 +970,8 @@ impl NavGrid {
                 {
                     continue;
                 }
-                let step = if diagonal { DIAGONAL_COST } else { STRAIGHT_COST };
+                let step = (if diagonal { DIAGONAL_COST } else { STRAIGHT_COST })
+                    + u32::from(self.congestion.get(next)) * 6;
                 let note = &mut notes.cells[next];
                 if note.search != search {
                     *note = blank;
@@ -785,6 +1129,71 @@ mod tests {
         let (_, nav) = grid();
         assert!(!nav.is_free(Vec2::new(0.0, 0.0)));
         assert!(nav.is_free(Vec2::new(0.0, 15.0)));
+    }
+
+    #[test]
+    fn flow_field_guides_around_the_divider_wall() {
+        let (_, nav) = grid();
+        let goal = Vec2::new(-10.0, -5.0);
+        let flow = nav.build_flow_field(goal, 30.0, WADE_DEPTH);
+        let mut pos = Vec2::new(-10.0, 5.0);
+        for _ in 0..220 {
+            if pos.distance(goal) < 1.5 {
+                break;
+            }
+            let dir = flow.sample(pos).expect("inside flow field");
+            assert!(dir.length() > 0.5, "non-zero flow at {pos:?}");
+            pos += dir * 0.25;
+        }
+        assert!(
+            pos.distance(goal) < 1.5,
+            "flow field should guide around divider to {goal:?}, ended at {pos:?}"
+        );
+    }
+
+    #[test]
+    fn congestion_splits_paths_around_both_sides_of_an_obstacle() {
+        let pillar = crate::arena::Obstacle {
+            bounds: crate::arena::Aabb::from_corners(Vec2::new(-1.0, -2.0), Vec2::new(1.0, 2.0)),
+            height: 3.0,
+        };
+        let arena = Arena::new(20.0, vec![pillar]);
+        let nav = NavGrid::build(&arena, 0.5, 0.45);
+        let from = Vec2::new(-6.0, 0.0);
+        let to = Vec2::new(6.0, 0.0);
+        // Stamp heavy crowd congestion along the north (+y) side of the pillar.
+        let north_crowd: Vec<Vec2> = (0..18)
+            .map(|i| Vec2::new(-2.0 + (i % 6) as f32 * 0.8, 2.5 + (i / 6) as f32 * 0.5))
+            .collect();
+        nav.stamp_congestion(&north_crowd);
+        let south_route = nav.find_path(from, to).expect("route around south");
+        assert!(
+            south_route.iter().any(|p| p.y < -1.5),
+            "expected route to spill south around congested north side, got {south_route:?}"
+        );
+    }
+
+    #[test]
+    fn lane_bias_spreads_corner_waypoints() {
+        let (_, nav) = grid();
+        let from = Vec2::new(-10.0, 5.0);
+        let to = Vec2::new(-10.0, -5.0);
+        let left = nav
+            .find_path_within_biased(from, to, WADE_DEPTH, -1.0)
+            .expect("left biased route");
+        let right = nav
+            .find_path_within_biased(from, to, WADE_DEPTH, 1.0)
+            .expect("right biased route");
+        assert!(left.len() >= 2 && right.len() >= 2);
+        let diff: f32 = left
+            .iter()
+            .zip(&right)
+            .map(|(a, b)| a.distance(*b))
+            .fold(0.0_f32, f32::max);
+        assert!(
+            diff > 0.2,
+            "opposing lane biases should separate corner waypoints, diff={diff}"
+        );
     }
 }
 

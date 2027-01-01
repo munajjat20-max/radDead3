@@ -10,10 +10,125 @@
 //! with. Two walkers meeting head on cancel out; a sprinter hitting a
 //! standing walker does not.
 
+use std::collections::HashMap;
+
 use crate::arena::Arena;
-use crate::math::Vec2;
+use crate::math::{Vec2, forward};
 use crate::variation::Archetype;
-use crate::zombie::{Zombie, ZombieConfig};
+use crate::zombie::{Zombie, ZombieConfig, ZombieState};
+
+/// Spatial hash cell width for O(N) neighbor queries.
+const HASH_CELL: f32 = 2.5;
+/// Soft personal-space radius: zombies steer away from neighbors inside this distance.
+const SOFT_SEPARATION_RADIUS: f32 = 2.0;
+/// Forward look-ahead distance for overtaking slower zombies instead of tailgating.
+const OVERTAKE_RADIUS: f32 = 2.5;
+
+fn hash_cell(p: Vec2) -> (i32, i32) {
+    (
+        (p.x / HASH_CELL).floor() as i32,
+        (p.y / HASH_CELL).floor() as i32,
+    )
+}
+
+fn build_spatial_grid(positions: &[Vec2]) -> HashMap<(i32, i32), Vec<usize>> {
+    let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::with_capacity(positions.len());
+    for (i, &p) in positions.iter().enumerate() {
+        grid.entry(hash_cell(p)).or_default().push(i);
+    }
+    grid
+}
+
+/// Computes per-zombie soft crowd steering vectors (separation + overtake side-stepping)
+/// in O(N) via a 2D spatial hash grid.
+///
+/// Feed each returned vector into [`Zombie::set_crowd_steering`] before `think_at` so zombies
+/// fan out shoulder-to-shoulder and swerve around slower walkers instead of forming a parade.
+pub fn compute_steering(zombies: &[Zombie], _config: &ZombieConfig) -> Vec<Vec2> {
+    let n = zombies.len();
+    let mut out = vec![Vec2::new(0.0, 0.0); n];
+    if n < 2 {
+        return out;
+    }
+    let positions: Vec<Vec2> = zombies.iter().map(|z| z.position).collect();
+    let grid = build_spatial_grid(&positions);
+
+    for (i, z) in zombies.iter().enumerate() {
+        if z.is_dead() || z.is_down() || z.kind() == Archetype::Crawler {
+            continue;
+        }
+        // Only apply active crowd steering while moving toward something.
+        if !matches!(z.state, ZombieState::Chase | ZombieState::Investigate) {
+            continue;
+        }
+        let fwd = forward(z.yaw);
+        // Perpendicular left/right direction chosen by this zombie's persistent flank preference.
+        let side = Vec2::new(-fwd.y, fwd.x) * z.flank_sign();
+        // Heavy brutes/hazmats resist soft separation and bulldoze down the center.
+        let sep_weight = match z.kind() {
+            Archetype::Brute | Archetype::Hazmat => 0.25,
+            _ => 1.0,
+        };
+        let (cx, cy) = hash_cell(z.position);
+        let mut sep = Vec2::new(0.0, 0.0);
+        let mut overtake = Vec2::new(0.0, 0.0);
+        let my_speed = z.speed_scale;
+
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let Some(bucket) = grid.get(&(cx + dx, cy + dy)) else {
+                    continue;
+                };
+                for &j in bucket {
+                    if i == j {
+                        continue;
+                    }
+                    let other = &zombies[j];
+                    if other.is_dead() || other.is_down() || (z.feet - other.feet).abs() > 1.5 {
+                        continue;
+                    }
+                    let diff = z.position - other.position;
+                    let dist = diff.length();
+                    if dist < 1e-4 {
+                        // Exact overlap: nudge sideways along our flank sign.
+                        sep += side * 0.8;
+                        continue;
+                    }
+                    // 1. Soft separation: push apart before collision circles touch.
+                    if dist < SOFT_SEPARATION_RADIUS {
+                        let t = 1.0 - dist / SOFT_SEPARATION_RADIUS;
+                        sep += diff * (t * t * 1.35 / dist);
+                    }
+                    // 2. Overtake side-step: if a slower or blocking zombie is right in front of us,
+                    //    swerve laterally around it instead of queueing behind its back.
+                    if dist < OVERTAKE_RADIUS {
+                        let to_other = -diff * (1.0 / dist);
+                        let ahead = fwd.dot(to_other);
+                        if ahead > 0.65 {
+                            let other_slow = other.speed_scale < my_speed - 0.04
+                                || other.velocity.length() < 0.45
+                                || other.state == ZombieState::Attack;
+                            let urgency = if other_slow { 1.0 } else { 0.45 };
+                            let prox = 1.0 - dist / OVERTAKE_RADIUS;
+                            // Prefer swerving away from whichever side the blocker is slightly offset to.
+                            let cross = fwd.x * to_other.y - fwd.y * to_other.x;
+                            let swerve_sign = if cross.abs() > 0.12 {
+                                -cross.signum()
+                            } else {
+                                z.flank_sign()
+                            };
+                            let tangent = Vec2::new(-fwd.y, fwd.x) * swerve_sign;
+                            overtake += tangent * (prox * urgency * 0.95);
+                        }
+                    }
+                }
+            }
+        }
+        let combined = sep * sep_weight + overtake;
+        out[i] = combined.clamp_length_max(1.15);
+    }
+    out
+}
 
 /// Tuning for crowd contact.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,19 +189,57 @@ pub struct Knockdown {
 /// Pushes overlapping bodies apart in place and returns the knockdowns.
 ///
 /// A victim is reported at most once per call, by its hardest hit.
+/// Uses a 2D spatial hash grid for large crowds (O(N)) and a direct scan for tiny groups.
 pub fn resolve(bodies: &mut [Body], config: &CrowdConfig) -> Vec<Knockdown> {
     let mut hits: Vec<Knockdown> = Vec::new();
-    for pass in 0..config.passes.max(1) {
-        for a in 0..bodies.len() {
-            for b in (a + 1)..bodies.len() {
-                let Some(normal) = overlap_normal(&bodies[a], &bodies[b], a, b) else {
-                    continue;
-                };
-                // Only the first pass judges the hit; later passes just settle the pile.
-                if pass == 0 {
-                    judge(bodies, a, b, normal, config, &mut hits);
+    let n = bodies.len();
+    if n < 2 {
+        return hits;
+    }
+    let passes = config.passes.max(1);
+    if n <= 24 {
+        for pass in 0..passes {
+            for a in 0..n {
+                for b in (a + 1)..n {
+                    let Some(normal) = overlap_normal(&bodies[a], &bodies[b], a, b) else {
+                        continue;
+                    };
+                    if pass == 0 {
+                        judge(bodies, a, b, normal, config, &mut hits);
+                    }
+                    separate(bodies, a, b, normal);
                 }
-                separate(bodies, a, b, normal);
+            }
+        }
+        return hits;
+    }
+
+    let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::with_capacity(n);
+    for pass in 0..passes {
+        grid.clear();
+        for (i, b) in bodies.iter().enumerate() {
+            grid.entry(hash_cell(b.position)).or_default().push(i);
+        }
+        for a in 0..n {
+            let (cx, cy) = hash_cell(bodies[a].position);
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let Some(bucket) = grid.get(&(cx + dx, cy + dy)) else {
+                        continue;
+                    };
+                    for &b in bucket {
+                        if b <= a {
+                            continue;
+                        }
+                        let Some(normal) = overlap_normal(&bodies[a], &bodies[b], a, b) else {
+                            continue;
+                        };
+                        if pass == 0 {
+                            judge(bodies, a, b, normal, config, &mut hits);
+                        }
+                        separate(bodies, a, b, normal);
+                    }
+                }
             }
         }
     }
@@ -535,6 +688,70 @@ mod tests {
                     );
                 }
             }
+        }
+
+        #[test]
+        fn large_crowd_spatial_hash_resolves_without_overlap() {
+            let mut bodies: Vec<Body> = (0..40)
+                .map(|i| body((i % 8) as f32 * 0.22, (i / 8) as f32 * 0.22))
+                .collect();
+            let config = CrowdConfig {
+                passes: 12,
+                ..CrowdConfig::default()
+            };
+            for _ in 0..25 {
+                resolve(&mut bodies, &config);
+            }
+            for (i, a) in bodies.iter().enumerate() {
+                for b in &bodies[i + 1..] {
+                    assert!(a.position.distance(b.position) > 0.7 - 0.03);
+                }
+            }
+        }
+
+        #[test]
+        fn chasing_column_fans_out_instead_of_marching_single_file() {
+            let arena = Arena::new(30.0, Vec::new());
+            let nav = NavGrid::build(&arena, 0.5, 0.45);
+            let config = ZombieConfig {
+                sight_range: 26.0,
+                ..ZombieConfig::default()
+            };
+            let crowd_config = CrowdConfig::default();
+            let player = Vec2::new(0.0, -8.0);
+            // Start 8 zombies in a neat single-file parade along x = 0 facing the player.
+            let mut crowd: Vec<Zombie> = (0..8)
+                .map(|i| {
+                    let mut z = Zombie::new(Vec2::new(0.0, 2.0 + i as f32 * 1.1), 0.0);
+                    z.awareness = 1.0;
+                    z
+                })
+                .collect();
+            let mut max_spread = 0.0_f32;
+            for _ in 0..100 {
+                let steers = compute_steering(&crowd, &config);
+                for (z, steer) in crowd.iter_mut().zip(steers) {
+                    z.set_crowd_steering(steer);
+                    z.think(
+                        Stimuli {
+                            player,
+                            noises: &[],
+                        },
+                        &config,
+                        &arena,
+                        &nav,
+                        DT,
+                    );
+                }
+                step(&mut crowd, &config, &crowd_config, &arena);
+                let min_x = crowd.iter().map(|z| z.position.x).fold(f32::INFINITY, f32::min);
+                let max_x = crowd.iter().map(|z| z.position.x).fold(f32::NEG_INFINITY, f32::max);
+                max_spread = max_spread.max(max_x - min_x);
+            }
+            assert!(
+                max_spread > 2.5,
+                "single-file column should fan out laterally while chasing, got max_spread={max_spread:.2} m"
+            );
         }
     }
 }

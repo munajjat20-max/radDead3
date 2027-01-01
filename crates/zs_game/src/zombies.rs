@@ -274,7 +274,10 @@ impl Lamps {
 /// spread over a few frames.
 const ROUTES_PER_FRAME: usize = 4;
 
-/// Runs every zombie brain once.
+/// Runs every zombie brain once, feeding live crowd congestion, O(1) FlowField vectors,
+/// and O(N) spatial-hash soft steering (separation + overtake side-step) so hordes fan out,
+/// flank, and split around obstacles instead of marching in a parade.
+#[allow(clippy::too_many_arguments)]
 pub fn think_zombies(
     time: Res<Time>,
     arena: Res<ArenaRes>,
@@ -283,6 +286,7 @@ pub fn think_zombies(
     mut noise: ResMut<NoiseBus>,
     player: Single<&Player>,
     mut zombies: Query<&mut ZombieBrain>,
+    mut flow_cache: Local<Option<(zs_core::FlowField, f32)>>,
 ) {
     let _span = crate::perf::span("think_zombies");
     let dt = time.delta_secs().min(MAX_STEP_SECONDS);
@@ -294,11 +298,38 @@ pub fn think_zombies(
     // Crouching and lying down make you harder to see.
     let mut config = config.0;
     config.sight_range *= player.stance.visibility();
+
+    // Snapshot zombies once per tick for O(N) soft crowd steering + congestion heat stamping.
+    let snapshot: Vec<Zombie> = zombies.iter().map(|b| b.0.clone()).collect();
+    let active_positions: Vec<zs_core::Vec2> = snapshot
+        .iter()
+        .filter(|z| !z.is_dead() && !z.is_down())
+        .map(|z| z.position)
+        .collect();
+    nav.0.stamp_congestion(&active_positions);
+    let steers = crowd::compute_steering(&snapshot, &config);
+
+    // Refresh player-centered 2D FlowField when player moves > 1.5 m or every 0.35 s.
+    let now = time.elapsed_secs();
+    let rebuild_flow = match &*flow_cache {
+        Some((field, built_at)) => {
+            field.goal().distance(player.body.position) > 1.5 || (now - *built_at) > 0.35
+        }
+        None => true,
+    };
+    if rebuild_flow {
+        let field = nav
+            .0
+            .build_flow_field(player.body.position, 42.0, zs_core::nav::WADE_DEPTH);
+        *flow_cache = Some((field, now));
+    }
+    let flow_ref = flow_cache.as_ref().map(|(f, _)| f);
+
     let mut routes = 0;
     static FAR_TICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let tick = FAR_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     for (i, mut brain) in zombies.iter_mut().enumerate() {
-        // Task 8: beyond 40 m, think 5 times a second (every 5th frame) instead of every frame.
+        // Beyond 40 m, think 5 times a second (every 5th frame) instead of every frame.
         let far = brain.0.position.distance(player.body.position) > 40.0;
         let step_dt = if far {
             if (tick as usize + i) % 5 != 0 {
@@ -308,6 +339,13 @@ pub fn think_zombies(
         } else {
             dt
         };
+        brain.0.set_crowd_steering(steers.get(i).copied().unwrap_or(zs_core::Vec2::new(0.0, 0.0)));
+        let flow_dir = if brain.0.limbs().crawls() || brain.0.kind() == Archetype::Crawler {
+            None
+        } else {
+            flow_ref.and_then(|f| f.sample(brain.0.position))
+        };
+        brain.0.set_flow_hint(flow_dir);
         brain.0.allow_route(routes < ROUTES_PER_FRAME);
         brain.0.think_at(stimuli, player.body.height(), &config, &arena.0, &nav.0, step_dt);
         routes += usize::from(brain.0.routed());
@@ -799,13 +837,21 @@ pub fn pose_zombies(
     }
 }
 
-/// Gives each zombie's skin a slightly different shade while sharing quantized material buckets
-/// (`4` buckets per base material) so Bevy 0.16 can GPU-instance/batch the zombie horde.
+/// Gives each zombie's skin a slightly different shade while sharing quantized `ZombieRimMaterial`
+/// buckets (`4` buckets per base material) so Bevy 0.16 can GPU-instance/batch the zombie horde
+/// with shader-based Fresnel rim lighting & 3D ambient probe bounce.
 pub fn tint_zombies(
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut buckets: Local<std::collections::HashMap<(AssetId<StandardMaterial>, i8), Handle<StandardMaterial>>>,
-    mut added: Query<
-        (Entity, &mut MeshMaterial3d<StandardMaterial>),
+    mut commands: Commands,
+    materials: Res<Assets<StandardMaterial>>,
+    mut rim_materials: ResMut<Assets<crate::mobile_lighting::ZombieRimMaterial>>,
+    mut buckets: Local<
+        std::collections::HashMap<
+            (AssetId<StandardMaterial>, i8),
+            Handle<crate::mobile_lighting::ZombieRimMaterial>,
+        >,
+    >,
+    added: Query<
+        (Entity, &MeshMaterial3d<StandardMaterial>),
         Added<MeshMaterial3d<StandardMaterial>>,
     >,
     parents: Query<&ChildOf>,
@@ -813,7 +859,7 @@ pub fn tint_zombies(
     variants: Query<&ZombieVariant>,
 ) {
     let _span = crate::perf::span("tint_zombies");
-    for (entity, mut handle) in &mut added {
+    for (entity, handle) in &added {
         if !parents
             .iter_ancestors(entity)
             .any(|ancestor| models.contains(ancestor))
@@ -832,24 +878,31 @@ pub fn tint_zombies(
         // Quantize continuous tint (-1..1) into 4 shared buckets (-1, 0, 1, 2) for GPU instancing.
         let bucket = ((variant.0.tint + 1.0) * 1.99).floor().clamp(0.0, 3.0) as i8 - 1;
         let key = (handle.0.id(), bucket);
-        if let Some(shared) = buckets.get(&key) {
-            handle.0 = shared.clone();
-            continue;
-        }
-        let Some(mut material) = materials.get(&handle.0).cloned() else {
-            continue;
+        let shared = if let Some(existing) = buckets.get(&key) {
+            existing.clone()
+        } else {
+            let Some(mut base) = materials.get(&handle.0).cloned() else {
+                continue;
+            };
+            let tint = (bucket as f32 - 0.5) * 0.65;
+            let colour = base.base_color.to_srgba();
+            base.base_color = Color::srgba(
+                (colour.red * (1.0 + tint * 0.15)).clamp(0.0, 1.0),
+                (colour.green * (1.0 + tint * 0.08)).clamp(0.0, 1.0),
+                (colour.blue * (1.0 - tint * 0.12)).clamp(0.0, 1.0),
+                colour.alpha,
+            );
+            let created = rim_materials.add(crate::mobile_lighting::ZombieRimMaterial {
+                base,
+                extension: crate::mobile_lighting::ZombieRimExt::default(),
+            });
+            buckets.insert(key, created.clone());
+            created
         };
-        let tint = (bucket as f32 - 0.5) * 0.65;
-        let colour = material.base_color.to_srgba();
-        material.base_color = Color::srgba(
-            (colour.red * (1.0 + tint * 0.15)).clamp(0.0, 1.0),
-            (colour.green * (1.0 + tint * 0.08)).clamp(0.0, 1.0),
-            (colour.blue * (1.0 - tint * 0.12)).clamp(0.0, 1.0),
-            colour.alpha,
-        );
-        let created = materials.add(material);
-        buckets.insert(key, created.clone());
-        handle.0 = created;
+        commands
+            .entity(entity)
+            .try_remove::<MeshMaterial3d<StandardMaterial>>()
+            .try_insert(MeshMaterial3d(shared));
     }
 }
 

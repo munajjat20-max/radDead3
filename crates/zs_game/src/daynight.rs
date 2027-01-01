@@ -206,11 +206,16 @@ fn fog(look: &Look, sky: Vec3, glow: Vec3, rain: f32, daylight: f32, under: bool
             falloff: FogFalloff::ExponentialSquared { density: MURK_DENSITY },
         };
     }
+    // Smooth depth-fade horror mist: slightly denser cool-slate haze at night & in rain to hide
+    // distant LOD pop-in while keeping foreground flashlight combat sharp.
+    let night_mist = (1.0 - daylight) * 0.0024;
     DistanceFog {
         color: colour(sky).with_alpha(HAZE_LIMIT),
         directional_light_color: colour(glow),
         directional_light_exponent: GLOW_POWER,
-        falloff: FogFalloff::ExponentialSquared { density: look.haze + HAZE_RAIN * rain },
+        falloff: FogFalloff::ExponentialSquared {
+            density: look.haze + HAZE_RAIN * rain + night_mist,
+        },
     }
 }
 

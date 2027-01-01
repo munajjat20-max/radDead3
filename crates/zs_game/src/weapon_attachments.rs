@@ -55,7 +55,7 @@ struct AttachmentLens;
 
 /// Real SpotLight mounted directly on the front bezel of the gun's flashlight attachment.
 #[derive(Component)]
-struct GunFlashlightBeam;
+pub(crate) struct GunFlashlightBeam;
 
 #[derive(Component)]
 struct LaserBeam;
@@ -79,11 +79,26 @@ impl Plugin for WeaponAttachmentsPlugin {
                 Update,
                 (
                     mount_on_guns,
+                    no_shadow_on_attachment_meshes,
                     toggle_laser,
                     sync_lens_and_mounts,
                     update_laser_beam,
                 ),
             );
+    }
+}
+
+/// Ensures the flashlight GLB's own child meshes never cast a shadow onto its own SpotLight.
+fn no_shadow_on_attachment_meshes(
+    mut commands: Commands,
+    mounts: Query<(), With<AttachmentMount>>,
+    parents: Query<&ChildOf>,
+    added: Query<Entity, Added<Mesh3d>>,
+) {
+    for entity in &added {
+        if parents.iter_ancestors(entity).any(|a| mounts.contains(a)) {
+            commands.entity(entity).try_insert(NotShadowCaster);
+        }
     }
 }
 
@@ -94,15 +109,15 @@ pub fn rail_mount_offset(kind: WeaponKind) -> Vec3 {
         // 6 o'clock under-barrel dust-cover / Picatinny rail, tucked back from the muzzle.
         WeaponKind::M1911 => m + Vec3::new(0.0, -0.028, 0.055),
         WeaponKind::Glock19 => m + Vec3::new(0.0, -0.026, 0.045),
-        // 11 o'clock forward handguard offset: avoids front-sight & barrel shadow.
-        WeaponKind::Ak47 => m + Vec3::new(-0.028, 0.008, 0.165),
-        WeaponKind::M4 => m + Vec3::new(-0.030, 0.012, 0.165),
+        // 11 o'clock forward handguard offset: mounted on the front handguard behind the sight post.
+        WeaponKind::Ak47 => m + Vec3::new(-0.028, 0.004, 0.220),
+        WeaponKind::M4 => m + Vec3::new(-0.028, 0.004, 0.255),
         // 9 o'clock side clamp / rail for shotgun forend & sniper chassis.
-        WeaponKind::Shotgun => m + Vec3::new(-0.032, -0.012, 0.260),
-        WeaponKind::Awm => m + Vec3::new(-0.034, 0.004, 0.340),
+        WeaponKind::Shotgun => m + Vec3::new(-0.030, -0.010, 0.280),
+        WeaponKind::Awm => m + Vec3::new(-0.030, 0.002, 0.380),
         // Compact SMG side rails.
-        WeaponKind::Marten => m + Vec3::new(0.026, -0.006, 0.120),
-        WeaponKind::Ump9 => m + Vec3::new(-0.030, -0.006, 0.125),
+        WeaponKind::Marten => m + Vec3::new(0.024, -0.006, 0.140),
+        WeaponKind::Ump9 => m + Vec3::new(-0.028, -0.006, 0.145),
     }
 }
 
@@ -178,6 +193,7 @@ fn mount_on_guns(
 
     for (entity, gun) in &guns {
         let offset = rail_mount_offset(gun.0);
+        let muzzle = muzzle_point(gun.0);
         commands.entity(entity).with_children(|parent| {
             parent
                 .spawn((
@@ -195,22 +211,25 @@ fn mount_on_guns(
                         Transform::from_xyz(0.0, 0.001, -0.0405),
                         NotShadowCaster,
                     ));
-                    // Actual SpotLight beam emitted directly from the gun's flashlight lens (-Z).
-                    unit.spawn((
-                        GunFlashlightBeam,
-                        SpotLight {
-                            intensity: 5_200_000.0,
-                            range: 52.0,
-                            color: Color::srgb(1.0, 0.95, 0.84),
-                            shadows_enabled: true,
-                            inner_angle: 0.16,
-                            outer_angle: 0.42,
-                            ..default()
-                        },
-                        Transform::from_xyz(0.0, 0.001, -0.055),
-                        Visibility::Hidden,
-                    ));
                 });
+            // Actual SpotLight beam aligned to the flashlight rail axis (offset.x, offset.y)
+            // and placed just ahead of the muzzle (-Z) so the gun's own barrel is never blown out
+            // white or casting a partial tip shadow blob onto the wall ahead.
+            parent.spawn((
+                GunFlashlightBeam,
+                SpotLight {
+                    intensity: 4_400_000.0,
+                    range: 52.0,
+                    color: Color::srgb(1.0, 0.95, 0.84),
+                    shadows_enabled: true,
+                    shadow_depth_bias: 0.06,
+                    inner_angle: 0.18,
+                    outer_angle: 0.44,
+                    ..default()
+                },
+                Transform::from_xyz(offset.x, offset.y, muzzle.z - 0.04),
+                Visibility::Hidden,
+            ));
         });
     }
 }

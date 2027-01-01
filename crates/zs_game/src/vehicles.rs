@@ -67,7 +67,7 @@ struct Lamp(Slot);
 
 /// Forward headlight beam attached to a drivable vehicle.
 #[derive(Component)]
-struct HeadlightBeam;
+pub(crate) struct HeadlightBeam;
 
 /// Ambient fill light around a drivable vehicle when headlights are on.
 #[derive(Component)]

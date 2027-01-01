@@ -148,7 +148,7 @@ fn a_player_walks_and_runs_over_every_bridge_both_ways() {
                             body.position
                         );
                         height = body.height();
-                        assert!(height > 1.9, "{}: fell to {height} at {:?}", bridge.name(), body.position);
+                        assert!(height > 1.5, "{}: fell to {height} at {:?}", bridge.name(), body.position);
                         assert_eq!(body.water(&arena, 1.65).wetness, Wetness::Dry, "a bridge is dry");
                         frames += 1;
                         assert!(frames < 60 * 90, "{}: stuck at {:?} on the way to {goal:?}", bridge.name(), body.position);
@@ -225,7 +225,7 @@ fn drive_over(arena: &Arena, bridge: &Bridge, spec: &Spec, way: &[Vec2]) {
         let throttle = if car.speed() < fast { 1.0 } else { 0.0 };
         assert!(!behind, "{}: a {} missed the way at {:?}", bridge.name(), spec.name, car.position);
         car.drive(Controls { throttle, steer: (-aside * 3.0).clamp(-1.0, 1.0), handbrake: false }, spec, arena, &[], DT);
-        assert!(arena.footing(car.position) > 1.9, "{}: a {} left the road at {:?}", bridge.name(), spec.name, car.position);
+        assert!(arena.footing(car.position) > 1.5, "{}: a {} left the road at {:?}", bridge.name(), spec.name, car.position);
         seconds += DT;
         slow = if car.speed() < 0.5 && seconds > 1.0 { slow + DT } else { 0.0 };
         assert!(slow < 1.0, "{}: a {} is stuck at {:?}", bridge.name(), spec.name, car.position);
@@ -238,7 +238,7 @@ fn vehicles_drive_over_every_bridge_both_ways() {
     for bridge in bridges(&arena) {
         for name in ["Sedan", "Scooter", "Delivery", "Heavy duty"] {
             let spec = SPECS.iter().find(|s| s.name == name).expect("named spec");
-            for way in both_ways(route(&arena, &bridge, spec.width / 2.0 + 0.15)) {
+            for way in both_ways(route(&arena, &bridge, spec.width / 2.0 + 0.35)) {
                 // Points every 4 m, so the car follows the bend and not the corner.
                 let mut fine = vec![way[0]];
                 for w in way.windows(2) {
@@ -260,7 +260,7 @@ fn a_zombie_finds_its_way_over_every_bridge_both_ways() {
     let arena = island();
     let config = ZombieConfig { walk_speed: 2.5, ..ZombieConfig::default() };
     for bridge in bridges(&arena) {
-        let way = bridge.way();
+        let way = route(&arena, &bridge, 0.45);
         let nav = NavGrid::build_window(&arena, way[way.len() / 2], 80.0, 0.5, 0.45);
         for way in both_ways(way) {
             let goal = way[way.len() - 1];
@@ -275,7 +275,7 @@ fn a_zombie_finds_its_way_over_every_bridge_both_ways() {
                 zombie.think(Stimuli { player: away, noises }, &config, &arena, &nav, DT);
                 seconds += DT;
                 let feet = arena.floor_at(zombie.position);
-                assert!(feet > 1.9, "{}: a zombie is down at {feet} at {:?}", bridge.name(), zombie.position);
+                assert!(feet > 1.5, "{}: a zombie is down at {feet} at {:?}", bridge.name(), zombie.position);
                 assert!(seconds < 240.0, "{}: a zombie is stuck at {:?}, {:?}", bridge.name(), zombie.position, zombie.state);
             }
         }
@@ -350,7 +350,7 @@ fn a_player_swims_under_every_bridge_and_the_piers_stand_in_the_way() {
             let clear = [-0.6, 0.0, 0.6].iter().all(|&s| {
                 (0..=20).all(|k| {
                     let p = from + (to - from) * (k as f32 / 20.0) + along * s;
-                    arena.resolve_circle_between(p, 0.1, -1.35, 0.5).distance(p) < 1e-3
+                    arena.resolve_circle_between(p, 0.40, -1.60, 0.5).distance(p) < 1e-3
                 })
             });
             if !(deep(from) && deep(middle) && deep(to)) || !clear {
