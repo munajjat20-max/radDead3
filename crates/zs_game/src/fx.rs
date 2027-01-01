@@ -280,9 +280,23 @@ pub(crate) fn throw_pieces(
     }
 }
 
-fn fly(mut commands: Commands, time: Res<Time>, mut pieces: Query<(Entity, &mut Piece, &mut Transform)>) {
+fn fly(
+    mut commands: Commands,
+    time: Res<Time>,
+    arena: Res<ArenaRes>,
+    mut pieces: Query<(Entity, &mut Piece, &mut Transform)>,
+) {
     let dt = time.delta_secs().min(MAX_STEP_SECONDS);
     for (entity, mut piece, mut transform) in &mut pieces {
+        // Re-sample the floor below moving gravity particles so flesh/gibs/blood never float
+        // at an old porch/curb/slope elevation after flying horizontally.
+        if kind(piece.stuff).fall > 0.0 && piece.velocity.length_squared() > 1e-4 {
+            piece.floor = rest_height(
+                &arena.0,
+                Ground::new(transform.translation.x, transform.translation.z),
+                transform.translation.y + 0.08,
+            );
+        }
         step(&mut piece, &mut transform.translation, dt);
         if piece.age >= piece.life {
             commands.entity(entity).despawn();

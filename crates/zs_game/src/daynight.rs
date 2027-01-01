@@ -20,13 +20,13 @@ use crate::weather::Skies;
 
 /// Real minutes for one whole day and night.
 const DAY_MINUTES: f32 = 30.0;
-/// Start in late golden afternoon (The Last of Us dramatic low-angle amber sun + long shadows).
-const START_HOUR: f32 = 16.4;
+/// Start in crisp late-morning daylight (11:30) so normal daytime looks like real day, not sunset.
+const START_HOUR: f32 = 11.5;
 /// Change in the rain that is worth telling the ground shader about (each one re-uploads it).
 const RAIN_STEP: f32 = 0.02;
 
-/// Dramatic key light: intense warm golden sun for deep shadow contrast, moody blue moonlight.
-const SUN_LUX: f32 = 14_500.0;
+/// Dramatic key light: crisp daylight sun for clear shadow contrast, cold blue moonlight at night.
+const SUN_LUX: f32 = 12_500.0;
 const MOON_LUX: f32 = 1150.0;
 
 /// How the air looks at one part of the day. Colours are linear.
@@ -45,15 +45,15 @@ struct Look {
     haze: f32,
 }
 
-/// The Last of Us overgrown afternoon: deep teal-slate sky, golden-dusty horizon haze,
-/// and darker mossy-emerald shadows so sunlit ruins pop with dramatic contrast.
+/// Crisp overgrown Last-of-Us daytime: natural slate-blue sky, dusty neutral horizon haze,
+/// and cool-mossy shadow contrast without looking like sunset.
 const DAY: Look = Look {
-    zenith: Vec3::new(0.036, 0.062, 0.088),
-    horizon: Vec3::new(0.165, 0.168, 0.138),
-    glow: Vec3::new(0.68, 0.36, 0.12),
-    ambient: Vec3::new(0.42, 0.56, 0.58),
-    ambient_brightness: 235.0,
-    haze: 0.0036,
+    zenith: Vec3::new(0.052, 0.088, 0.140),
+    horizon: Vec3::new(0.195, 0.222, 0.235),
+    glow: Vec3::new(0.20, 0.19, 0.16),
+    ambient: Vec3::new(0.50, 0.62, 0.72),
+    ambient_brightness: 310.0,
+    haze: 0.0030,
 };
 /// Golden hour / dusk: rich burning amber horizon, dusty sun-scatter, deep moody shadows.
 const DUSK: Look = Look {
@@ -155,9 +155,9 @@ pub fn sky_colours(height: f32, cloud: f32) -> (Vec3, Vec3, Vec3) {
 /// The sun or, opposite it all night, the moon: its lux through the clouds, and its colour.
 fn key_light(height: f32, cloud: f32) -> (f32, Vec3) {
     let (lux, colour) = if height >= 0.0 {
-        let warm = Vec3::new(1.0, 0.48, 0.18);
-        let golden = Vec3::new(1.0, 0.84, 0.64);
-        (SUN_LUX * smoothstep(0.0, 0.28, height), warm.lerp(golden, smoothstep(0.05, 0.50, height)))
+        let sunset = Vec3::new(1.0, 0.52, 0.22);
+        let daylight = Vec3::new(1.0, 0.96, 0.91);
+        (SUN_LUX * smoothstep(0.0, 0.26, height), sunset.lerp(daylight, smoothstep(0.04, 0.30, height)))
     } else {
         (MOON_LUX * smoothstep(0.0, 0.3, -height), Vec3::new(0.42, 0.60, 0.96))
     };

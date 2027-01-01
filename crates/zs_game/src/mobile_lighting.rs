@@ -129,11 +129,17 @@ struct ProceduralEnvMaps {
     specular: Handle<Image>,
 }
 
-/// Smoothed 3D ambient light probe state sampled around the player.
+/// Smoothed 3D ambient light probe + real-time human eye adaptation state.
 #[derive(Resource)]
 pub struct AmbientProbeState {
     /// 0.0 = fully indoors under a roof, 1.0 = open sky.
     pub sky_openness: f32,
+    /// 0.0 = standing in shadow / indoors, 1.0 = standing in direct sunlight.
+    pub sunlit: f32,
+    /// Slow biologically-adapted eye luminance (0.12 dark-adapted .. 1.0 sunlit-adapted).
+    pub adapted_luma: f32,
+    /// Extra momentary exposure EV from dark adaptation & sun-exit glare.
+    pub eye_exposure_ev: f32,
     /// Smoothed linear ambient bounce tint.
     pub bounce_rgb: Vec3,
 }
@@ -142,6 +148,9 @@ impl Default for AmbientProbeState {
     fn default() -> Self {
         Self {
             sky_openness: 1.0,
+            sunlit: 1.0,
+            adapted_luma: 0.85,
+            eye_exposure_ev: 0.0,
             bounce_rgb: Vec3::splat(0.12),
         }
     }
@@ -332,55 +341,65 @@ fn build_open_cone_mesh(segments: usize) -> Mesh {
 // Camera HDR + ACES Tonemapping + Bloom + EnvironmentMapLight Setup
 // ---------------------------------------------------------------------------
 
-/// Computes *The Last of Us* filmic color grading (rich readable mossy-teal shadows, gritty
-/// desaturated olive midtones, warm golden sunlit highlights, shifting cool at night/indoors).
-fn tlou_color_grading(daylight: f32, sun_height: f32, sky_openness: f32, rain: f32) -> ColorGrading {
-    // Golden hour peaks gently when sun is low above the horizon.
-    let golden = if sun_height > -0.02 && sun_height < 0.42 {
-        let peak = 1.0 - ((sun_height - 0.16).abs() / 0.26).clamp(0.0, 1.0);
+/// Computes *The Last of Us* filmic color grading + biological eye adaptation exposure.
+///
+/// - Normal daytime (`sun_height > 0.28`): cool-neutral overcast/sunlit daylight (NEVER sunset orange).
+/// - Actual sunset/sunrise (`sun_height` near horizon): warm golden-amber glow.
+/// - Night / rain / dark interiors: cold blue-teal horror grade.
+/// - Eye adaptation: dark-adapted eyes boost exposure in shadows/buildings (`+EV`); stepping back
+///   out into bright sun triggers a momentary bright glare that settles as pupils constrict.
+fn tlou_color_grading(
+    daylight: f32,
+    sun_height: f32,
+    sky_openness: f32,
+    rain: f32,
+    eye_exposure_ev: f32,
+) -> ColorGrading {
+    // Warm golden hour ONLY near true sunrise/sunset (sun_height < 0.24), zero at midday!
+    let sunset = if sun_height > -0.02 && sun_height < 0.24 {
+        let peak = 1.0 - ((sun_height - 0.08).abs() / 0.16).clamp(0.0, 1.0);
         peak * peak
     } else {
         0.0
     };
     let indoors = 1.0 - sky_openness;
 
-    // Balanced cinematic temperature: subtle warm gold in late afternoon/dusk, cool slate-blue at night/indoors.
-    let temp = (-0.055_f32).lerp(0.022, daylight) + golden * 0.032 - indoors * 0.035 - rain * 0.030;
-    // Signature subtle mossy green-olive film undertone.
-    let tint = -0.022 - indoors * 0.010 - rain * 0.008;
-    // Gritty filmic saturation (never flat grey, never oversaturated).
-    let post_sat = (0.80_f32).lerp(0.88, daylight) - rain * 0.05 - indoors * 0.04;
-    let exposure = (0.04_f32).lerp(0.10, daylight) + golden * 0.04;
+    // Neutral-cool during normal day (-0.012), warm ONLY at actual sunset (+0.055), cold at night/indoors.
+    let temp = (-0.055_f32).lerp(-0.012, daylight) + sunset * 0.068 - indoors * 0.032 - rain * 0.028;
+    // Subtle natural olive-moss film undertone.
+    let tint = -0.012 - indoors * 0.010 - rain * 0.008;
+    let post_sat = (0.80_f32).lerp(0.89, daylight) - rain * 0.05 - indoors * 0.04;
+    let base_exposure = (0.04_f32).lerp(0.08, daylight) + sunset * 0.03;
 
     ColorGrading {
         global: ColorGradingGlobal {
-            exposure,
-            temperature: temp.clamp(-0.10, 0.09),
-            tint: tint.clamp(-0.05, 0.02),
+            exposure: (base_exposure + eye_exposure_ev).clamp(-0.25, 1.45),
+            temperature: temp.clamp(-0.10, 0.07),
+            tint: tint.clamp(-0.04, 0.02),
             hue: 0.0,
-            post_saturation: post_sat.clamp(0.70, 0.94),
+            post_saturation: post_sat.clamp(0.72, 0.94),
             midtones_range: 0.22..0.70,
         },
-        // Keep lift at 0.0 so dark sky clouds & dusk shadows never crush into black blobs.
+        // Keep lift at 0.0 so dark sky clouds & shadows never crush into black blobs.
         shadows: ColorGradingSection {
-            saturation: 0.94,
+            saturation: 0.95,
             contrast: 1.06 + indoors * 0.03,
             gamma: 0.98,
             gain: 0.98,
             lift: 0.0,
         },
         midtones: ColorGradingSection {
-            saturation: 0.90,
-            contrast: 1.07,
+            saturation: 0.92,
+            contrast: 1.06,
             gamma: 1.0,
-            gain: 1.02,
+            gain: 1.01,
             lift: 0.0,
         },
         highlights: ColorGradingSection {
             saturation: 0.96,
             contrast: 1.04,
             gamma: 0.98,
-            gain: 1.07 + golden * 0.05,
+            gain: 1.05 + sunset * 0.05,
             lift: 0.0,
         },
     }
@@ -395,7 +414,7 @@ fn setup_camera_hdr_and_ibl(
         cam.hdr = true;
         commands.entity(entity).insert((
             Tonemapping::AcesFitted,
-            tlou_color_grading(0.85, 0.22, 1.0, 0.0),
+            tlou_color_grading(1.0, 0.65, 1.0, 0.0, 0.0),
             Bloom {
                 intensity: 0.16,
                 low_frequency_boost: 0.45,
@@ -501,13 +520,58 @@ fn update_probes_ibl_and_rim(
     let blend = (dt * 4.5).min(1.0);
     probe_state.sky_openness += (target_open - probe_state.sky_openness) * blend;
 
+    // Cast a cheap shadow ray from eye height toward the sun to detect when the player
+    // is standing in building/roof shadow vs. direct sunlight (for realistic eye adaptation).
+    let sun_dir = crate::daynight::toward_sun(clock.hour);
+    let eye_y = feet + 1.65;
+    let direct_sun = if sun_dir.y > 0.05 && target_open > 0.3 {
+        let ray_end = pos + zs_core::Vec2::new(sun_dir.x, sun_dir.z) * 35.0;
+        let end_y = eye_y + sun_dir.y * 35.0;
+        if arena.0.first_obstacle(pos, ray_end, eye_y, end_y).is_none() {
+            1.0
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    probe_state.sunlit += (direct_sun - probe_state.sunlit) * (dt * 5.0).min(1.0);
+
     let daylight = clock.daylight();
+    // Instantaneous scene luminance: 1.0 in open sun, ~0.38 in outdoor building shadow, ~0.14 indoors.
+    let cloud_dim = 1.0 - weather.cloud * 0.35;
+    let instant_luma = (0.14 + daylight * (0.28 * probe_state.sky_openness + 0.58 * probe_state.sunlit) * cloud_dim)
+        .clamp(0.12, 1.0);
+
+    // Biological eye adaptation:
+    // - Darkening (entering shadow or dark building): slow pupil dilation (~2.5 s) -> eyes adjust and see brighter!
+    // - Brightening (stepping out into sunlight): pupils are still wide open -> momentary bright glare (~1.3 s)
+    //   that settles smoothly back to normal daylight exposure.
+    let adapt_rate = if instant_luma < probe_state.adapted_luma {
+        0.48
+    } else {
+        1.45
+    };
+    probe_state.adapted_luma += (instant_luma - probe_state.adapted_luma) * (dt * adapt_rate).min(1.0);
+
+    // Dark adaptation boost (higher EV when adapted to darkness/shadow) + momentary sun-exit glare
+    // whenever `instant_luma > adapted_luma` (wide pupils hit by sudden sunlight).
+    let dark_boost = ((0.65 - probe_state.adapted_luma).max(0.0) / 0.53) * 0.78;
+    let sun_glare = (instant_luma - probe_state.adapted_luma).max(0.0) * 1.15;
+    probe_state.eye_exposure_ev = (dark_boost + sun_glare).clamp(0.0, 1.25);
+
     let rain_wet_boost = 1.0 + weather.rain * 0.45;
     // Outdoor IBL scales from moonlit night (95) to overcast/sunny day (520); indoors drops to ~35%.
     let indoor_factor = 0.32 + 0.68 * probe_state.sky_openness;
     let ibl_intensity = (95.0 + 425.0 * daylight) * indoor_factor * rain_wet_boost;
 
-    let grading = tlou_color_grading(daylight, clock.sun_height(), probe_state.sky_openness, weather.rain);
+    let grading = tlou_color_grading(
+        daylight,
+        clock.sun_height(),
+        probe_state.sky_openness,
+        weather.rain,
+        probe_state.eye_exposure_ev,
+    );
     for (mut env, mut cg) in &mut env_lights {
         env.intensity = ibl_intensity;
         *cg = grading.clone();

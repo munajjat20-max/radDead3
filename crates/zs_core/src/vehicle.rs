@@ -25,8 +25,8 @@ const G: f32 = 9.81;
 const STEPS: f32 = 120.0;
 /// Farthest a vehicle moves between two collision checks, in metres.
 const SUBSTEP: f32 = 0.25;
-/// Land lower than this is water to a driver, in metres: the vehicle stops there.
-const SHORE: f32 = 0.2;
+/// Share of vehicle height underwater at which the engine floods and stalls (50%).
+const FLOOD_SUBMERSION: f32 = 0.50;
 /// Air density times half, for drag `F = 0.5 * rho * CdA * v^2`.
 const HALF_AIR: f32 = 0.6;
 /// Rolling resistance as a share of weight.
@@ -335,8 +335,14 @@ impl Vehicle {
         ((fl + fr - rl - rr) / (2.0 * spec.wheelbase), side)
     }
 
-    /// Moves `dt` seconds over the land and the bridges of `arena`: up and down slopes, against
-    /// walls and the vehicles in `others`, which it shoves, and never into water.
+    /// Moves `dt` seconds over the land, shallow water, and bridges of `arena`: up and down
+    /// slopes, against walls and the vehicles in `others`, which it shoves.
+    ///
+    /// Water physics:
+    /// - Vehicles can drive into and reverse out of water freely while `<= 50%` submerged, with
+    ///   progressive water drag slowing them down.
+    /// - Once `> 50%` of the vehicle's height is submerged, the engine floods/stalls and the
+    ///   vehicle can no longer move under its own power.
     pub fn drive(&mut self, input: Controls, spec: &Spec, arena: &Arena, others: &[(&'static Spec, Cell<Vehicle>)], dt: f32) {
         if dt <= 0.0 {
             return;
@@ -348,33 +354,38 @@ impl Vehicle {
         let steps = (dt * STEPS - 0.01).max(far / SUBSTEP).ceil().max(1.0) as usize;
         let near = arena.solids_round(self.position, (spec.length + spec.width) / 2.0 + far + 1.0);
         for _ in 0..steps {
-            let before = *self;
             let step_dt = dt / steps as f32;
-            self.step(input, spec, arena, step_dt);
-            self.collide(spec, arena, &near, others);
-            let now_low = self.lowest(spec, arena);
-            let was_low = before.lowest(spec, arena);
-            if now_low < SHORE && now_low < was_low {
-                // Only block the velocity component driving deeper into water, so reversing/backing
-                // away from the shoreline ALWAYS works cleanly (like GTA/PUBG/Battlefield).
-                let l = spec.length * 0.5;
-                let nose_h = arena.footing(self.world(Vec2::new(0.0, l)));
-                let tail_h = arena.footing(self.world(Vec2::new(0.0, -l)));
-                let fwd = crate::math::forward(self.yaw);
-                let along = before.velocity.dot(fwd);
-                let moving_deeper = (nose_h < tail_h && along > 0.0) || (tail_h < nose_h && along < 0.0);
-                if moving_deeper || (nose_h - tail_h).abs() < 0.05 {
-                    *self = Vehicle {
-                        velocity: before.velocity - fwd * along,
-                        spin: before.spin * 0.2,
-                        ..before
-                    };
+            let depth = arena.water_depth(self.position, self.height);
+            let submersion = (depth / spec.height.max(0.5)).max(0.0);
+            let flooded = submersion > FLOOD_SUBMERSION;
+            // Flooded (>50% submerged): engine stalls (no throttle or reverse power).
+            // Shallow (<=50% submerged): full drive & reverse with progressive water resistance.
+            let active_input = if flooded {
+                Controls {
+                    throttle: 0.0,
+                    handbrake: input.handbrake,
+                    steer: input.steer,
                 }
-            } else if now_low < SHORE && arena.water_depth(self.position, self.height) > 0.05 {
-                // Shallow water already under the vehicle adds drag while allowing escape.
-                let drag = (-2.4 * step_dt).exp();
+            } else if submersion > 0.02 {
+                let power = (1.0 - 0.30 * submersion).clamp(0.65, 1.0);
+                Controls {
+                    throttle: input.throttle * power,
+                    ..input
+                }
+            } else {
+                input
+            };
+            self.step(active_input, spec, arena, step_dt);
+            self.collide(spec, arena, &near, others);
+            if depth > 0.02 {
+                let drag_rate = if flooded { 6.0 } else { 2.0 * submersion };
+                let drag = (-drag_rate * step_dt).exp();
                 self.velocity = self.velocity * drag;
                 self.spin *= drag;
+                if flooded && self.velocity.length() < 0.08 {
+                    self.velocity = Vec2::ZERO;
+                    self.spin = 0.0;
+                }
             }
         }
     }

@@ -183,6 +183,12 @@ impl Arena {
         self
     }
 
+    /// Appends extra turned boxes (such as streamed buildings/wrecks) and rebuilds the spatial grid.
+    pub fn extend_solids(&mut self, extra: impl IntoIterator<Item = Solid>) {
+        self.solids.extend(extra);
+        self.grid = SolidGrid::build(&self.solids);
+    }
+
     /// Adds windows: a shot meeting a solid inside one of these boxes goes on through. Bodies,
     /// thrown things and eyes are not affected.
     pub fn with_windows(mut self, windows: Vec<Solid>) -> Self {

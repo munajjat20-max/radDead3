@@ -301,22 +301,39 @@ fn it_flies_off_a_crest_and_lands_on_its_wheels() {
 }
 
 #[test]
-fn a_kerb_is_climbed_and_the_sea_is_not_entered() {
+fn a_kerb_is_climbed_and_water_allows_shallow_driving_but_stalls_over_half_submerged() {
     let kerb = Solid { centre: Vec2::new(0.0, -20.0), half: Vec2::new(30.0, 10.0), yaw: 0.0, base: 0.0, height: 0.15 };
     let arena = Arena::new(500.0, Vec::new()).with_solids(vec![kerb]);
-    let beach = land(|x| 3.0 - x.max(0.0) * 0.1);
+    // Gentle beach sloping into sea (sea level = 0.0 m): x = 30 is water edge, x = 34 is 0.4 m deep, x = 50 is 2.0 m deep.
+    let bytes: Vec<u8> = (0..401 * 401)
+        .flat_map(|i| (3.0 - (((i % 401) as f32 - 200.0).max(0.0) * 0.1)).to_le_bytes())
+        .collect();
+    let field = WaterField::from_f32_le(&bytes, 400.0, 0.0).expect("square grid");
+    let beach = Arena::new(200.0, Vec::new()).with_ground(field, Vec2::new(200.0, 200.0));
     for s in SPECS {
         let mut car = moving(8.0);
         run(&mut car, Controls { throttle: 0.2, ..GAS }, s, &arena, 2.0);
         assert!(car.position.y < -12.0 && (car.height(s) - 0.15).abs() < 0.06, "{} on the pavement: {car:?}", s.name);
-        for yaw in [EAST, EAST + 1.2, EAST + std::f32::consts::PI] {
-            let mut car = Vehicle::parked(Vec2::ZERO, yaw);
-            let input = if yaw > 1.5 { BRAKE } else { GAS };
-            run(&mut car, input, s, &beach, 15.0);
-            for i in 0..4 {
-                assert!(beach.ground(car.world(s.wheel(i))) > 0.0, "{} drove into the sea: {car:?}", s.name);
-            }
-        }
+
+        // 1. Shallow water (<= 50% submerged): car can enter AND reverse back onto dry land!
+        let mut shallow = Vehicle::parked(Vec2::new(33.0, 0.0), EAST);
+        run(&mut shallow, BRAKE, s, &beach, 8.0);
+        assert!(
+            shallow.position.x < 30.5,
+            "{} should reverse out of shallow water (<=50% submerged), stayed at x={:.2}",
+            s.name,
+            shallow.position.x
+        );
+
+        // 2. Deep water (> 50% submerged): engine floods and car stalls to a stop.
+        let mut deep = Vehicle::parked(Vec2::new(50.0, 0.0), EAST);
+        run(&mut deep, GAS, s, &beach, 4.0);
+        assert!(
+            !deep.is_moving(),
+            "{} should stall when >50% submerged, speed={:.2}",
+            s.name,
+            deep.speed()
+        );
     }
 }
 
