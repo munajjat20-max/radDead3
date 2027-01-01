@@ -20,14 +20,14 @@ use crate::weather::Skies;
 
 /// Real minutes for one whole day and night.
 const DAY_MINUTES: f32 = 30.0;
-/// The hour the game starts at.
-const START_HOUR: f32 = 8.0;
+/// Start in late golden afternoon (The Last of Us dramatic low-angle amber sun + long shadows).
+const START_HOUR: f32 = 16.4;
 /// Change in the rain that is worth telling the ground shader about (each one re-uploads it).
 const RAIN_STEP: f32 = 0.02;
 
-/// Sun at noon and the moon at midnight, in lux.
-const SUN_LUX: f32 = 7500.0;
-const MOON_LUX: f32 = 900.0;
+/// Dramatic key light: intense warm golden sun for deep shadow contrast, moody blue moonlight.
+const SUN_LUX: f32 = 14_500.0;
+const MOON_LUX: f32 = 1150.0;
 
 /// How the air looks at one part of the day. Colours are linear.
 #[derive(Clone, Copy)]
@@ -45,32 +45,33 @@ struct Look {
     haze: f32,
 }
 
-/// Overcast and washed out, but clear enough to read the hills.
+/// The Last of Us overgrown afternoon: deep teal-slate sky, golden-dusty horizon haze,
+/// and darker mossy-emerald shadows so sunlit ruins pop with dramatic contrast.
 const DAY: Look = Look {
-    zenith: Vec3::new(0.060, 0.085, 0.130),
-    horizon: Vec3::new(0.185, 0.215, 0.240),
-    glow: Vec3::new(0.10, 0.085, 0.06),
-    ambient: Vec3::new(0.62, 0.72, 0.90),
-    ambient_brightness: 430.0,
-    haze: 0.0026,
+    zenith: Vec3::new(0.036, 0.062, 0.088),
+    horizon: Vec3::new(0.165, 0.168, 0.138),
+    glow: Vec3::new(0.68, 0.36, 0.12),
+    ambient: Vec3::new(0.42, 0.56, 0.58),
+    ambient_brightness: 235.0,
+    haze: 0.0036,
 };
-/// Sunrise and sunset: a dim mauve sky with embers where the sun is, and ground mist.
+/// Golden hour / dusk: rich burning amber horizon, dusty sun-scatter, deep moody shadows.
 const DUSK: Look = Look {
-    zenith: Vec3::new(0.022, 0.026, 0.052),
-    horizon: Vec3::new(0.150, 0.078, 0.064),
-    glow: Vec3::new(0.62, 0.21, 0.05),
-    ambient: Vec3::new(0.62, 0.50, 0.62),
-    ambient_brightness: 480.0,
-    haze: 0.0044,
+    zenith: Vec3::new(0.016, 0.022, 0.038),
+    horizon: Vec3::new(0.185, 0.082, 0.044),
+    glow: Vec3::new(0.95, 0.30, 0.07),
+    ambient: Vec3::new(0.46, 0.38, 0.44),
+    ambient_brightness: 260.0,
+    haze: 0.0052,
 };
-/// Moonlight: everything blue, the land darker than the sky, so its shapes stand out.
+/// Moonlight: cold cinematic teal-blue night with crisp contrast against warm flashlights.
 const NIGHT: Look = Look {
-    zenith: Vec3::new(0.0030, 0.0050, 0.0130),
-    horizon: Vec3::new(0.0140, 0.0210, 0.0360),
-    glow: Vec3::new(0.018, 0.024, 0.036),
-    ambient: Vec3::new(0.34, 0.48, 0.86),
-    ambient_brightness: 210.0,
-    haze: 0.0038,
+    zenith: Vec3::new(0.0022, 0.0044, 0.0105),
+    horizon: Vec3::new(0.0110, 0.0185, 0.0290),
+    glow: Vec3::new(0.016, 0.026, 0.038),
+    ambient: Vec3::new(0.28, 0.42, 0.72),
+    ambient_brightness: 165.0,
+    haze: 0.0044,
 };
 /// Added to the haze under a full downpour.
 const HAZE_RAIN: f32 = 0.0040;
@@ -154,11 +155,11 @@ pub fn sky_colours(height: f32, cloud: f32) -> (Vec3, Vec3, Vec3) {
 /// The sun or, opposite it all night, the moon: its lux through the clouds, and its colour.
 fn key_light(height: f32, cloud: f32) -> (f32, Vec3) {
     let (lux, colour) = if height >= 0.0 {
-        let warm = Vec3::new(1.0, 0.55, 0.27);
-        let white = Vec3::new(1.0, 0.95, 0.88);
-        (SUN_LUX * smoothstep(0.0, 0.3, height), warm.lerp(white, smoothstep(0.05, 0.45, height)))
+        let warm = Vec3::new(1.0, 0.48, 0.18);
+        let golden = Vec3::new(1.0, 0.84, 0.64);
+        (SUN_LUX * smoothstep(0.0, 0.28, height), warm.lerp(golden, smoothstep(0.05, 0.50, height)))
     } else {
-        (MOON_LUX * smoothstep(0.0, 0.3, -height), Vec3::new(0.50, 0.66, 1.0))
+        (MOON_LUX * smoothstep(0.0, 0.3, -height), Vec3::new(0.42, 0.60, 0.96))
     };
     (lux * (1.0 - CLOUD_SHADE * cloud * cloud), colour)
 }

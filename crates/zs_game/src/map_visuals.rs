@@ -477,21 +477,22 @@ fn merge(
                 Some(VertexAttributeValues::Float32x2(uv)) => build.uvs.extend_from_slice(uv),
                 _ => build.uvs.extend(std::iter::repeat_n([0.0, 0.0], p.len())),
             }
-            // Procedural world-space weathering: dried mud/grime near ground, moss on upward
-            // faces, and subtle rust/soot pockets — zero extra draw calls on Android.
+            // Dramatic Last-of-Us world-space weathering: heavy soot/mud base grime, lush damp
+            // moss on horizontal roofs/ledges, rain streaks, and rust pockets (0 extra draw calls).
             let weather_tint = |world_pos: Vec3, world_n: Vec3| -> [f32; 4] {
-                let patch = ((world_pos.x * 0.19).sin() * (world_pos.z * 0.23).cos() * 0.5 + 0.5)
+                let patch = ((world_pos.x * 0.17).sin() * (world_pos.z * 0.21).cos() * 0.5 + 0.5)
                     .clamp(0.0, 1.0);
-                // Dried mud / grime near low elevation.
-                let mud = (1.0 - ((world_pos.y - thing.at[1]) / 1.4).clamp(0.0, 1.0)) * 0.22;
-                // Damp moss on upward-facing horizontal surfaces.
-                let moss = ((world_n.y - 0.55) / 0.45).clamp(0.0, 1.0) * 0.18 * patch;
-                // Subtle rust/weathering stain variation.
-                let rust = (patch - 0.65).max(0.0) * 0.28;
+                let streak = ((world_pos.x * 0.9 + world_pos.z * 0.9).sin() * 0.5 + 0.5).powi(2);
+                // Heavy dried mud / scorched soot near ground & foundations.
+                let mud = (1.0 - ((world_pos.y - thing.at[1]) / 2.2).clamp(0.0, 1.0)) * 0.42;
+                // Overgrown damp moss on upward-facing surfaces & ledges.
+                let moss = ((world_n.y - 0.45) / 0.55).clamp(0.0, 1.0) * 0.36 * (0.4 + 0.6 * patch);
+                // Rust & water-damage streaking on weathered walls.
+                let rust = (patch - 0.52).max(0.0) * 0.48 + streak * 0.10;
                 [
-                    (1.0 - mud * 0.55 - moss * 0.45 + rust * 0.12).clamp(0.55, 1.05),
-                    (1.0 - mud * 0.62 + moss * 0.14 - rust * 0.18).clamp(0.55, 1.05),
-                    (1.0 - mud * 0.72 - moss * 0.52 - rust * 0.26).clamp(0.50, 1.05),
+                    (0.94 - mud * 0.58 - moss * 0.55 + rust * 0.14).clamp(0.38, 1.02),
+                    (0.93 - mud * 0.62 + moss * 0.18 - rust * 0.22).clamp(0.40, 1.02),
+                    (0.90 - mud * 0.72 - moss * 0.60 - rust * 0.34).clamp(0.34, 1.00),
                     1.0,
                 ]
             };

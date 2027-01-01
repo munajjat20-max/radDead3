@@ -14,6 +14,7 @@ mod bodycam_film;
 mod bullets;
 mod credits;
 mod daynight;
+mod destruction;
 mod dev;
 mod extra_sounds;
 mod flashlight;
@@ -140,6 +141,7 @@ pub fn main() {
     .add_plugins(ambience::AmbiencePlugin)
     .add_plugins(nav_stream::NavStreamPlugin)
     .add_plugins(map_visuals::MapVisualsPlugin)
+    .add_plugins(destruction::DestructionPlugin)
     .add_plugins(vehicles::VehiclesPlugin)
     .add_plugins(touch::TouchPlugin)
     .add_plugins(menu::MenuPlugin)

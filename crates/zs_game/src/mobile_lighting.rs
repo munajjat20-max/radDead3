@@ -27,6 +27,7 @@ use bevy::{
             AsBindGroup, Extent3d, ShaderRef, ShaderType, TextureDimension, TextureFormat,
             TextureViewDescriptor, TextureViewDimension,
         },
+        view::{ColorGrading, ColorGradingGlobal, ColorGradingSection},
     },
 };
 
@@ -331,6 +332,60 @@ fn build_open_cone_mesh(segments: usize) -> Mesh {
 // Camera HDR + ACES Tonemapping + Bloom + EnvironmentMapLight Setup
 // ---------------------------------------------------------------------------
 
+/// Computes *The Last of Us* filmic color grading (rich readable mossy-teal shadows, gritty
+/// desaturated olive midtones, warm golden sunlit highlights, shifting cool at night/indoors).
+fn tlou_color_grading(daylight: f32, sun_height: f32, sky_openness: f32, rain: f32) -> ColorGrading {
+    // Golden hour peaks gently when sun is low above the horizon.
+    let golden = if sun_height > -0.02 && sun_height < 0.42 {
+        let peak = 1.0 - ((sun_height - 0.16).abs() / 0.26).clamp(0.0, 1.0);
+        peak * peak
+    } else {
+        0.0
+    };
+    let indoors = 1.0 - sky_openness;
+
+    // Balanced cinematic temperature: subtle warm gold in late afternoon/dusk, cool slate-blue at night/indoors.
+    let temp = (-0.055_f32).lerp(0.022, daylight) + golden * 0.032 - indoors * 0.035 - rain * 0.030;
+    // Signature subtle mossy green-olive film undertone.
+    let tint = -0.022 - indoors * 0.010 - rain * 0.008;
+    // Gritty filmic saturation (never flat grey, never oversaturated).
+    let post_sat = (0.80_f32).lerp(0.88, daylight) - rain * 0.05 - indoors * 0.04;
+    let exposure = (0.04_f32).lerp(0.10, daylight) + golden * 0.04;
+
+    ColorGrading {
+        global: ColorGradingGlobal {
+            exposure,
+            temperature: temp.clamp(-0.10, 0.09),
+            tint: tint.clamp(-0.05, 0.02),
+            hue: 0.0,
+            post_saturation: post_sat.clamp(0.70, 0.94),
+            midtones_range: 0.22..0.70,
+        },
+        // Keep lift at 0.0 so dark sky clouds & dusk shadows never crush into black blobs.
+        shadows: ColorGradingSection {
+            saturation: 0.94,
+            contrast: 1.06 + indoors * 0.03,
+            gamma: 0.98,
+            gain: 0.98,
+            lift: 0.0,
+        },
+        midtones: ColorGradingSection {
+            saturation: 0.90,
+            contrast: 1.07,
+            gamma: 1.0,
+            gain: 1.02,
+            lift: 0.0,
+        },
+        highlights: ColorGradingSection {
+            saturation: 0.96,
+            contrast: 1.04,
+            gamma: 0.98,
+            gain: 1.07 + golden * 0.05,
+            lift: 0.0,
+        },
+    }
+}
+
 fn setup_camera_hdr_and_ibl(
     mut commands: Commands,
     env: Res<ProceduralEnvMaps>,
@@ -340,6 +395,7 @@ fn setup_camera_hdr_and_ibl(
         cam.hdr = true;
         commands.entity(entity).insert((
             Tonemapping::AcesFitted,
+            tlou_color_grading(0.85, 0.22, 1.0, 0.0),
             Bloom {
                 intensity: 0.16,
                 low_frequency_boost: 0.45,
@@ -411,7 +467,7 @@ fn update_probes_ibl_and_rim(
     headlight_mode: Res<HeadlightMode>,
     shaft_assets: Res<ShaftAssets>,
     mut probe_state: ResMut<AmbientProbeState>,
-    mut env_lights: Query<&mut EnvironmentMapLight, With<PlayerCamera>>,
+    mut env_lights: Query<(&mut EnvironmentMapLight, &mut ColorGrading), With<PlayerCamera>>,
     mut shaft_mats: ResMut<Assets<VolumetricShaftMaterial>>,
     mut rim_mats: ResMut<Assets<ZombieRimMaterial>>,
     mut headlight_shafts: Query<&mut Transform, With<HeadlightVolumetricShaft>>,
@@ -451,8 +507,10 @@ fn update_probes_ibl_and_rim(
     let indoor_factor = 0.32 + 0.68 * probe_state.sky_openness;
     let ibl_intensity = (95.0 + 425.0 * daylight) * indoor_factor * rain_wet_boost;
 
-    for mut env in &mut env_lights {
+    let grading = tlou_color_grading(daylight, clock.sun_height(), probe_state.sky_openness, weather.rain);
+    for (mut env, mut cg) in &mut env_lights {
         env.intensity = ibl_intensity;
+        *cg = grading.clone();
     }
 
     // Update fake volumetric shaft opacity: subtle in bright daylight, atmospheric at night/rain/indoors.

@@ -1,42 +1,27 @@
-//! Visual gore, modular dismemberment stumps, procedural wound decals, and tactical special
-//! zombie silhouette readability cues.
+//! Procedural gore wound decals and tactical special-zombie silhouette threat cues.
 //!
-//! 1. Modular Dismemberment: detects newly lost limbs (`Limbs`), attaches bloody bone-stump caps
-//!    to the zombie, and spawns tumbling detached limb debris.
-//! 2. Procedural Gore Decals: projects a 64×64 procedural ragged blood-splatter alpha decal at
-//!    every `ZombieShot` impact point (capped for Android fill-rate).
-//! 3. Tactical Silhouette Readability: adds subtle emissive diegetic threat cues (eyes, bile jaw,
-//!    visor sheen, pustule glow) so dangerous special zombies read instantly in dark interiors.
+//! - Procedural Gore Decals: projects a 64×64 ragged blood-splatter alpha decal at each
+//!   `ZombieShot` impact point (capped for Android fill-rate).
+//! - Tactical Silhouette Readability: adds subtle emissive diegetic threat cues (eyes, bile jaw,
+//!   visor sheen) on upright special zombies, hiding them automatically when the zombie falls or
+//!   dies so nothing ever floats above a corpse.
+//! - Note: detached body-part / root-stump debris was removed because root-attached stumps and
+//!   free capsule particles could float above fallen zombies or uneven terrain.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::pbr::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use zs_core::{Archetype, BodyPart, LIMB_PARTS, Limb, Limbs, Rng, Vec2 as Ground};
+use zs_core::{Archetype, Rng};
 
 use crate::player::PlayerCamera;
-use crate::shared::{ArenaRes, MAX_STEP_SECONDS, ZombieShot};
+use crate::shared::{MAX_STEP_SECONDS, ZombieShot};
 use crate::zombies::{ZombieBrain, ZombieVariant};
 
 #[cfg(target_os = "android")]
 const MAX_WOUND_DECALS: usize = 48;
 #[cfg(not(target_os = "android"))]
 const MAX_WOUND_DECALS: usize = 120;
-
-#[cfg(target_os = "android")]
-const MAX_DETACHED_LIMBS: usize = 12;
-#[cfg(not(target_os = "android"))]
-const MAX_DETACHED_LIMBS: usize = 24;
-
-#[derive(Component, Default)]
-struct KnownLimbs(Limbs);
-
-#[derive(Component)]
-struct DetachedLimb {
-    velocity: Vec3,
-    spin: Vec3,
-    age: f32,
-}
 
 #[derive(Component)]
 struct WoundDecal {
@@ -47,16 +32,14 @@ struct WoundDecal {
 #[derive(Component)]
 struct ThreatCueAttached;
 
+#[derive(Component)]
+struct ThreatCueNode;
+
 #[derive(Resource)]
 struct GoreAssets {
-    stump_flesh_mesh: Handle<Mesh>,
-    stump_bone_mesh: Handle<Mesh>,
-    detached_mesh: Handle<Mesh>,
     decal_mesh: Handle<Mesh>,
     eye_mesh: Handle<Mesh>,
     visor_mesh: Handle<Mesh>,
-    flesh_mat: Handle<StandardMaterial>,
-    bone_mat: Handle<StandardMaterial>,
     decal_mat: Handle<StandardMaterial>,
     cue_crimson: Handle<StandardMaterial>,
     cue_cyan: Handle<StandardMaterial>,
@@ -74,8 +57,7 @@ impl Plugin for GoreFxPlugin {
             Update,
             (
                 attach_threat_cues,
-                spawn_dismember_stumps,
-                step_detached_limbs,
+                sync_threat_cue_visibility,
                 spawn_wound_decals,
                 age_wound_decals,
             )
@@ -95,7 +77,6 @@ fn procedural_splatter_texture() -> Image {
             let v = (y as f32 / (SIZE - 1) as f32) * 2.0 - 1.0;
             let angle = v.atan2(u);
             let r = u.hypot(v);
-            // Irregular radial lobes + micro droplets.
             let lobe = 0.62
                 + 0.18 * (angle * 5.0).sin()
                 + 0.12 * (angle * 9.0 + 1.1).cos()
@@ -143,16 +124,6 @@ fn setup_gore_assets(
     mut images: ResMut<Assets<Image>>,
 ) {
     let decal_tex = images.add(procedural_splatter_texture());
-    let flesh_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.32, 0.02, 0.02),
-        perceptual_roughness: 0.25,
-        ..default()
-    });
-    let bone_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.84, 0.79, 0.68),
-        perceptual_roughness: 0.55,
-        ..default()
-    });
     let decal_mat = materials.add(StandardMaterial {
         base_color: Color::srgba(0.62, 0.04, 0.04, 0.86),
         base_color_texture: Some(decal_tex),
@@ -169,14 +140,9 @@ fn setup_gore_assets(
     let cue_pale = emissive_mat(&mut materials, Color::srgb(0.95, 0.96, 1.0), LinearRgba::rgb(3.6, 3.8, 4.2));
     let cue_riot = emissive_mat(&mut materials, Color::srgb(0.28, 0.46, 0.72), LinearRgba::rgb(0.6, 1.2, 2.2));
     commands.insert_resource(GoreAssets {
-        stump_flesh_mesh: meshes.add(Cylinder::new(0.058, 0.045)),
-        stump_bone_mesh: meshes.add(Cylinder::new(0.018, 0.075)),
-        detached_mesh: meshes.add(Capsule3d::new(0.052, 0.30)),
         decal_mesh: meshes.add(Rectangle::new(0.24, 0.24)),
         eye_mesh: meshes.add(Sphere::new(0.014).mesh().ico(1).unwrap()),
         visor_mesh: meshes.add(Cuboid::new(0.14, 0.045, 0.035)),
-        flesh_mat,
-        bone_mat,
         decal_mat,
         cue_crimson,
         cue_cyan,
@@ -202,6 +168,7 @@ fn attach_threat_cues(
                 commands.entity(entity).with_children(|p| {
                     for x in [-0.036, 0.036] {
                         p.spawn((
+                            ThreatCueNode,
                             Mesh3d(assets.eye_mesh.clone()),
                             MeshMaterial3d(assets.cue_crimson.clone()),
                             Transform::from_xyz(x * s, 1.66 * s, -0.105 * s),
@@ -214,6 +181,7 @@ fn attach_threat_cues(
                 commands.entity(entity).with_children(|p| {
                     for x in [-0.032, 0.032] {
                         p.spawn((
+                            ThreatCueNode,
                             Mesh3d(assets.eye_mesh.clone()),
                             MeshMaterial3d(assets.cue_cyan.clone()),
                             Transform::from_xyz(x * s, 1.56 * s, -0.10 * s),
@@ -225,6 +193,7 @@ fn attach_threat_cues(
             Archetype::Spitter => {
                 commands.entity(entity).with_children(|p| {
                     p.spawn((
+                        ThreatCueNode,
                         Mesh3d(assets.eye_mesh.clone()),
                         MeshMaterial3d(assets.cue_bile.clone()),
                         Transform::from_xyz(0.0, 1.58 * s, -0.115 * s).with_scale(Vec3::splat(2.1)),
@@ -235,6 +204,7 @@ fn attach_threat_cues(
             Archetype::Bloater => {
                 commands.entity(entity).with_children(|p| {
                     p.spawn((
+                        ThreatCueNode,
                         Mesh3d(assets.eye_mesh.clone()),
                         MeshMaterial3d(assets.cue_bile.clone()),
                         Transform::from_xyz(0.0, 1.18 * s, -0.22 * s).with_scale(Vec3::splat(3.4)),
@@ -246,6 +216,7 @@ fn attach_threat_cues(
                 commands.entity(entity).with_children(|p| {
                     for x in [-0.032, 0.032] {
                         p.spawn((
+                            ThreatCueNode,
                             Mesh3d(assets.eye_mesh.clone()),
                             MeshMaterial3d(assets.cue_pale.clone()),
                             Transform::from_xyz(x * s, 1.62 * s, -0.10 * s),
@@ -257,6 +228,7 @@ fn attach_threat_cues(
             Archetype::Hazmat => {
                 commands.entity(entity).with_children(|p| {
                     p.spawn((
+                        ThreatCueNode,
                         Mesh3d(assets.visor_mesh.clone()),
                         MeshMaterial3d(assets.cue_amber.clone()),
                         Transform::from_xyz(0.0, 1.65 * s, -0.105 * s),
@@ -267,6 +239,7 @@ fn attach_threat_cues(
             Archetype::Riot => {
                 commands.entity(entity).with_children(|p| {
                     p.spawn((
+                        ThreatCueNode,
                         Mesh3d(assets.visor_mesh.clone()),
                         MeshMaterial3d(assets.cue_riot.clone()),
                         Transform::from_xyz(0.0, 1.66 * s, -0.11 * s),
@@ -279,114 +252,22 @@ fn attach_threat_cues(
     }
 }
 
-fn part_offset(part: BodyPart, scale: f32) -> Vec3 {
-    let sx = |side: Limb| if side == Limb::Left { -1.0 } else { 1.0 };
-    match part {
-        BodyPart::Hand(s) => Vec3::new(sx(s) * 0.34, 0.92, 0.0) * scale,
-        BodyPart::Forearm(s) => Vec3::new(sx(s) * 0.28, 1.16, 0.0) * scale,
-        BodyPart::UpperArm(s) => Vec3::new(sx(s) * 0.20, 1.40, 0.0) * scale,
-        BodyPart::Foot(s) => Vec3::new(sx(s) * 0.11, 0.12, 0.0) * scale,
-        BodyPart::Shin(s) => Vec3::new(sx(s) * 0.11, 0.50, 0.0) * scale,
-        BodyPart::Thigh(s) => Vec3::new(sx(s) * 0.10, 0.88, 0.0) * scale,
-        _ => Vec3::new(0.0, 1.48, 0.0) * scale,
-    }
-}
-
-/// Detects newly dismembered limbs, caps the socket with a bloody bone stump, and launches a
-/// detached tumbling limb prop.
-fn spawn_dismember_stumps(
-    mut commands: Commands,
-    assets: Res<GoreAssets>,
-    mut zombies: Query<(Entity, &ZombieBrain, &ZombieVariant, &GlobalTransform, Option<&mut KnownLimbs>)>,
-    detached: Query<(), With<DetachedLimb>>,
-    mut rng: Local<Option<Rng>>,
+/// Hides emissive threat cues whenever a zombie is knocked down or dead so nothing floats in air.
+fn sync_threat_cue_visibility(
+    zombies: Query<(&ZombieBrain, &Children), With<ThreatCueAttached>>,
+    mut cues: Query<&mut Visibility, With<ThreatCueNode>>,
 ) {
-    let rng = rng.get_or_insert_with(|| Rng::new(0xD151_B347));
-    let mut room = MAX_DETACHED_LIMBS.saturating_sub(detached.iter().count());
-
-    for (entity, brain, variant, gt, known) in &mut zombies {
-        let now = *brain.0.limbs();
-        let Some(mut prev) = known else {
-            commands.entity(entity).insert(KnownLimbs(now));
-            continue;
+    for (brain, children) in &zombies {
+        let vis = if brain.0.is_dead() || brain.0.is_down() {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
         };
-        if prev.0 == now {
-            continue;
-        }
-        for part in LIMB_PARTS {
-            if now.is_lost(part) && !prev.0.is_lost(part) {
-                let local = part_offset(part, variant.0.scale);
-                // Attach bloody tissue cap + protruding bone shaft to the zombie root.
-                commands.entity(entity).with_children(|p| {
-                    p.spawn((
-                        Mesh3d(assets.stump_flesh_mesh.clone()),
-                        MeshMaterial3d(assets.flesh_mat.clone()),
-                        Transform::from_translation(local),
-                        NotShadowCaster,
-                    ));
-                    p.spawn((
-                        Mesh3d(assets.stump_bone_mesh.clone()),
-                        MeshMaterial3d(assets.bone_mat.clone()),
-                        Transform::from_translation(local + Vec3::Y * 0.025),
-                        NotShadowCaster,
-                    ));
-                });
-                // Launch tumbling detached limb debris.
-                if room > 0 {
-                    room -= 1;
-                    let world = gt.transform_point(local);
-                    let vel = Vec3::new(
-                        rng.signed() * 2.4,
-                        1.8 + (rng.signed() + 1.0) * 1.1,
-                        rng.signed() * 2.4,
-                    );
-                    commands.spawn((
-                        DetachedLimb {
-                            velocity: vel,
-                            spin: Vec3::new(rng.signed() * 8.0, rng.signed() * 8.0, rng.signed() * 8.0),
-                            age: 0.0,
-                        },
-                        Mesh3d(assets.detached_mesh.clone()),
-                        MeshMaterial3d(assets.flesh_mat.clone()),
-                        Transform::from_translation(world),
-                        NotShadowCaster,
-                    ));
-                }
+        for child in children.iter() {
+            if let Ok(mut v) = cues.get_mut(child) {
+                v.set_if_neq(vis);
             }
         }
-        prev.0 = now;
-    }
-}
-
-fn step_detached_limbs(
-    mut commands: Commands,
-    time: Res<Time>,
-    arena: Res<ArenaRes>,
-    mut limbs: Query<(Entity, &mut DetachedLimb, &mut Transform)>,
-) {
-    let dt = time.delta_secs().min(MAX_STEP_SECONDS);
-    for (entity, mut limb, mut tf) in &mut limbs {
-        limb.age += dt;
-        if limb.age > 8.0 {
-            commands.entity(entity).despawn();
-            continue;
-        }
-        limb.velocity.y -= 9.8 * dt;
-        tf.translation += limb.velocity * dt;
-        let floor = arena
-            .0
-            .surface_below(Ground::new(tf.translation.x, tf.translation.z), tf.translation.y + 0.2)
-            + 0.05;
-        if tf.translation.y <= floor {
-            tf.translation.y = floor;
-            limb.velocity.y = (-limb.velocity.y * 0.25).max(0.0);
-            limb.velocity.x *= 0.65;
-            limb.velocity.z *= 0.65;
-            limb.spin *= 0.5;
-        }
-        tf.rotate_x(limb.spin.x * dt);
-        tf.rotate_y(limb.spin.y * dt);
-        tf.rotate_z(limb.spin.z * dt);
     }
 }
 
