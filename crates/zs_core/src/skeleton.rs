@@ -348,11 +348,11 @@ pub fn personality_offset(variant: &Variant, bone: BoneId) -> [f32; 3] {
         return limit(bone).clamp(turn);
     }
     match bone.joint {
-        Joint::Spine | Joint::Chest => turn[0] = variant.lean * 0.5,
+        Joint::Spine | Joint::Chest => turn[0] = variant.lean * 0.28,
         Joint::Neck | Joint::Head => {
             // Roll toward the shoulder, and the head hangs forward with the lean.
             turn[2] = variant.head_tilt * 0.5;
-            turn[0] = variant.lean * 0.4;
+            turn[0] = variant.lean * 0.20;
         }
         // Hanging arm: raising it forward is negative pitch.
         Joint::UpperArm => turn[0] = -(variant.arm_raise - 0.5) * 0.9,

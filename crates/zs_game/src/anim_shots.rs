@@ -275,14 +275,18 @@ fn on_zombie(film: Res<Film>) -> bool {
 
 /// Frames before filming, and frames filmed.
 fn zombie_length(action: &str) -> (usize, usize) {
-    match action {
+    let custom = std::env::var("RADDEAD_ANIM_FRAMES")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok());
+    let (settle, default_len) = match action {
         "getup" | "getup-front" => (20 + DOWN_FRAMES - 5, 85),
         "walk" | "idle" | "attack" => (SETTLE_FRAMES, 90),
         // Breath, scream and the end of it.
         "scream" => (SETTLE_FRAMES, 95),
         "fall" | "fall-front" | "death" => (SETTLE_FRAMES, 75),
         _ => (SETTLE_FRAMES, 60),
-    }
+    };
+    (settle, custom.unwrap_or(default_len))
 }
 
 /// Where the zombie starts and the way it faces.
@@ -391,6 +395,9 @@ fn film_zombie(
         brain.0.position = start;
         brain.0.yaw = cast.yaw;
         if let Some(style) = take.style {
+            if std::env::var_os("RADDEAD_ANIM_HUNCHED").is_some() {
+                variant.0.carriage = zs_core::variation::Carriage::Hunched;
+            }
             wear_style(&mut variant.0, style, take.action == "attack");
         }
     }
@@ -461,7 +468,7 @@ fn film_zombie(
 /// Gives it the `style`-th way of idling, walking and running, or of `striking`.
 fn wear_style(variant: &mut Variant, style: usize, striking: bool) {
     let mut worn = *variant;
-    for seed in 0..100_000 {
+    for seed in 0..500_000 {
         worn.attack_seed = seed;
         let wears = if striking {
             Some(&style_for(&worn, 0)) == AttackStyle::ALL.get(style)

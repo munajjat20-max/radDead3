@@ -263,7 +263,7 @@ pub(crate) fn swing_offset(variant: &Variant, style: AttackStyle, phase: f32, bo
         }
         (AttackStyle::Smash, Joint::Forearm) => turn[0] = -0.7 * back - 0.2 * hit,
         (AttackStyle::Smash, Joint::Spine | Joint::Chest) => {
-            let lean_back = if variant.archetype == Archetype::Bloater { -0.08 } else { -0.28 };
+            let lean_back = if variant.archetype == Archetype::Bloater { -0.06 } else { -0.14 };
             turn[0] = lean_back * back + 0.12 * hit;
         }
         (AttackStyle::Smash, Joint::Neck | Joint::Head) => turn[0] = -0.15 * back,
@@ -327,7 +327,7 @@ pub(crate) fn swing_offset(variant: &Variant, style: AttackStyle, phase: f32, bo
         }
         (AttackStyle::Hammer, Joint::Forearm) => turn[0] = -1.0 * back - 0.3 * hit,
         (AttackStyle::Hammer, Joint::Spine | Joint::Chest) => {
-            let lean_back = if variant.archetype == Archetype::Bloater { -0.08 } else { -0.3 };
+            let lean_back = if variant.archetype == Archetype::Bloater { -0.06 } else { -0.15 };
             turn[0] = lean_back * back + 0.12 * hit;
         }
         (AttackStyle::Hammer, Joint::Neck | Joint::Head) => turn[0] = -0.1 * back,
