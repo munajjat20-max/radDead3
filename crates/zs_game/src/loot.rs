@@ -34,6 +34,11 @@ const OSD_FLASH_SECONDS: f32 = 1.2;
 #[derive(Resource)]
 pub struct LootWorldRes(pub LootWorld);
 
+/// Runtime loot anchors emitted outside `loot_anchors.bin` (e.g. procedurally zoned buildings,
+/// ruins, and crash scenes). Merged once at startup before loot streaming begins.
+#[derive(Resource, Default)]
+pub struct ExtraLootAnchors(pub Vec<zs_core::loot::LootAnchor>);
+
 /// Whether a lootable item is currently inside the player's pickup reach cone.
 #[derive(Resource, Default)]
 pub struct LootInReach(pub bool);
@@ -66,9 +71,10 @@ impl Plugin for LootPlugin {
             LootWorld::empty()
         };
         app.insert_resource(LootWorldRes(world))
+            .init_resource::<ExtraLootAnchors>()
             .init_resource::<LootInReach>()
             .init_resource::<LootStreamState>()
-            .add_systems(Startup, (load_loot_assets, spawn_prompt_ui))
+            .add_systems(Startup, (merge_extra_loot, load_loot_assets, spawn_prompt_ui))
             .add_systems(
                 Update,
                 (stream_loot_cells, interact_and_prompt)
@@ -76,6 +82,19 @@ impl Plugin for LootPlugin {
                     .run_if(playing.and(alive).and(on_foot)),
             );
     }
+}
+
+fn merge_extra_loot(mut loot: ResMut<LootWorldRes>, mut extra: ResMut<ExtraLootAnchors>) {
+    let batch = std::mem::take(&mut extra.0);
+    if batch.is_empty() {
+        return;
+    }
+    let added = batch.len();
+    loot.0.append_anchors(batch);
+    info!(
+        "Merged {added} extra loot anchors (total: {})",
+        loot.0.table().anchors.len()
+    );
 }
 
 fn spawn_prompt_ui(mut commands: Commands) {

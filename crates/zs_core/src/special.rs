@@ -121,20 +121,32 @@ pub struct Armour {
 /// What `kind`'s armour does to a round from a gun of `class` landing on `zone`, or `None` where
 /// it wears none.
 ///
-/// Only the riot zombie has any: a helmet and a vest. Pistol and SMG rounds stop dead. A rifle
-/// round goes through and loses two fifths. Buckshot is stopped, but the whole charge still
-/// shoves like a kick. A sniper round hardly notices.
+/// Only the riot zombie and juggernaut wear armour.
+/// Riot: helmet and vest stop pistol, SMG, and buckshot; rifle loses two fifths; sniper hardly notices.
+/// Juggernaut: heavy scrap-plate over chest, belly, and head stops light rounds and shrugs off more
+/// rifle and sniper damage than riot gear.
 pub fn armour(kind: Archetype, zone: Zone, class: WeaponClass) -> Option<Armour> {
-    if kind != Archetype::Riot || zone.is_arm() || zone.is_leg() {
-        return None;
+    match kind {
+        Archetype::Riot if !zone.is_arm() && !zone.is_leg() => {
+            let (stopped, damage, impact) = match class {
+                WeaponClass::Pistol | WeaponClass::Smg => (true, 0.0, 0.45),
+                WeaponClass::Shotgun => (true, 0.0, 1.0),
+                WeaponClass::AssaultRifle => (false, 0.6, 0.8),
+                WeaponClass::Sniper => (false, 0.9, 1.0),
+            };
+            Some(Armour { stopped, damage, impact })
+        }
+        Archetype::Juggernaut if matches!(zone, Zone::Chest | Zone::Belly | Zone::Head) => {
+            let (stopped, damage, impact) = match class {
+                WeaponClass::Pistol | WeaponClass::Smg => (true, 0.0, 0.25),
+                WeaponClass::Shotgun => (true, 0.0, 0.65),
+                WeaponClass::AssaultRifle => (false, 0.45, 0.6),
+                WeaponClass::Sniper => (false, 0.8, 0.85),
+            };
+            Some(Armour { stopped, damage, impact })
+        }
+        _ => None,
     }
-    let (stopped, damage, impact) = match class {
-        WeaponClass::Pistol | WeaponClass::Smg => (true, 0.0, 0.45),
-        WeaponClass::Shotgun => (true, 0.0, 1.0),
-        WeaponClass::AssaultRifle => (false, 0.6, 0.8),
-        WeaponClass::Sniper => (false, 0.9, 1.0),
-    };
-    Some(Armour { stopped, damage, impact })
 }
 
 #[cfg(test)]

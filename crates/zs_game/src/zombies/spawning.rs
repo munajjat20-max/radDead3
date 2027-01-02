@@ -77,11 +77,17 @@ fn spawn_zombie(
     (x, z, yaw): (f32, f32, f32),
     number: usize,
 ) {
+    let lamp_height = match variant.body {
+        CRAWLER_BODY | CRAWLER_ONELEG_BODY => 0.6,
+        SPIDER_BODY => 0.75,
+        KNUCKLE_BODY => 1.45,
+        _ => 2.15,
+    };
     let lamp = commands
         .spawn((
             Mesh3d(lamps.ball.clone()),
             MeshMaterial3d(lamps.colour(ZombieState::Idle)),
-            Transform::from_xyz(0.0, if variant.body == CRAWLER_BODY { 0.6 } else { 2.15 } * variant.scale, 0.0),
+            Transform::from_xyz(0.0, lamp_height * variant.scale, 0.0),
             NotShadowCaster,
         ))
         .id();
@@ -224,10 +230,21 @@ pub fn refill_zombies(
         let at = you + ahead * (4.0 + 16.0 * rand()) + side * (12.0 * (rand() - 0.5));
         nav.0.is_free(at).then_some((at.x, at.y, player.body.yaw + PI, Archetype::Walker))
     } else if crate::map::is_on() {
+        let live_positions: Vec<Ground> = zombies.iter().map(|b| b.0.position).collect();
+        let settlement_center = crate::destruction::settlement_center(&arena.0);
         let rng = &mut spawner.rng;
         let rand = || rng.next_u32() as f32 / u32::MAX as f32;
-        hidden_spot(&arena.0, &nav.0, &rooms, you, forward(player.body.yaw), rand)
-            .map(|(x, z, yaw)| (x, z, yaw, Archetype::Walker))
+        hidden_spot(
+            &arena.0,
+            &nav.0,
+            &rooms,
+            you,
+            forward(player.body.yaw),
+            &live_positions,
+            settlement_center,
+            rand,
+        )
+        .map(|(x, z, yaw)| (x, z, yaw, Archetype::Walker))
     } else {
         (0..SPAWNS.len())
             .map(|offset| SPAWNS[(start + offset) % SPAWNS.len()])
@@ -295,6 +312,8 @@ fn hidden_spot(
     rooms: &Interiors,
     you: Ground,
     facing: Ground,
+    live_positions: &[Ground],
+    settlement_center: Ground,
     mut rand: impl FnMut() -> f32,
 ) -> Option<(f32, f32, f32)> {
     let near: Vec<Ground> = rooms
@@ -318,7 +337,15 @@ fn hidden_spot(
         let unseen = !arena.sight_clear(you, at)
             || (dist > 22.0 && dot < -0.2)
             || (dist > 45.0 && dot < 0.55);
-        let fine = unseen && arena.ground(at) > DRY_LAND && arena.is_walkable(at, 0.45) && nav.is_free(at);
+        let clear_of_others = live_positions.iter().all(|p| p.distance(at) >= 2.5);
+        let outside_settlement =
+            at.distance(settlement_center) >= crate::destruction::SETTLEMENT_SAFE_RADIUS;
+        let fine = unseen
+            && clear_of_others
+            && outside_settlement
+            && arena.ground(at) > DRY_LAND
+            && arena.is_walkable(at, 0.45)
+            && nav.is_free(at);
         // Facing the player, so it starts out looking their way.
         fine.then(|| (at.x, at.y, (you - at).x.atan2(-(you - at).y)))
     })

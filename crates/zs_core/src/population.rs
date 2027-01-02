@@ -114,8 +114,12 @@ impl Caps {
 /// Most of one kind alive at once, or `None` for the common kinds.
 pub fn most_alive(kind: Archetype) -> Option<usize> {
     match kind {
-        Archetype::Screamer | Archetype::Riot => Some(1),
-        Archetype::Bloater => Some(2),
+        Archetype::Screamer | Archetype::Riot | Archetype::Juggernaut | Archetype::Maw => Some(1),
+        Archetype::Bloater
+        | Archetype::Spider
+        | Archetype::Knuckle
+        | Archetype::Leaper
+        | Archetype::Cinder => Some(2),
         _ => None,
     }
 }

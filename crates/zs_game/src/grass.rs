@@ -31,19 +31,19 @@ struct GrassPatch {
 
 static MASK: &[u8] = include_bytes!("../assets/terrain/grass_mask.bin");
 /// The mask's squares: 2 m, 2500 along a side.
-const MASK_STEP: f32 = 2.0;
-const MASK_SIDE: usize = 2500;
+pub(crate) const MASK_STEP: f32 = 2.0;
+pub(crate) const MASK_SIDE: usize = 2500;
 /// The heightfield, as `terrain.rs` draws it.
 const GRID: usize = 512;
 const CELL: f32 = 5000.0 / 511.0;
 const PATCH: f32 = 16.0;
-/// Metres between tufts (~7x more tufts per m² × 4 blades = ~10x denser ground foliage).
-const SPACING: f32 = 0.38;
+/// Metres between tufts (~2x denser than 0.38 m spacing for lush ground cover).
+const SPACING: f32 = 0.27;
 const SPAWNS_PER_TICK: usize = 2;
 
 /// How far from the player grass grows.
 fn range() -> f32 {
-    if cfg!(target_os = "android") { 30.0 } else { 45.0 }
+    if cfg!(target_os = "android") { 30.0 } else { 52.0 }
 }
 
 pub struct GrassPlugin;
@@ -57,11 +57,30 @@ impl Plugin for GrassPlugin {
     }
 }
 
-/// Whether grass may grow at map-frame metres (`east`, `south`).
-fn grows(east: f32, south: f32) -> bool {
-    let (col, row) = ((east / MASK_STEP) as usize, (south / MASK_STEP) as usize);
+/// Whether grass may grow at a `(col, row)` cell in `grass_mask.bin`.
+#[inline]
+pub(crate) fn grows_cell(col: usize, row: usize) -> bool {
     let bit = row * MASK_SIDE + col;
     col < MASK_SIDE && row < MASK_SIDE && MASK.get(bit / 8).is_some_and(|b| b >> (bit % 8) & 1 == 1)
+}
+
+/// Whether grass may grow at map-frame metres (`east`, `south`).
+fn grows(east: f32, south: f32) -> bool {
+    if east < 0.0 || south < 0.0 {
+        return false;
+    }
+    grows_cell((east / MASK_STEP) as usize, (south / MASK_STEP) as usize)
+}
+
+/// Whether grass may grow at a world-space point.
+#[inline]
+pub(crate) fn grows_world(at: zs_core::Vec2) -> bool {
+    grows(at.x + SPAWN_EAST, at.y + SPAWN_SOUTH)
+}
+
+/// Exact rendered terrain triangle height at a world-space point.
+pub(crate) fn drawn_ground(at: zs_core::Vec2) -> f32 {
+    height(at.x + SPAWN_EAST, at.y + SPAWN_SOUTH)
 }
 
 /// Whether a road, yard or other bare ground lies at a point of the world. The mask leaves a square

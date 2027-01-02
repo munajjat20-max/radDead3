@@ -685,6 +685,46 @@ impl LootWorld {
         }
     }
 
+    /// Appends runtime-generated loot anchors (e.g. inside procedurally placed buildings and
+    /// ruins), re-sorts by 64 m `cell_key`, and rebuilds `table.cells`.
+    ///
+    /// Intended for startup initialization before any looting occurs: resets the `looted`
+    /// bitset to zeros sized to the combined anchor list.
+    pub fn append_anchors(&mut self, extra: Vec<LootAnchor>) {
+        if extra.is_empty() {
+            return;
+        }
+        self.table.anchors.extend(extra);
+        self.table.anchors.sort_by_key(|a| {
+            let (cx, cz) = cell_coords(a.x, a.z);
+            cell_key(cx, cz)
+        });
+        self.table.cells.clear();
+        let total = self.table.anchors.len();
+        let mut i = 0;
+        while i < total {
+            let (cx, cz) = cell_coords(self.table.anchors[i].x, self.table.anchors[i].z);
+            let key = cell_key(cx, cz);
+            let start = i;
+            i += 1;
+            while i < total {
+                let (ncx, ncz) = cell_coords(self.table.anchors[i].x, self.table.anchors[i].z);
+                if cell_key(ncx, ncz) != key {
+                    break;
+                }
+                i += 1;
+            }
+            let count = (i - start).min(u16::MAX as usize);
+            self.table.cells.push(CellEntry {
+                key,
+                start: start as u32,
+                count: count as u16,
+            });
+        }
+        self.looted.clear();
+        self.looted.resize(total.div_ceil(64), 0);
+    }
+
     /// Deterministically rolls the item at `idx`, enforcing `SlotSize` gating.
     pub fn roll(&self, idx: usize) -> ItemKind {
         let Some(&anchor) = self.table.anchors.get(idx) else {
@@ -1010,5 +1050,89 @@ cx,cz,base,top,hx,hz,nx,nz\n\
         for a in &table.anchors {
             assert!(a.x.is_finite() && a.y.is_finite() && a.z.is_finite());
         }
+    }
+
+    #[test]
+    fn append_anchors_rebuilds_cells_and_rolls() {
+        let initial = vec![LootAnchor {
+            x: 10.0,
+            y: 0.0,
+            z: 10.0,
+            yaw_q: 0,
+            flags: LootAnchor::pack_flags(
+                LootZone::Residential,
+                SlotSize::Small,
+                PoseMode::Upright,
+                true,
+                1,
+            ),
+            room_id: 1,
+        }];
+        let mut world = LootWorld::from_bytes(&pack_anchors(&initial), 0x5150_1234).unwrap();
+        assert!(world.mark_looted(0));
+        // Empty append must be a no-op and preserve existing looted state.
+        world.append_anchors(Vec::new());
+        assert!(world.is_looted(0));
+        assert_eq!(world.table().anchors.len(), 1);
+
+        let extra = vec![
+            LootAnchor {
+                x: -70.0,
+                y: 1.5,
+                z: 130.0,
+                yaw_q: LootAnchor::quantize_yaw(1.0),
+                flags: LootAnchor::pack_flags(
+                    LootZone::Medical,
+                    SlotSize::Large,
+                    PoseMode::Upright,
+                    true,
+                    2,
+                ),
+                room_id: 0x4000_0001,
+            },
+            LootAnchor {
+                x: 24.0,
+                y: 0.2,
+                z: 18.0,
+                yaw_q: LootAnchor::quantize_yaw(0.5),
+                flags: LootAnchor::pack_flags(
+                    LootZone::Police,
+                    SlotSize::Medium,
+                    PoseMode::Upright,
+                    true,
+                    3,
+                ),
+                room_id: 0x4000_0002,
+            },
+        ];
+        world.append_anchors(extra);
+
+        assert_eq!(world.table().anchors.len(), 3);
+        assert_eq!(world.looted_words().len(), 1);
+        assert_eq!(world.looted_words()[0], 0);
+        // Cells must remain strictly sorted for binary search.
+        for pair in world.table().cells.windows(2) {
+            assert!(pair[0].key < pair[1].key);
+        }
+
+        // Verify same-cell anchor (24, 18) sits alongside (10, 10) in cell (0, 0).
+        let (start0, slice0) = world.table().cell_anchors(0, 0).expect("cell (0,0) exists");
+        assert_eq!(slice0.len(), 2);
+        assert!(slice0.iter().any(|a| a.zone() == LootZone::Police));
+        for offset in 0..slice0.len() {
+            let idx = start0 + offset;
+            let item = world.roll(idx);
+            assert!(item.required_slot() as u8 <= slice0[offset].slot() as u8);
+        }
+
+        // Verify newly added cell for (-70, 130) is queryable, rollable, and lootable.
+        let (ncx, ncz) = cell_coords(-70.0, 130.0);
+        let (nstart, nslice) = world.table().cell_anchors(ncx, ncz).expect("new cell exists");
+        assert_eq!(nslice.len(), 1);
+        assert_eq!(nslice[0].zone(), LootZone::Medical);
+        let item = world.roll(nstart);
+        assert!(item.required_slot() as u8 <= nslice[0].slot() as u8);
+        assert!(world.mark_looted(nstart));
+        assert!(world.is_looted(nstart));
     }
 }

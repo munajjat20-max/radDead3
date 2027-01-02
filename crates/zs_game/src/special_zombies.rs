@@ -7,6 +7,7 @@ use zs_core::attack::swing_at;
 use zs_core::crawl::{BONES, CrawlBody, CrawlInput, GUT_BONES, GUT_POINTS, STRANDS, finger_turn, grab_lands, leg_spot};
 use zs_core::hit::Part;
 use zs_core::special::blast_player;
+use zs_core::variation::CRAWLER_ONELEG_BODY;
 use zs_core::zombie::FALL_SECONDS;
 use zs_core::{Archetype, Arena, Side, Vec2 as Ground, ZombieState};
 
@@ -39,7 +40,7 @@ impl Plugin for SpecialZombiesPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (pose_crawlers, pose_upright)
+                (pose_crawlers, pose_spiders, pose_hand_walkers, pose_upright)
                     .after(zombie_motion::pose)
                     .before(TransformSystem::TransformPropagate),
             );
@@ -87,11 +88,100 @@ pub struct Crawler {
     bones: Option<CrawlerBones>,
     /// Seconds into its attack last frame.
     attacking: f32,
+    /// True for `CRAWLER_ONELEG_BODY`: left leg bones carry guts, right leg stays intact and drags.
+    one_leg: bool,
 }
 
 struct CrawlerBones {
     turned: [Entity; BONES.len()],
     guts: [[Entity; GUT_POINTS]; STRANDS],
+}
+
+/// Mixamo bone handles shared by procedural special rigs (`SpiderCrawler` and `HandWalker`).
+struct ProcRigBones {
+    hips: Entity,
+    spine: Entity,
+    spine1: Entity,
+    spine2: Entity,
+    neck: Entity,
+    head: Entity,
+    left_arm: Entity,
+    left_fore: Entity,
+    left_hand: Entity,
+    right_arm: Entity,
+    right_fore: Entity,
+    right_hand: Entity,
+    left_up_leg: Entity,
+    left_leg: Entity,
+    left_foot: Entity,
+    right_up_leg: Entity,
+    right_leg: Entity,
+    right_foot: Entity,
+}
+
+impl ProcRigBones {
+    fn find_all(find: &impl Fn(&str) -> Option<Entity>) -> Option<Self> {
+        Some(Self {
+            hips: find("Hips")?,
+            spine: find("Spine")?,
+            spine1: find("Spine1")?,
+            spine2: find("Spine2")?,
+            neck: find("Neck")?,
+            head: find("Head")?,
+            left_arm: find("LeftArm")?,
+            left_fore: find("LeftForeArm")?,
+            left_hand: find("LeftHand")?,
+            right_arm: find("RightArm")?,
+            right_fore: find("RightForeArm")?,
+            right_hand: find("RightHand")?,
+            left_up_leg: find("LeftUpLeg")?,
+            left_leg: find("LeftLeg")?,
+            left_foot: find("LeftFoot")?,
+            right_up_leg: find("RightUpLeg")?,
+            right_leg: find("RightLeg")?,
+            right_foot: find("RightFoot")?,
+        })
+    }
+}
+
+/// Four-legged arachnid crawler driven procedurally (replaces clip animation and ragdoll).
+#[derive(Component)]
+pub struct SpiderCrawler {
+    phase: f32,
+    dead_for: f32,
+    seed: u32,
+    bones: Option<ProcRigBones>,
+}
+
+impl SpiderCrawler {
+    fn new(seed: u32) -> Self {
+        Self {
+            phase: (seed & 0xff) as f32 / 255.0 * std::f32::consts::TAU,
+            dead_for: 0.0,
+            seed,
+            bones: None,
+        }
+    }
+}
+
+/// Giant-hand knuckle-walker with intact legs trailing off the ground behind its hips.
+#[derive(Component)]
+pub struct HandWalker {
+    phase: f32,
+    dead_for: f32,
+    seed: u32,
+    bones: Option<ProcRigBones>,
+}
+
+impl HandWalker {
+    fn new(seed: u32) -> Self {
+        Self {
+            phase: (seed & 0xff) as f32 / 255.0 * std::f32::consts::TAU,
+            dead_for: 0.0,
+            seed,
+            bones: None,
+        }
+    }
 }
 
 /// The bones the other three move on top of the shared walk.
@@ -128,37 +218,69 @@ pub fn drawn_floor(arena: &Arena, at: Ground) -> f32 {
 
 fn dress(mut commands: Commands, arena: Res<ArenaRes>, new: Query<(Entity, &ZombieBrain, &ZombieVariant), Added<ZombieVariant>>) {
     for (zombie, brain, variant) in &new {
-        if variant.0.archetype != Archetype::Crawler {
-            continue;
+        match variant.0.archetype {
+            Archetype::Crawler => {
+                let floor = |at| drawn_floor(&arena.0, at);
+                let body = CrawlBody::new(brain.0.position, brain.0.yaw, variant.0.scale, variant.0.attack_seed, &floor);
+                let one_leg = variant.0.body == CRAWLER_ONELEG_BODY;
+                // Without a `RagdollBody` the systems that pose a standing zombie pass it by.
+                commands
+                    .entity(zombie)
+                    .remove::<RagdollBody>()
+                    .insert((OwnPose, Crawler { body, bones: None, attacking: 0.0, one_leg }));
+            }
+            Archetype::Spider => {
+                commands
+                    .entity(zombie)
+                    .remove::<RagdollBody>()
+                    .insert((OwnPose, SpiderCrawler::new(variant.0.attack_seed)));
+            }
+            Archetype::Knuckle => {
+                commands
+                    .entity(zombie)
+                    .remove::<RagdollBody>()
+                    .insert((OwnPose, HandWalker::new(variant.0.attack_seed)));
+            }
+            _ => {}
         }
-        let floor = |at| drawn_floor(&arena.0, at);
-        let body = CrawlBody::new(brain.0.position, brain.0.yaw, variant.0.scale, variant.0.attack_seed, &floor);
-        // Without a `RagdollBody` the systems that pose a standing zombie pass it by.
-        commands
-            .entity(zombie)
-            .remove::<RagdollBody>()
-            .insert((OwnPose, Crawler { body, bones: None, attacking: 0.0 }));
     }
 }
 
 /// Finds the bones once the model is there.
 fn bind(
     mut commands: Commands,
-    mut new: Query<(Entity, &ZombieVariant, &mut HitSkeleton, Option<&mut Crawler>), Added<HitSkeleton>>,
+    mut new: Query<
+        (
+            Entity,
+            &ZombieVariant,
+            &mut HitSkeleton,
+            Option<&mut Crawler>,
+            Option<&mut SpiderCrawler>,
+            Option<&mut HandWalker>,
+        ),
+        Added<HitSkeleton>,
+    >,
     children: Query<&Children>,
     names: Query<&Name>,
     players: Query<(), With<AnimationPlayer>>,
     mut transforms: Query<&mut Transform>,
 ) {
-    for (zombie, variant, mut skeleton, crawler) in &mut new {
+    for (zombie, variant, mut skeleton, crawler, spider, hand_walker) in &mut new {
         let find = |bone: &str| {
             children.iter_descendants(zombie).find(|e| {
                 names.get(*e).is_ok_and(|n| n.as_str().strip_prefix("mixamorig:") == Some(bone))
             })
         };
         if let Some(mut crawler) = crawler {
-            // Its leg bones carry guts, which stop no bullet.
-            skeleton.0.retain(|part| !matches!(part.part, Part::Thigh | Part::Calf | Part::Foot));
+            // Waist-torn crawlers have no legs (both carry guts). On the 1-legged crawler, only the
+            // left leg carries guts; the intact right leg keeps its hit capsules.
+            let one_leg = crawler.one_leg;
+            skeleton.0.retain(|part| {
+                if !matches!(part.part, Part::Thigh | Part::Calf | Part::Foot) {
+                    return true;
+                }
+                one_leg && part.side == Side::Right
+            });
             for bone in children.iter_descendants(zombie) {
                 if players.contains(bone) {
                     commands.entity(bone).remove::<AnimationPlayer>();
@@ -184,6 +306,22 @@ fn bind(
                 });
             } else {
                 error!("the crawler's model lacks bones");
+            }
+            continue;
+        }
+        if let Some(mut spider) = spider {
+            strip_anim_and_reset_bones(&mut commands, zombie, &children, &names, &players, &mut transforms, false);
+            match ProcRigBones::find_all(&find) {
+                Some(bones) => spider.bones = Some(bones),
+                None => error!("the spider's model lacks bones"),
+            }
+            continue;
+        }
+        if let Some(mut hand_walker) = hand_walker {
+            strip_anim_and_reset_bones(&mut commands, zombie, &children, &names, &players, &mut transforms, true);
+            match ProcRigBones::find_all(&find) {
+                Some(bones) => hand_walker.bones = Some(bones),
+                None => error!("the knuckle's model lacks bones"),
             }
             continue;
         }
@@ -256,7 +394,341 @@ fn crawl(
     }
 }
 
+fn strip_anim_and_reset_bones(
+    commands: &mut Commands,
+    zombie: Entity,
+    children: &Query<&Children>,
+    names: &Query<&Name>,
+    players: &Query<(), With<AnimationPlayer>>,
+    transforms: &mut Query<&mut Transform>,
+    curl_hands: bool,
+) {
+    for bone in children.iter_descendants(zombie) {
+        if players.contains(bone) {
+            commands.entity(bone).remove::<AnimationPlayer>();
+        }
+        let Some(name) = names.get(bone).ok().and_then(|n| n.as_str().strip_prefix("mixamorig:")) else {
+            continue;
+        };
+        let side = if name.starts_with("Left") { Side::Left } else { Side::Right };
+        let joint = name.chars().last().and_then(|c| c.to_digit(10));
+        if let Ok(mut transform) = transforms.get_mut(bone) {
+            transform.rotation = match joint {
+                Some(joint) if curl_hands && name.contains("Hand") => quat(finger_turn(side, joint as usize)),
+                _ => Quat::IDENTITY,
+            };
+        }
+    }
+}
+
+/// Points a Mixamo limb bone (whose rest axis points along `-Y`) toward `target_dir` in model space.
+fn aim_limb(parent_world: Quat, target_dir: Vec3) -> Quat {
+    let local_dir = (parent_world.inverse() * target_dir.normalize_or(Vec3::NEG_Y))
+        .normalize_or(Vec3::NEG_Y);
+    Quat::from_rotation_arc(Vec3::NEG_Y, local_dir)
+}
+
+fn smoothstep01(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Procedural low-profile 4-legged arachnid skitter gait for `Archetype::Spider`.
+fn pose_spiders(
+    time: Res<Time>,
+    arena: Res<ArenaRes>,
+    mut spiders: Query<(&mut SpiderCrawler, &ZombieBrain, &ZombieVariant, &Visibility)>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let dt = time.delta_secs().min(MAX_STEP_SECONDS);
+    let now = time.elapsed_secs();
+    for (mut spider, brain, variant, visibility) in &mut spiders {
+        let zombie = &brain.0;
+        let dead = zombie.is_dead();
+        if dead {
+            spider.dead_for += dt;
+        } else {
+            spider.dead_for = 0.0;
+        }
+        let speed = if dead { 0.0 } else { zombie.velocity.length().max(0.0) };
+        let moving = (speed / 0.6).clamp(0.0, 1.0);
+        spider.phase += speed * dt * 5.2 + (1.0 - moving) * dt * 1.4;
+        let Some(bones) = spider.bones.as_ref().filter(|_| *visibility != Visibility::Hidden) else {
+            continue;
+        };
+
+        let death = smoothstep01(spider.dead_for / 0.45);
+        let attacking = !dead && zombie.state == ZombieState::Attack;
+        let atk_phase = if attacking { zombie.state_time() * 14.0 } else { 0.0 };
+        let lunge = if attacking { atk_phase.sin().max(0.0) } else { 0.0 };
+        let breath = (now * 3.1 + (spider.seed & 0xff) as f32 * 0.05).sin() * (1.0 - death);
+        let p = spider.phase;
+
+        let at = zombie.position;
+        let lift = (drawn_floor(&arena.0, at) - arena.0.floor_at(at)) / variant.0.scale;
+        let hip_y = 0.44 * (1.0 - death) + 0.14 * death + 0.018 * (p * 2.0).sin() * moving + 0.01 * breath;
+
+        // Horizontal arachnid spine pitched ~1.35 rad forward; settles flatter when dead.
+        let body_pitch = 1.35 * (1.0 - death) + 1.50 * death + 0.06 * lunge;
+        let body_roll = (0.10 * p.sin() * moving) * (1.0 - death);
+        let body_yaw = (0.08 * (p * 0.5).cos() * moving) * (1.0 - death);
+        let hips_rot = Quat::from_euler(EulerRot::XYZ, body_pitch, body_yaw, body_roll);
+        let spine_rot = Quat::from_rotation_x(0.04 * (1.0 - death) + 0.03 * breath);
+        let spine1_rot = Quat::from_rotation_x(0.03 * (1.0 - death));
+        let spine2_rot = Quat::from_rotation_x(-0.04 * (1.0 - death) + 0.08 * lunge);
+        let chest_world = hips_rot * spine_rot * spine1_rot * spine2_rot;
+
+        // Crane neck and head upward (-1.05 rad total) so the spider glares forward along +Z.
+        let twitch = (now * 9.5 + (spider.seed as f32) * 0.13).sin() * 0.06 * (1.0 - death);
+        let neck_rot = Quat::from_euler(EulerRot::XYZ, -0.50 * (1.0 - death) + 0.25 * lunge, twitch, 0.0);
+        let head_rot = Quat::from_euler(EulerRot::XYZ, -0.55 * (1.0 - death) - 0.15 * lunge, -twitch * 0.8, 0.06 * p.cos() * moving * (1.0 - death));
+
+        // Diagonal 4-legged skitter: LeftArm/RightUpLeg pair against RightArm/LeftUpLeg.
+        let fl = p.sin() * moving;
+        let fl_lift = p.cos().max(0.0) * moving;
+        let fr = (p + std::f32::consts::PI).sin() * moving;
+        let fr_lift = (p + std::f32::consts::PI).cos().max(0.0) * moving;
+        let rl = (p + std::f32::consts::PI + 0.18).sin() * moving;
+        let rl_lift = (p + std::f32::consts::PI + 0.18).cos().max(0.0) * moving;
+        let rr = (p + 0.18).sin() * moving;
+        let rr_lift = (p + 0.18).cos().max(0.0) * moving;
+
+        // Front spider legs (arms): splayed outward ±0.85..1.0 rad with sharply bent spider elbows.
+        let arm_pose = |side: f32, swing: f32, lift_leg: f32, strike: f32| {
+            let femur_dir = if dead {
+                Vec3::new(side * 0.92, -0.18, 0.34).lerp(Vec3::new(side * 0.96, -0.05, 0.25), death)
+            } else {
+                Vec3::new(
+                    side * (0.86 + 0.08 * lift_leg),
+                    0.26 + 0.28 * lift_leg + 0.30 * strike,
+                    0.42 + 0.48 * swing + 0.55 * strike,
+                )
+            };
+            let tibia_dir = if dead {
+                Vec3::new(side * 0.40, -0.88, 0.22).lerp(Vec3::new(side * 0.85, -0.35, 0.38), death)
+            } else {
+                Vec3::new(
+                    side * (0.30 + 0.08 * strike),
+                    -0.94 + 0.24 * lift_leg + 0.35 * strike,
+                    0.24 + 0.32 * swing + 0.55 * strike,
+                )
+            };
+            let upper = aim_limb(chest_world, femur_dir);
+            let upper_world = chest_world * upper;
+            let fore = aim_limb(upper_world, tibia_dir);
+            let hand = Quat::from_rotation_x(-0.35 * (1.0 - death));
+            (upper, fore, hand)
+        };
+        let (l_arm, l_fore, l_hand) = arm_pose(1.0, fl, fl_lift, lunge);
+        let (r_arm, r_fore, r_hand) = arm_pose(-1.0, fr, fr_lift, lunge * (0.85 + 0.15 * atk_phase.cos()));
+
+        // Rear spider legs (legs): splayed wide ±0.85..0.95 rad with high bent knees dropping to floor.
+        let leg_pose = |side: f32, swing: f32, lift_leg: f32| {
+            let thigh_dir = if dead {
+                Vec3::new(side * 0.88, -0.15, -0.44).lerp(Vec3::new(side * 0.94, -0.05, -0.32), death)
+            } else {
+                Vec3::new(
+                    side * (0.86 + 0.08 * lift_leg),
+                    0.22 + 0.24 * lift_leg,
+                    -0.38 + 0.46 * swing,
+                )
+            };
+            let shin_dir = if dead {
+                Vec3::new(side * 0.36, -0.90, -0.22).lerp(Vec3::new(side * 0.84, -0.35, -0.40), death)
+            } else {
+                Vec3::new(
+                    side * 0.28,
+                    -0.96 + 0.20 * lift_leg,
+                    -0.16 + 0.28 * swing,
+                )
+            };
+            let up_leg = aim_limb(hips_rot, thigh_dir);
+            let up_world = hips_rot * up_leg;
+            let leg = aim_limb(up_world, shin_dir);
+            let foot = Quat::from_rotation_x(0.45 * (1.0 - death));
+            (up_leg, leg, foot)
+        };
+        let (l_up_leg, l_leg, l_foot) = leg_pose(1.0, rl, rl_lift);
+        let (r_up_leg, r_leg, r_foot) = leg_pose(-1.0, rr, rr_lift);
+
+        if let Ok(mut hips) = transforms.get_mut(bones.hips) {
+            hips.translation = Vec3::new(0.0, hip_y + lift, 0.04 * lunge);
+            hips.rotation = hips_rot;
+        }
+        for (bone, rot) in [
+            (bones.spine, spine_rot),
+            (bones.spine1, spine1_rot),
+            (bones.spine2, spine2_rot),
+            (bones.neck, neck_rot),
+            (bones.head, head_rot),
+            (bones.left_arm, l_arm),
+            (bones.left_fore, l_fore),
+            (bones.left_hand, l_hand),
+            (bones.right_arm, r_arm),
+            (bones.right_fore, r_fore),
+            (bones.right_hand, r_hand),
+            (bones.left_up_leg, l_up_leg),
+            (bones.left_leg, l_leg),
+            (bones.left_foot, l_foot),
+            (bones.right_up_leg, r_up_leg),
+            (bones.right_leg, r_leg),
+            (bones.right_foot, r_foot),
+        ] {
+            if let Ok(mut t) = transforms.get_mut(bone) {
+                t.rotation = rot;
+            }
+        }
+    }
+}
+
+/// Procedural gorilla/inverted hand-walking gait for `Archetype::Knuckle`.
+/// Both massive arms bear all weight and stride beneath the shoulders while BOTH intact legs
+/// are lifted clear of the floor and trail/dangle rhythmically behind the hips.
+fn pose_hand_walkers(
+    time: Res<Time>,
+    arena: Res<ArenaRes>,
+    mut walkers: Query<(&mut HandWalker, &ZombieBrain, &ZombieVariant, &Visibility)>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let dt = time.delta_secs().min(MAX_STEP_SECONDS);
+    let now = time.elapsed_secs();
+    for (mut walker, brain, variant, visibility) in &mut walkers {
+        let zombie = &brain.0;
+        let dead = zombie.is_dead();
+        if dead {
+            walker.dead_for += dt;
+        } else {
+            walker.dead_for = 0.0;
+        }
+        let speed = if dead { 0.0 } else { zombie.velocity.length().max(0.0) };
+        let moving = (speed / 0.5).clamp(0.0, 1.0);
+        walker.phase += speed * dt * 2.6 + (1.0 - moving) * dt * 0.85;
+        let Some(bones) = walker.bones.as_ref().filter(|_| *visibility != Visibility::Hidden) else {
+            continue;
+        };
+
+        let death = smoothstep01(walker.dead_for / 0.55);
+        let attacking = !dead && zombie.state == ZombieState::Attack;
+        let atk_t = if attacking { zombie.state_time() * 5.6 } else { 0.0 };
+        let smash_wind = if attacking { (atk_t.sin()).max(0.0) } else { 0.0 };
+        let smash_slam = if attacking { (-atk_t.sin()).max(0.0) } else { 0.0 };
+        let breath = (now * 2.2 + (walker.seed & 0xff) as f32 * 0.07).sin() * (1.0 - death);
+        let p = walker.phase;
+
+        let at = zombie.position;
+        let lift = (drawn_floor(&arena.0, at) - arena.0.floor_at(at)) / variant.0.scale;
+        let hip_y = 0.62 * (1.0 - death)
+            + 0.18 * death
+            + (0.04 * (p * 2.0).sin().abs() * moving + 0.015 * breath) * (1.0 - death);
+
+        // Steeply pitched torso (~1.18 rad) so shoulders hang directly above the giant striding hands.
+        let body_pitch = 1.18 * (1.0 - death) + 1.50 * death - 0.34 * smash_wind + 0.22 * smash_slam;
+        let body_roll = (0.18 * p.sin() * moving) * (1.0 - death);
+        let body_yaw = (-0.12 * p.sin() * moving) * (1.0 - death);
+        let hips_rot = Quat::from_euler(EulerRot::XYZ, body_pitch, body_yaw, body_roll);
+        let spine_rot = Quat::from_euler(EulerRot::XYZ, 0.06 * (1.0 - death), 0.06 * p.sin() * moving, 0.0);
+        let spine1_rot = Quat::from_rotation_x(0.05 * (1.0 - death));
+        let spine2_rot = Quat::from_euler(EulerRot::XYZ, -0.06 * (1.0 - death) - 0.12 * smash_wind, 0.08 * p.sin() * moving, -0.08 * p.sin() * moving);
+        let chest_world = hips_rot * spine_rot * spine1_rot * spine2_rot;
+
+        let neck_rot = Quat::from_rotation_x(-0.48 * (1.0 - death));
+        let head_rot = Quat::from_euler(EulerRot::XYZ, -0.52 * (1.0 - death) + 0.10 * smash_slam, 0.08 * p.cos() * moving * (1.0 - death), 0.0);
+
+        // Both massive arms reach straight down beneath the shoulders and stride powerfully forward/back.
+        let arm_stride = |side: f32, phase_offset: f32, smash_weight: f32| {
+            let s = (p + phase_offset).sin() * moving;
+            let l = (p + phase_offset).cos().max(0.0) * moving;
+            let upper_dir = if dead {
+                Vec3::new(side * 0.55, -0.32, 0.76).lerp(Vec3::new(side * 0.80, -0.08, 0.58), death)
+            } else if attacking {
+                Vec3::new(
+                    side * (0.28 + 0.14 * smash_wind),
+                    -0.35 + 1.25 * smash_wind * smash_weight - 0.45 * smash_slam,
+                    0.55 - 0.18 * smash_wind + 0.42 * smash_slam,
+                )
+            } else {
+                Vec3::new(
+                    side * (0.24 + 0.06 * l),
+                    -0.90 + 0.18 * l,
+                    0.34 * s,
+                )
+            };
+            let fore_dir = if dead {
+                Vec3::new(side * 0.35, -0.20, 0.90).lerp(Vec3::new(side * 0.65, -0.05, 0.75), death)
+            } else if attacking {
+                Vec3::new(
+                    side * 0.22,
+                    -0.55 + 1.15 * smash_wind * smash_weight - 0.40 * smash_slam,
+                    0.72 + 0.28 * smash_slam,
+                )
+            } else {
+                Vec3::new(
+                    side * 0.16,
+                    -0.95 + 0.12 * l,
+                    0.18 + 0.32 * s,
+                )
+            };
+            let upper = aim_limb(chest_world, upper_dir);
+            let upper_world = chest_world * upper;
+            let fore = aim_limb(upper_world, fore_dir);
+            let hand = Quat::from_rotation_x(-0.32 * (1.0 - death));
+            (upper, fore, hand)
+        };
+        let (l_arm, l_fore, l_hand) = arm_stride(1.0, 0.0, 1.0);
+        let (r_arm, r_fore, r_hand) = arm_stride(-1.0, std::f32::consts::PI, 0.85);
+
+        // BOTH intact legs are lifted off the floor, trailing backward (-0.45 rad) with bent knees
+        // (0.95 rad) and swaying/kicking out-of-phase with the heavy hand strides.
+        let trail_leg = |side: f32, phase_offset: f32| {
+            let kick = (p + phase_offset).sin() * (0.4 + 0.6 * moving) * (1.0 - death);
+            let sway = (p + phase_offset + 0.7).cos() * (0.25 + 0.75 * moving) * (1.0 - death);
+            let up_rot = Quat::from_euler(
+                EulerRot::XYZ,
+                (-0.45 + 0.24 * kick) * (1.0 - death) - 0.08 * death,
+                side * 0.08 * (1.0 - death),
+                side * (0.14 + 0.10 * sway) * (1.0 - death),
+            );
+            let knee_rot = Quat::from_rotation_x(
+                (0.95 + 0.26 * sway) * (1.0 - death) + 0.15 * death,
+            );
+            let foot_rot = Quat::from_rotation_x(0.45 * (1.0 - death) + 0.20 * kick);
+            (up_rot, knee_rot, foot_rot)
+        };
+        let (l_up_leg, l_leg, l_foot) = trail_leg(1.0, std::f32::consts::PI);
+        let (r_up_leg, r_leg, r_foot) = trail_leg(-1.0, 0.0);
+
+        if let Ok(mut hips) = transforms.get_mut(bones.hips) {
+            hips.translation = Vec3::new(0.0, hip_y + lift, 0.0);
+            hips.rotation = hips_rot;
+        }
+        for (bone, rot) in [
+            (bones.spine, spine_rot),
+            (bones.spine1, spine1_rot),
+            (bones.spine2, spine2_rot),
+            (bones.neck, neck_rot),
+            (bones.head, head_rot),
+            (bones.left_arm, l_arm),
+            (bones.left_fore, l_fore),
+            (bones.left_hand, l_hand),
+            (bones.right_arm, r_arm),
+            (bones.right_fore, r_fore),
+            (bones.right_hand, r_hand),
+            (bones.left_up_leg, l_up_leg),
+            (bones.left_leg, l_leg),
+            (bones.left_foot, l_foot),
+            (bones.right_up_leg, r_up_leg),
+            (bones.right_leg, r_leg),
+            (bones.right_foot, r_foot),
+        ] {
+            if let Ok(mut t) = transforms.get_mut(bone) {
+                t.rotation = rot;
+            }
+        }
+    }
+}
+
 fn pose_crawlers(
+    time: Res<Time>,
     arena: Res<ArenaRes>,
     crawlers: Query<(&Crawler, &ZombieBrain, &ZombieVariant, &Visibility)>,
     mut transforms: Query<&mut Transform>,
@@ -277,11 +749,47 @@ fn pose_crawlers(
             let lift = (drawn_floor(&arena.0, at) - arena.0.floor_at(at)) / variant.0.scale;
             hips.translation = vec3(pose.hips) + Vec3::Y * lift;
         }
-        for (strand, points) in bones.guts.iter().zip(pose.guts) {
-            for (bone, (turn, shift)) in strand.iter().zip(points) {
+        if crawler.one_leg {
+            // Left leg bones carry the single spilled-guts strand.
+            for (bone, (turn, shift)) in bones.guts[0].iter().zip(pose.guts[0]) {
                 if let Ok(mut transform) = transforms.get_mut(*bone) {
                     transform.rotation = quat(turn);
                     transform.translation = vec3(shift);
+                }
+            }
+            // Right leg stays intact and drags limp behind the hips (keeping its rest translations).
+            let dead = brain.0.is_dead();
+            let along_y = (quat(pose.turns[0]) * Vec3::Y).y;
+            let level_pitch = along_y.clamp(-0.8, 0.8).asin();
+            let moving = if dead { 0.0 } else { (brain.0.velocity.length() / 0.5).clamp(0.0, 1.0) };
+            let phase = time.elapsed_secs() * 3.8 + variant.0.phase * std::f32::consts::TAU;
+            let haul = phase.sin() * moving;
+            let knee_haul = (phase - 0.9).sin() * moving;
+            let [up_leg, leg, foot, toe, toe_end] = bones.guts[1];
+            let right_turns = [
+                (
+                    up_leg,
+                    Quat::from_rotation_z(-0.08 - 0.06 * haul)
+                        * Quat::from_rotation_x(level_pitch - 0.04 + 0.04 * haul)
+                        * Quat::from_rotation_y(-0.18),
+                ),
+                (leg, Quat::from_rotation_x((if dead { 0.08 } else { 0.22 }) + 0.08 * knee_haul)),
+                (foot, Quat::from_rotation_x(0.68 - 0.06 * knee_haul) * Quat::from_rotation_y(-0.16)),
+                (toe, Quat::from_rotation_x(0.18)),
+                (toe_end, Quat::IDENTITY),
+            ];
+            for (bone, turn) in right_turns {
+                if let Ok(mut transform) = transforms.get_mut(bone) {
+                    transform.rotation = turn;
+                }
+            }
+        } else {
+            for (strand, points) in bones.guts.iter().zip(pose.guts) {
+                for (bone, (turn, shift)) in strand.iter().zip(points) {
+                    if let Ok(mut transform) = transforms.get_mut(*bone) {
+                        transform.rotation = quat(turn);
+                        transform.translation = vec3(shift);
+                    }
                 }
             }
         }

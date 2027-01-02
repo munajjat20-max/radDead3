@@ -531,14 +531,24 @@ impl Figure {
     fn crawling(&mut self, doing: &Doing, variant: &Variant, floor: &dyn Fn(Vec2) -> f32, dt: f32) -> Shape {
         let ground = |p: Vec2| floor(p);
         let crawl = self.crawl.get_or_insert_with(|| {
-            crate::crawl::CrawlBody::new(doing.at, doing.yaw, variant.scale, variant.attack_seed, &ground)
+            crate::crawl::CrawlBody::new(
+                doing.at,
+                doing.yaw,
+                variant.scale,
+                variant.attack_seed ^ 0x5A3C_91E7,
+                &ground,
+            )
+        });
+        let grab = doing.attacking.map(|t| {
+            let target_at = doing.at + forward(doing.yaw) * 0.65;
+            (t, crate::crawl::leg_spot(doing.at, target_at, floor(target_at)))
         });
         crawl.step(
             &crate::crawl::CrawlInput {
                 position: doing.at,
                 yaw: doing.yaw,
                 velocity: doing.velocity,
-                grab: None,
+                grab,
                 reactions: doing.reactions,
                 dead: None,
                 carriage: variant.carriage,
@@ -551,6 +561,32 @@ impl Figure {
         turns[..6].copy_from_slice(&pose.turns[..6]);
         turns[7..10].copy_from_slice(&pose.turns[6..9]);
         turns[11..14].copy_from_slice(&pose.turns[9..12]);
+
+        // Pose trailing legs naturally behind the hips, keeping them aligned with the floor
+        // horizon and swaying gently in time with the crawl pulls.
+        let trunk_back = pose.turns[0] * -Vec3::Y;
+        let horizon = (-trunk_back.y).clamp(-0.6, 0.7).asin();
+        let style = crawl.style();
+        let age = crawl.age();
+        let moving = (doing.velocity.length() / 0.65).clamp(0.15, 1.2);
+        let pace = 2.6 / style.cadence_scale.clamp(0.75, 1.35);
+        let wave = (age * pace).sin();
+        let wave_off = (age * pace + 1.3).sin();
+        let sway = (age * pace * 0.5).sin();
+        for side in 0..2 {
+            let s = if side == 0 { 1.0_f32 } else { -1.0_f32 };
+            let leg_wave = if side == 0 { wave } else { -wave_off };
+            let hip_pitch = horizon - 0.08 + 0.07 * moving * leg_wave
+                + 0.04 * s * (style.roll_scale - 1.0).clamp(-0.4, 0.7);
+            let hip_twist = s * 0.08 * leg_wave * moving;
+            let hip_splay = s * (0.06 + 0.05 * style.width_scale) + 0.06 * moving * sway;
+            let knee_bend = (0.20 + 0.11 * moving * (0.5 + 0.5 * leg_wave)).clamp(0.06, 0.42);
+            let foot_drag = 0.72 + 0.12 * moving * (-leg_wave);
+            turns[THIGH[side]] = euler([hip_pitch, hip_twist, hip_splay]);
+            turns[THIGH[side] + 1] = Quat::from_rotation_x(knee_bend);
+            turns[THIGH[side] + 2] = Quat::from_rotation_x(foot_drag);
+        }
+
         Shape { hips: pose.hips, turns }
     }
 

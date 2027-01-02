@@ -140,6 +140,21 @@ fn kind_style(kind: Archetype, motion: Motion) -> Style {
         (Archetype::Spitter, _) => Style { lean: 0.14, tremor: 0.05, head_roll: 0.18, elbow: 0.35, ..Style::ZERO },
         // Hazmat: stiff heavy biohazard suit stride.
         (Archetype::Hazmat, _) => Style { arm_out: 0.18, hip_roll: 0.05, lean: 0.08, ..Style::ZERO },
+        // Spider: low skittering four-point crouch.
+        (Archetype::Spider, _) => Style { lean: 0.24, knee: 0.22, arm_up: 0.45, arm_out: 0.35, head_pitch: -0.18, ..Style::ZERO },
+        // Knuckle: ape-like forward slump with heavy wide-sweeping arms.
+        (Archetype::Knuckle, Motion::Idle) => Style { lean: 0.22, arm_out: 0.28, hip_roll: 0.06, ..Style::ZERO },
+        (Archetype::Knuckle, _) => Style { lean: 0.26, arm_up: 0.35, arm_out: 0.30, lurch: 0.08, hip_roll: 0.09, twist: 0.14, ..Style::ZERO },
+        // Leaper: coiled knees ready to spring forward.
+        (Archetype::Leaper, Motion::Idle) => Style { lean: 0.18, knee: 0.20, head_pitch: -0.14, tremor: 0.03, ..Style::ZERO },
+        (Archetype::Leaper, _) => Style { lean: 0.20, knee: 0.18, arm_swing: 0.30, head_pitch: -0.16, ..Style::ZERO },
+        // Juggernaut: armored hulking stance with wide shoulders and steady roll.
+        (Archetype::Juggernaut, Motion::Idle) => Style { arm_out: 0.28, lean: 0.05, ..Style::ZERO },
+        (Archetype::Juggernaut, _) => Style { arm_out: 0.32, twist: 0.10, hip_roll: 0.08, lurch: 0.05, ..Style::ZERO },
+        // Cinder: erratic, trembling burn-wracked gait.
+        (Archetype::Cinder, _) => Style { tremor: 0.08, lean: 0.14, head_roll: 0.12, arm_asym: 0.22, ..Style::ZERO },
+        // Maw: head-forward predator searching with split jaws.
+        (Archetype::Maw, _) => Style { lean: 0.16, head_pitch: -0.10, head_turn: 0.22, arm_up: 0.28, tremor: 0.04, ..Style::ZERO },
         _ => Style::ZERO,
     }
 }
@@ -554,12 +569,18 @@ impl MotionMix {
         // The left foot is in the middle of its stand half way through the cycle.
         let over = -self.cycle.cos();
         let wide = match variant.archetype {
-            Archetype::Brute => 0.055,
+            Archetype::Brute | Archetype::Juggernaut | Archetype::Knuckle => 0.055,
             _ => 0.035,
         };
         let bad = if limp_side(variant) == Side::Left { 1.0 } else { -1.0 };
         let sink = 0.045 * variant.limp * (over * bad).max(0.0).powi(2);
-        let crouch = 0.02 + 0.03 * self.haste() + if variant.archetype == Archetype::Brute { 0.02 } else { 0.0 };
+        let crouch = 0.02
+            + 0.03 * self.haste()
+            + if matches!(variant.archetype, Archetype::Brute | Archetype::Juggernaut) {
+                0.02
+            } else {
+                0.0
+            };
         [wide * over * walking, -(sink + crouch) * walking, 0.12 * self.sway[0].0]
     }
 

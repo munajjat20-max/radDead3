@@ -29,7 +29,7 @@ use zs_core::hit::{Part, reaction_offset, root_flinch};
 use zs_core::math::forward;
 use zs_core::population::{Caps, Refill, crowd_for, next_kind};
 use zs_core::skeleton::{Side, bone_of, limit, personality_offset};
-use zs_core::variation::{CRAWLER_BODY, TOTAL_BODIES};
+use zs_core::variation::{CRAWLER_BODY, CRAWLER_ONELEG_BODY, KNUCKLE_BODY, SPIDER_BODY, TOTAL_BODIES};
 use zs_core::{
     Archetype, AttackMix, BoneId, Held, MotionMix, Posture, Ragdoll, Rng, Stimuli, Variant, Vec2 as Ground,
     Zombie, ZombieState, crowd,
@@ -40,7 +40,7 @@ use crate::shared::{
     ArenaRes, CrowdConfigRes, JointShaping, MAX_STEP_SECONDS, NavRes, NoiseBus, ZombieConfigRes,
 };
 
-/// Every body, in the order of `Archetype::bodies` (30 total: 22 regular + 8 special).
+/// Every body, in the order of `Archetype::bodies` (37 total: 22 regular + 15 special).
 const BODY_FILES: [&str; TOTAL_BODIES] = [
     // Walkers (0..8)
     "models/zombies/zombie_walker_male_a.glb",
@@ -69,15 +69,22 @@ const BODY_FILES: [&str; TOTAL_BODIES] = [
     "models/zombies/zombie_brute_male.glb",
     "models/zombies/zombie_brute_male_b.glb",
     "models/zombies/zombie_brute_female.glb",
-    // Specials (22..30)
+    // Specials (22..37)
     "models/zombies/zombie_berserker.glb",
     "models/zombies/zombie_crawler.glb",
+    "models/zombies/zombie_crawler_oneleg.glb",
     "models/zombies/zombie_screamer.glb",
     "models/zombies/zombie_bloater.glb",
     "models/zombies/zombie_riot.glb",
     "models/zombies/zombie_stalker.glb",
     "models/zombies/zombie_spitter.glb",
     "models/zombies/zombie_hazmat.glb",
+    "models/zombies/zombie_spider.glb",
+    "models/zombies/zombie_knuckle.glb",
+    "models/zombies/zombie_leaper.glb",
+    "models/zombies/zombie_juggernaut.glb",
+    "models/zombies/zombie_cinder.glb",
+    "models/zombies/zombie_maw.glb",
 ];
 
 /// The file that holds `body`.
@@ -520,17 +527,33 @@ pub fn fit_zombie_bounds(
     new: Query<(Entity, &Mesh3d, &GlobalTransform), (Added<Mesh3d>, Without<BodyMeshes>)>,
     parents: Query<&ChildOf>,
     models: Query<(&GlobalTransform, &ChildOf), With<ZombieModel>>,
+    names: Query<&Name>,
 ) {
     let _span = crate::perf::span("fit_zombie_bounds");
     for (entity, mesh, place) in &new {
         let Some((model, root)) = parents.iter_ancestors(entity).find_map(|above| models.get(above).ok()) else {
             continue;
         };
+        let asset_path = assets.get_path(&mesh.0);
+        let is_far_label = asset_path
+            .as_ref()
+            .is_some_and(|path| path.label().is_some_and(|label| label.starts_with("Mesh1/")));
+        let is_far_name = names
+            .get(entity)
+            .is_ok_and(|n| n.as_str().contains("_far"))
+            || parents
+                .iter_ancestors(entity)
+                .take(2)
+                .any(|a| names.get(a).is_ok_and(|n| n.as_str().contains("_far")));
+        if is_far_label || is_far_name {
+            commands.entity(entity).despawn();
+            continue;
+        }
         // From the model's frame to the mesh's: that much never changes, however the model tips.
         let to_mesh = place.affine().inverse() * model.affine();
         let centre = to_mesh.transform_point3(Vec3::Y * BODY_MIDDLE);
         let reach = Vec3::splat(BODY_REACH * to_mesh.to_scale_rotation_translation().0.max_element());
-        let far = assets.get_path(&mesh.0).and_then(|path| {
+        let far = asset_path.and_then(|path| {
             let part = path.label()?.strip_prefix("Mesh0/")?;
             let known = BODY_FILES.iter().any(|file| path.path() == std::path::Path::new(file));
             known.then(|| assets.load(path.clone_owned().with_label(format!("Mesh1/{part}"))))

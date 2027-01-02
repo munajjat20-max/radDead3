@@ -191,6 +191,12 @@ pub fn style_for(variant: &Variant, swing: u32) -> AttackStyle {
         Archetype::Stalker => [2, 4, 4, 1, 3, 2, 1, 1],
         Archetype::Spitter => [3, 2, 2, 4, 3, 1, 2, 1],
         Archetype::Hazmat => [3, 2, 2, 2, 1, 3, 4, 3],
+        Archetype::Spider => [5, 0, 3, 2, 7, 1, 0, 2],
+        Archetype::Knuckle => [1, 6, 3, 2, 0, 2, 6, 0],
+        Archetype::Leaper => [7, 1, 2, 3, 5, 1, 0, 1],
+        Archetype::Juggernaut => [1, 7, 2, 1, 0, 2, 7, 0],
+        Archetype::Cinder => [3, 2, 3, 3, 2, 2, 1, 4],
+        Archetype::Maw => [4, 0, 1, 5, 8, 1, 0, 1],
     };
     for (style, share) in AttackStyle::ALL.into_iter().zip(shares) {
         if roll < share {

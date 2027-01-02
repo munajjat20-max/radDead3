@@ -81,9 +81,9 @@ impl Cat {
             Self::Interior => 40.0,
             Self::Car => 200.0,
             Self::Prop => 150.0,
-            Self::Debris => 100.0,
-            Self::Foliage if phone => 56.0,
-            Self::Foliage => 90.0,
+            Self::Debris => 125.0,
+            Self::Foliage if phone => 72.0,
+            Self::Foliage => 120.0,
             Self::Tree => tree_range(),
         }
     }
@@ -113,12 +113,21 @@ type Parts = Vec<(Handle<Mesh>, Handle<StandardMaterial>)>;
 /// be seen, and they are nearly half of a town's parts.
 const NO_SHADOW: [&str; 4] = ["Glass", "RD_foundation", "RD_decor", "RD_signs"];
 
+/// Indices into `Placements::names` for nature groups that expand deterministically to 3x density.
+struct NatureKinds {
+    tree_kinds: Vec<usize>,
+    foliage_kinds: Vec<usize>,
+    rock_kinds: Vec<usize>,
+}
+
 /// The kit's meshes, sorted by how they are drawn.
 struct Kit {
     /// The meshes and materials of each kind that is drawn as it is (in `Placements::names` order).
     parts: Vec<Parts>,
     /// The meshes of the kinds that are only ever merged, for the worker to read.
     sources: Arc<Vec<Vec<(Mesh, Handle<StandardMaterial>)>>>,
+    /// Classified tree, foliage, and rock kind indices for deterministic 3x expansion.
+    nature: Arc<NatureKinds>,
     /// The materials in `NO_SHADOW`.
     no_shadow: Vec<Handle<StandardMaterial>>,
 }
@@ -133,6 +142,8 @@ enum Live {
 struct Visuals {
     gltf: Handle<Gltf>,
     map: Placements,
+    /// Player starting point in world space (kept clear of extra generated nature).
+    start: zs_core::Vec2,
     /// By place in `Placements::cells`.
     live: HashMap<usize, Live>,
     /// Squares in range that are not spawned yet, the nearest last.
@@ -188,12 +199,13 @@ fn cull_shadowless_cells(
 #[derive(Resource)]
 struct RoadsGltf(Handle<Gltf>, bool);
 
-fn load(mut commands: Commands, assets: Res<AssetServer>) {
+fn load(mut commands: Commands, assets: Res<AssetServer>, arena: Res<crate::shared::ArenaRes>) {
     let _span = crate::perf::span("map_load");
     commands.insert_resource(RoadsGltf(assets.load(ROADS), false));
     commands.insert_resource(Visuals {
         gltf: assets.load(KIT),
         map: map::placements(),
+        start: map::start(&arena.0),
         live: HashMap::new(),
         missing: Vec::new(),
         kit: None,
@@ -243,7 +255,7 @@ fn unpack_kit(
             if is_merged { merged[thing.kind] = true } else { drawn[thing.kind] = true }
         }
     }
-    let sources = parts
+    let sources: Vec<Vec<(Mesh, Handle<StandardMaterial>)>> = parts
         .iter_mut()
         .enumerate()
         .map(|(kind, parts)| match (merged[kind], drawn[kind]) {
@@ -252,8 +264,28 @@ fn unpack_kit(
             (true, false) => parts.drain(..).filter_map(|(m, material)| Some((meshes.remove(&m)?, material))).collect(),
         })
         .collect();
+    let mut tree_kinds = Vec::new();
+    let mut foliage_kinds = Vec::new();
+    let mut rock_kinds = Vec::new();
+    for (kind, &name) in map.names.iter().enumerate() {
+        if sources[kind].is_empty() {
+            continue;
+        }
+        if name.starts_with("Veg2_") || name.starts_with("tree_") {
+            tree_kinds.push(kind);
+        } else if name.starts_with("Fol_") {
+            foliage_kinds.push(kind);
+        } else if name.starts_with("Lm_rock_") {
+            rock_kinds.push(kind);
+        }
+    }
     let no_shadow = NO_SHADOW.iter().filter_map(|&name| kit.named_materials.get(name).cloned()).collect();
-    Kit { parts, sources: Arc::new(sources), no_shadow }
+    Kit {
+        parts,
+        sources: Arc::new(sources),
+        nature: Arc::new(NatureKinds { tree_kinds, foliage_kinds, rock_kinds }),
+        no_shadow,
+    }
 }
 
 fn stream(
@@ -268,7 +300,7 @@ fn stream(
     vehicles: Res<VehicleKit>,
 ) {
     let _span = crate::perf::span("map_stream");
-    let Visuals { gltf, map, live, missing, kit, since_tick } = &mut *visuals;
+    let Visuals { gltf, map, start, live, missing, kit, since_tick } = &mut *visuals;
     if kit.is_none() {
         let Some(loaded) = gltfs.get(&*gltf) else {
             return;
@@ -319,8 +351,26 @@ fn stream(
                 break;
             }
             merging += 1;
-            let (sources, things) = (kit.sources.clone(), map.things(&cell));
-            live.insert(index, Live::Merging(AsyncComputeTaskPool::get().spawn(async move { merge(things, &sources) })));
+            let (sources, nature, start, things) = (
+                kit.sources.clone(),
+                kit.nature.clone(),
+                *start,
+                map.things(&cell),
+            );
+            live.insert(
+                index,
+                Live::Merging(AsyncComputeTaskPool::get().spawn(async move {
+                    let expanded = expand_nature(
+                        things.collect(),
+                        cat,
+                        start,
+                        &nature.tree_kinds,
+                        &nature.foliage_kinds,
+                        &nature.rock_kinds,
+                    );
+                    merge(expanded.into_iter(), &sources)
+                })),
+            );
         } else {
             let entity = spawn_cell(&mut commands, map, &cell, cat, kit, &vehicles);
             if !cat.casts_shadow() {
@@ -427,6 +477,86 @@ fn spawn_cell(
 fn seed_of(at: Vec3) -> u32 {
     let mixed = (at.x * 10.0) as i32 as u32 ^ ((at.z * 10.0) as i32 as u32).rotate_left(16);
     mixed.wrapping_mul(2_654_435_761) >> 8
+}
+
+/// Deterministic values in `[0.0, 1.0)` keyed by `(x, z, copy_idx)`.
+fn nature_hash(x: f32, z: f32, copy_idx: u32) -> [f32; 5] {
+    let mut n = ((x * 10.0).round() as i32 as u32)
+        .wrapping_mul(0x8da6_b343)
+        .wrapping_add(((z * 10.0).round() as i32 as u32).wrapping_mul(0xd816_3841))
+        .wrapping_add(copy_idx.wrapping_mul(0x9e37_79b9))
+        .wrapping_add(0x1b87_3593);
+    if n == 0 {
+        n = 0x9e37_79b9;
+    }
+    std::array::from_fn(|_| {
+        n ^= n << 13;
+        n ^= n >> 17;
+        n ^= n << 5;
+        (n >> 8) as f32 / 16_777_216.0
+    })
+}
+
+/// Expands trees, foliage, and rocks deterministically to 3x density without extra draw calls.
+fn expand_nature(
+    things: Vec<Placed>,
+    cat: Cat,
+    start: zs_core::Vec2,
+    tree_kinds: &[usize],
+    foliage_kinds: &[usize],
+    rock_kinds: &[usize],
+) -> Vec<Placed> {
+    if !matches!(cat, Cat::Tree | Cat::Foliage | Cat::Prop | Cat::Debris) {
+        return things;
+    }
+    let cap = if matches!(cat, Cat::Tree | Cat::Foliage) {
+        things.len() * 3
+    } else {
+        things.len()
+    };
+    let mut out = Vec::with_capacity(cap);
+    for item in things {
+        out.push(item);
+        let group = match cat {
+            Cat::Tree => tree_kinds,
+            Cat::Foliage => foliage_kinds,
+            Cat::Prop | Cat::Debris if rock_kinds.contains(&item.kind) => rock_kinds,
+            _ => continue,
+        };
+        for copy_idx in 1u32..=2 {
+            let [u_ang, u_dist, u_scale, u_kind, u_yaw] =
+                nature_hash(item.at[0], item.at[2], copy_idx);
+            let angle = u_ang * std::f32::consts::TAU;
+            let dist = 4.5 + u_dist * (15.0 - 4.5);
+            let p = zs_core::Vec2::new(
+                item.at[0] + angle.cos() * dist,
+                item.at[2] + angle.sin() * dist,
+            );
+            if p.distance(start) <= 38.0
+                || !crate::grass::grows_world(p)
+                || crate::grass::paved(p)
+            {
+                continue;
+            }
+            let y = crate::grass::drawn_ground(p);
+            if y <= 1.35 {
+                continue;
+            }
+            let kind = if group.is_empty() {
+                item.kind
+            } else {
+                group[(u_kind * group.len() as f32) as usize % group.len()]
+            };
+            let s = 0.76 + u_scale * (1.28 - 0.76);
+            out.push(Placed {
+                kind,
+                at: [p.x, y, p.y],
+                yaw: u_yaw * std::f32::consts::TAU,
+                scale: [item.scale[0] * s, item.scale[1] * s, item.scale[2] * s],
+            });
+        }
+    }
+    out
 }
 
 /// Where every car on the map stands, and which way it points.

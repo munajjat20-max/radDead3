@@ -86,33 +86,91 @@ fn distance(at: zs_core::Vec2, (x, z): Square) -> f32 {
     dx.hypot(dz)
 }
 
-/// A crown per tree: four sides to the top and four down to the foot, turned each its own way.
+/// Deterministic values in `[0.0, 1.0)` for extra far-tree crowns.
+fn crown_hash(tree_index: u32, copy_idx: u32) -> [f32; 3] {
+    let mut n = tree_index
+        .wrapping_mul(0x8da6_b343)
+        .wrapping_add(copy_idx.wrapping_mul(0xd816_3841))
+        .wrapping_add(0x9e37_79b9);
+    if n == 0 {
+        n = 0x9e37_79b9;
+    }
+    std::array::from_fn(|_| {
+        n ^= n << 13;
+        n ^= n >> 17;
+        n ^= n << 5;
+        (n >> 8) as f32 / 16_777_216.0
+    })
+}
+
+/// Emits one crown at `at`: four sides to the top and four down to the foot.
+#[allow(clippy::too_many_arguments)]
+fn push_crown(
+    positions: &mut Vec<[f32; 3]>,
+    normals: &mut Vec<[f32; 3]>,
+    colours: &mut Vec<[f32; 4]>,
+    indices: &mut Vec<u32>,
+    at: Vec3,
+    shape: &Shape,
+    size: f32,
+    seed: u32,
+) {
+    let base = positions.len() as u32;
+    let shade = 0.8 + 0.4 * (seed.wrapping_mul(2_654_435_761) >> 16 & 255) as f32 / 255.0;
+    let mut corner = |offset: Vec3, normal: Vec3, light: f32| {
+        positions.push((at + offset * size).to_array());
+        normals.push(normal.normalize().to_array());
+        let [r, g, b] = shape.colour.map(|c| c * shade * light);
+        colours.push([r, g, b, 0.0]);
+    };
+    corner(Vec3::Y * shape.top, Vec3::Y, 1.2);
+    for k in 0..4 {
+        let (sin, cos) = (seed as f32 * 1.7 + k as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
+        let out = Vec3::new(cos, 0.0, sin);
+        corner(out * shape.half + Vec3::Y * shape.waist, out + Vec3::Y * 0.5, 0.95);
+    }
+    corner(Vec3::Y * shape.foot, Vec3::NEG_Y, 0.35);
+    for k in 0..4 {
+        let (a, b) = (base + 1 + k, base + 1 + (k + 1) % 4);
+        indices.extend([base, b, a, base + 5, a, b]);
+    }
+}
+
+/// Three crowns per tree entry (original + 2 offset copies) so distant hills match near forests.
 fn crowns(trees: &[u32]) -> Mesh {
-    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(trees.len() * 6);
-    let mut normals: Vec<[f32; 3]> = Vec::with_capacity(trees.len() * 6);
-    let mut colours: Vec<[f32; 4]> = Vec::with_capacity(trees.len() * 6);
-    let mut indices: Vec<u32> = Vec::with_capacity(trees.len() * 24);
+    let start = zs_core::Vec2::ZERO;
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(trees.len() * 18);
+    let mut normals: Vec<[f32; 3]> = Vec::with_capacity(trees.len() * 18);
+    let mut colours: Vec<[f32; 4]> = Vec::with_capacity(trees.len() * 18);
+    let mut indices: Vec<u32> = Vec::with_capacity(trees.len() * 72);
     for &i in trees {
         let (at, kind, size) = tree(i);
         let shape = &SHAPES[kind.min(SHAPES.len() - 1)];
-        let base = positions.len() as u32;
-        let shade = 0.8 + 0.4 * (i.wrapping_mul(2_654_435_761) >> 16 & 255) as f32 / 255.0;
-        let mut corner = |offset: Vec3, normal: Vec3, light: f32| {
-            positions.push((at + offset * size).to_array());
-            normals.push(normal.normalize().to_array());
-            let [r, g, b] = shape.colour.map(|c| c * shade * light);
-            colours.push([r, g, b, 0.0]);
-        };
-        corner(Vec3::Y * shape.top, Vec3::Y, 1.2);
-        for k in 0..4 {
-            let (sin, cos) = (i as f32 * 1.7 + k as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
-            let out = Vec3::new(cos, 0.0, sin);
-            corner(out * shape.half + Vec3::Y * shape.waist, out + Vec3::Y * 0.5, 0.95);
-        }
-        corner(Vec3::Y * shape.foot, Vec3::NEG_Y, 0.35);
-        for k in 0..4 {
-            let (a, b) = (base + 1 + k, base + 1 + (k + 1) % 4);
-            indices.extend([base, b, a, base + 5, a, b]);
+        push_crown(&mut positions, &mut normals, &mut colours, &mut indices, at, shape, size, i);
+        for copy_idx in 1u32..=2 {
+            let [u_ang, u_dist, u_scale] = crown_hash(i, copy_idx);
+            let angle = u_ang * std::f32::consts::TAU;
+            let dist = 5.0 + u_dist * (15.0 - 5.0);
+            let p = zs_core::Vec2::new(at.x + angle.cos() * dist, at.z + angle.sin() * dist);
+            if p.distance(start) <= 38.0 || !crate::grass::grows_world(p) {
+                continue;
+            }
+            let y = crate::grass::drawn_ground(p);
+            if y <= 1.35 {
+                continue;
+            }
+            let copy_size = size * (0.76 + u_scale * (1.28 - 0.76));
+            let seed = i.wrapping_mul(31).wrapping_add(copy_idx.wrapping_mul(997));
+            push_crown(
+                &mut positions,
+                &mut normals,
+                &mut colours,
+                &mut indices,
+                Vec3::new(p.x, y, p.y),
+                shape,
+                copy_size,
+                seed,
+            );
         }
     }
     let uvs = vec![[1.0_f32, 0.0]; positions.len()];

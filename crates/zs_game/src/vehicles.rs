@@ -356,37 +356,74 @@ fn fits(arena: &Arena, spec: &Spec, state: &Vehicle) -> bool {
     })
 }
 
-/// One of every model in rows in front of the start, and more beside wrecks all over the island.
+/// Minimum spacing between any two drivable vehicles, in metres.
+const MIN_VEHICLE_GAP: f32 = 24.0;
+/// Radius around the player spawn kept clear of drivable vehicles, in metres.
+const SPAWN_CLEAR_RADIUS: f32 = 22.0;
+/// Distance band from player spawn for the roadside starter vehicle, in metres.
+const STARTER_MIN_DIST: f32 = 24.0;
+const STARTER_MAX_DIST: f32 = 65.0;
+/// Target cap on drivable vehicles scattered across the island (including the starter).
+const MAX_DRIVABLE_VEHICLES: usize = 100;
+
+/// Picks a natural roadside starter vehicle (preferring a sedan, pickup, or van) and scatters
+/// drivable vehicles across towns, road shoulders, and parking areas all over the island.
 fn park(mut commands: Commands, arena: Res<ArenaRes>, kit: Res<VehicleKit>) {
     if !crate::map::is_on() {
         return;
     }
     let start = crate::map::start(&arena.0);
+    let mut car_spots = crate::map_visuals::car_spots();
     let mut spots: Vec<(usize, Vehicle)> = Vec::new();
-    for index in 0..SPECS.len() {
-        let (row, column) = (index / 5, index % 5);
-        let want = start + Ground::new(column as f32 * 4.0 - 8.0, -10.0 - row as f32 * 9.0);
-        let found = (0..200)
-            .map(|n| {
-                let (ring, k) = (n / 8, n % 8);
-                let a = k as f32 * std::f32::consts::FRAC_PI_4;
-                Vehicle::parked(want + Ground::new(a.cos(), a.sin()) * ring as f32, 0.0)
-            })
-            .find(|v| {
-                fits(&arena.0, &SPECS[index], v)
-                    && spots.iter().all(|(_, other)| other.position.distance(v.position) > 3.0)
-            });
-        if let Some(v) = found {
-            spots.push((index, v));
-        }
-    }
-    for (n, (at, yaw)) in crate::map_visuals::car_spots().into_iter().enumerate().step_by(5) {
-        let index = n / 5 % SPECS.len();
+
+    // Place one natural roadside starter vehicle on the nearest valid shoulder 24–65 m from spawn.
+    let starter_index = SPECS
+        .iter()
+        .position(|s| s.name == "Sedan")
+        .or_else(|| SPECS.iter().position(|s| matches!(s.class, Class::Pickup | Class::Van)))
+        .unwrap_or(0);
+    let mut nearby: Vec<(Ground, f32)> = car_spots
+        .iter()
+        .copied()
+        .filter(|(at, _)| (STARTER_MIN_DIST..=STARTER_MAX_DIST).contains(&at.distance(start)))
+        .collect();
+    nearby.sort_by(|(a, _), (b, _)| a.distance(start).total_cmp(&b.distance(start)));
+    for (at, yaw) in nearby {
         let beside = [3.4, -3.4].into_iter().map(|side| Vehicle::parked(at + right(yaw) * side, yaw));
-        if let Some(v) = beside.into_iter().find(|v| fits(&arena.0, &SPECS[index], v)) {
-            spots.push((index, v));
+        if let Some(v) = beside.into_iter().find(|v| {
+            v.position.distance(start) >= SPAWN_CLEAR_RADIUS
+                && fits(&arena.0, &SPECS[starter_index], v)
+        }) {
+            spots.push((starter_index, v));
+            break;
         }
     }
+
+    // Deterministically shuffle all map car spots and scatter vehicles round-robin across specs.
+    let mut rng = zs_core::Rng::new(0xCA55_EA75);
+    for i in (1..car_spots.len()).rev() {
+        let j = (rng.next_u32() as usize) % (i + 1);
+        car_spots.swap(i, j);
+    }
+    let mut next_spec = if spots.is_empty() { 0 } else { (starter_index + 1) % SPECS.len() };
+    for (at, yaw) in car_spots {
+        if spots.len() >= MAX_DRIVABLE_VEHICLES {
+            break;
+        }
+        let spec = &SPECS[next_spec];
+        let beside = [3.4, -3.4].into_iter().map(|side| Vehicle::parked(at + right(yaw) * side, yaw));
+        if let Some(v) = beside.into_iter().find(|v| {
+            v.position.distance(start) >= SPAWN_CLEAR_RADIUS
+                && fits(&arena.0, spec, v)
+                && spots
+                    .iter()
+                    .all(|(_, other)| other.position.distance(v.position) >= MIN_VEHICLE_GAP)
+        }) {
+            spots.push((next_spec, v));
+            next_spec = (next_spec + 1) % SPECS.len();
+        }
+    }
+
     for (index, mut state) in spots {
         let spec = &SPECS[index];
         state.settle(spec, &arena.0);

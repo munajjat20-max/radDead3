@@ -296,7 +296,7 @@ pub struct Zombie {
 
 fn pick_chase_role(kind: Archetype, roll: f32) -> ChaseRole {
     match kind {
-        Archetype::Sprinter | Archetype::Stalker => {
+        Archetype::Sprinter | Archetype::Stalker | Archetype::Leaper => {
             if roll < 0.45 {
                 ChaseRole::Intercept
             } else if roll < 0.65 {
@@ -307,13 +307,46 @@ fn pick_chase_role(kind: Archetype, roll: f32) -> ChaseRole {
                 ChaseRole::Direct
             }
         }
-        Archetype::Brute | Archetype::Hazmat => {
+        Archetype::Spider => {
+            if roll < 0.35 {
+                ChaseRole::FlankLeft
+            } else if roll < 0.70 {
+                ChaseRole::FlankRight
+            } else if roll < 0.90 {
+                ChaseRole::Intercept
+            } else {
+                ChaseRole::Direct
+            }
+        }
+        Archetype::Brute | Archetype::Hazmat | Archetype::Juggernaut | Archetype::Knuckle => {
             if roll < 0.75 {
                 ChaseRole::Direct
             } else if roll < 0.875 {
                 ChaseRole::FlankLeft
             } else {
                 ChaseRole::FlankRight
+            }
+        }
+        Archetype::Cinder => {
+            if roll < 0.55 {
+                ChaseRole::Direct
+            } else if roll < 0.75 {
+                ChaseRole::FlankLeft
+            } else if roll < 0.95 {
+                ChaseRole::FlankRight
+            } else {
+                ChaseRole::Intercept
+            }
+        }
+        Archetype::Maw => {
+            if roll < 0.45 {
+                ChaseRole::Direct
+            } else if roll < 0.60 {
+                ChaseRole::FlankLeft
+            } else if roll < 0.75 {
+                ChaseRole::FlankRight
+            } else {
+                ChaseRole::Intercept
             }
         }
         _ => {
@@ -332,8 +365,15 @@ fn pick_chase_role(kind: Archetype, roll: f32) -> ChaseRole {
 
 fn reaction_interval_for(kind: Archetype, roll: f32) -> f32 {
     let (lo, hi) = match kind {
-        Archetype::Sprinter | Archetype::Stalker => (0.06, 0.13),
-        Archetype::Brute | Archetype::Hazmat | Archetype::Limper => (0.16, 0.28),
+        Archetype::Sprinter | Archetype::Stalker | Archetype::Spider | Archetype::Leaper => {
+            (0.06, 0.13)
+        }
+        Archetype::Brute
+        | Archetype::Hazmat
+        | Archetype::Limper
+        | Archetype::Juggernaut
+        | Archetype::Knuckle => (0.16, 0.28),
+        Archetype::Cinder | Archetype::Maw => (0.10, 0.20),
         _ => (0.10, 0.22),
     };
     lo + (hi - lo) * roll
@@ -810,7 +850,11 @@ impl Zombie {
     }
 
     fn body_height(&self) -> f32 {
-        if self.kind == Archetype::Crawler { 0.6 } else { 1.85 * self.size }
+        match self.kind {
+            Archetype::Crawler => 0.6,
+            Archetype::Spider => 0.95 * self.size,
+            _ => 1.85 * self.size,
+        }
     }
 
     fn settle_feet(&mut self, arena: &Arena, radius: f32, dt: f32) {
@@ -1015,7 +1059,17 @@ impl Zombie {
         } else {
             1.0
         };
-        let chase_speed = config.chase_speed * surge * lunge;
+        // Leapers bound forward in periodic bursts when closing from mid-range.
+        let bound = if self.kind == Archetype::Leaper && sees && (4.0..=11.0).contains(&dist) {
+            if (self.chase_time * 1.4 + self.sway_phase).sin() > 0.25 {
+                1.45
+            } else {
+                0.88
+            }
+        } else {
+            1.0
+        };
+        let chase_speed = config.chase_speed * surge * lunge * bound;
 
         self.walk_to_inner(tactical, target_feet, chase_speed, true, config, arena, nav, dt);
         if !sees && (self.arrived_at(raw_target) || self.since_seen > LOSE_TRAIL_AFTER) {
@@ -1232,7 +1286,14 @@ impl Zombie {
                 let sway_scale = ((dist_to_target - 3.2) / 5.0).clamp(0.0, 1.0);
                 let sway_amp = match self.kind {
                     Archetype::Walker | Archetype::Limper => 0.20,
-                    Archetype::Sprinter | Archetype::Stalker => 0.12,
+                    Archetype::Sprinter
+                    | Archetype::Stalker
+                    | Archetype::Spider
+                    | Archetype::Leaper => 0.12,
+                    Archetype::Knuckle
+                    | Archetype::Juggernaut
+                    | Archetype::Cinder
+                    | Archetype::Maw => 0.10,
                     _ => 0.10,
                 };
                 let sway = (self.chase_time * self.sway_freq + self.sway_phase).sin()

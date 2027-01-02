@@ -77,17 +77,25 @@ const NAV_CLEARANCE: f32 = 0.45;
 pub fn main() {
     perf::mark("main");
     // map: RADDEAD_MAP puts the whole island under the player instead of the test room.
-    let (arena, nav, interiors, destruction_items) = if map::is_on() {
-        let mut arena = map::island();
-        let (items, extra_solids) = destruction::compute_layout(&arena);
-        arena.extend_solids(extra_solids);
-        let nav = map::nav(&arena, map::start(&arena), NAV_CELL_SIZE, NAV_CLEARANCE);
-        (arena, nav, map::interiors(), items)
-    } else {
-        let arena = house::arena_with_house();
-        let nav = NavGrid::build(&arena, NAV_CELL_SIZE, NAV_CLEARANCE);
-        (arena, nav, house::interiors(), Vec::new())
-    };
+    let (arena, nav, interiors, destruction_items, extra_loot, destruction_summary) =
+        if map::is_on() {
+            let mut arena = map::island();
+            let (items, extra_solids, extra_loot, summary) = destruction::compute_layout(&arena);
+            arena.extend_solids(extra_solids);
+            let nav = map::nav(&arena, map::start(&arena), NAV_CELL_SIZE, NAV_CLEARANCE);
+            (arena, nav, map::interiors(), items, extra_loot, summary)
+        } else {
+            let arena = house::arena_with_house();
+            let nav = NavGrid::build(&arena, NAV_CELL_SIZE, NAV_CLEARANCE);
+            (
+                arena,
+                nav,
+                house::interiors(),
+                Vec::new(),
+                Vec::new(),
+                String::new(),
+            )
+        };
 
     perf::mark("arena and routes");
 
@@ -102,7 +110,11 @@ pub fn main() {
     .insert_resource(ClearColor(Color::srgb(0.03, 0.035, 0.04)))
     .insert_resource(ArenaRes(arena.into()))
     .insert_resource(interiors)
-    .insert_resource(destruction::DestructionWorld { items: destruction_items })
+    .insert_resource(destruction::DestructionWorld {
+        items: destruction_items,
+        summary: destruction_summary,
+    })
+    .insert_resource(loot::ExtraLootAnchors(extra_loot))
     .insert_resource(NavRes(nav.into()))
     .init_resource::<MoveConfigRes>()
     .init_resource::<player::StanceEyes>()

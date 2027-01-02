@@ -64,9 +64,12 @@ pub fn compute_steering(zombies: &[Zombie], _config: &ZombieConfig) -> Vec<Vec2>
         let fwd = forward(z.yaw);
         // Perpendicular left/right direction chosen by this zombie's persistent flank preference.
         let side = Vec2::new(-fwd.y, fwd.x) * z.flank_sign();
-        // Heavy brutes/hazmats resist soft separation and bulldoze down the center.
+        // Heavy brutes/hazmats/juggernauts/knuckles resist soft separation and bulldoze down the center;
+        // spiders stay nimble and yield to flow around crowds.
         let sep_weight = match z.kind() {
             Archetype::Brute | Archetype::Hazmat => 0.25,
+            Archetype::Juggernaut | Archetype::Knuckle => 0.20,
+            Archetype::Spider => 1.0,
             _ => 1.0,
         };
         let (cx, cy) = hash_cell(z.position);

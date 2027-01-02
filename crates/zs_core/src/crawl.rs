@@ -51,31 +51,73 @@ const CHEST_UP_HIGH: f32 = 0.270;
 const CHEST_DEAD: f32 = 0.125;
 const STUMP_UP: f32 = 0.095;
 /// How many distinct crawling animation styles exist (rolled from `CrawlBody::seed`).
-pub const CRAWL_STYLES: usize = 10;
+pub const CRAWL_STYLES: usize = 20;
 
-/// Per-crawler style variation: reach, hand width, lift arc, and chest carriage bias.
-#[derive(Debug, Clone, Copy)]
+/// Per-crawler style variation: biomechanical shaping for reach, stance, lift arc,
+/// torso carriage/rock, cadence, left/right arm dominance, head thrash, pull surge, and elbow flare.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CrawlStyle {
     pub reach_scale: f32,
     pub width_scale: f32,
     pub lift_scale: f32,
     pub chest_bias: f32,
+    /// Torso roll intensity per reach (0.55..1.75).
+    pub roll_scale: f32,
+    /// Swing duration multiplier (0.75..1.35, clamped safely).
+    pub cadence_scale: f32,
+    /// Asymmetric left/right reach bias (-0.12..0.12; positive favors left arm).
+    pub arm_asym: f32,
+    /// Head thrash intensity vs fixed predator stare (0.5..1.9).
+    pub head_sway: f32,
+    /// Forward lurch punch multiplier on hand plant (0.55..1.45).
+    pub surge_scale: f32,
+    /// Wide crab-elbow flare vs tucked narrow haul (0.6..1.35).
+    pub elbow_flare: f32,
 }
 
-/// Ten distinct crawling styles: steady haul, wide-elbow drag, frantic short scramble,
-/// long lunge-pull, belly-flat slither, high-chest stalk, uneven wounded pull, low-drag,
-/// brisk claw-reach, and heavy lurch.
+/// Twenty distinct crawling styles covering steady hauls, injured asymmetric drags,
+/// frantic scrambles, low belly-slithers, high-chest stalks, wide crab hauls, and exhausted drags.
 pub const CRAWL_STYLE_TABLE: [CrawlStyle; CRAWL_STYLES] = [
-    CrawlStyle { reach_scale: 1.00, width_scale: 1.00, lift_scale: 1.00, chest_bias: 0.000 },
-    CrawlStyle { reach_scale: 0.96, width_scale: 1.12, lift_scale: 0.90, chest_bias: -0.008 },
-    CrawlStyle { reach_scale: 0.91, width_scale: 0.96, lift_scale: 1.12, chest_bias: 0.010 },
-    CrawlStyle { reach_scale: 1.04, width_scale: 0.94, lift_scale: 1.06, chest_bias: 0.007 },
-    CrawlStyle { reach_scale: 0.98, width_scale: 1.08, lift_scale: 0.84, chest_bias: -0.012 },
-    CrawlStyle { reach_scale: 1.02, width_scale: 0.92, lift_scale: 1.08, chest_bias: 0.012 },
-    CrawlStyle { reach_scale: 0.94, width_scale: 1.10, lift_scale: 0.94, chest_bias: -0.006 },
-    CrawlStyle { reach_scale: 0.92, width_scale: 1.04, lift_scale: 0.88, chest_bias: -0.010 },
-    CrawlStyle { reach_scale: 1.03, width_scale: 1.05, lift_scale: 1.14, chest_bias: 0.011 },
-    CrawlStyle { reach_scale: 0.97, width_scale: 1.09, lift_scale: 0.92, chest_bias: 0.004 },
+    // 0: Steady haul
+    CrawlStyle { reach_scale: 1.00, width_scale: 1.00, lift_scale: 1.00, chest_bias:  0.000, roll_scale: 1.00, cadence_scale: 1.00, arm_asym:  0.00, head_sway: 1.00, surge_scale: 1.00, elbow_flare: 1.00 },
+    // 1: Wide-elbow drag
+    CrawlStyle { reach_scale: 0.96, width_scale: 1.12, lift_scale: 0.90, chest_bias: -0.008, roll_scale: 1.10, cadence_scale: 1.06, arm_asym:  0.00, head_sway: 0.90, surge_scale: 0.92, elbow_flare: 1.18 },
+    // 2: Frantic short scramble
+    CrawlStyle { reach_scale: 0.91, width_scale: 0.96, lift_scale: 1.12, chest_bias:  0.010, roll_scale: 1.25, cadence_scale: 0.84, arm_asym:  0.02, head_sway: 1.45, surge_scale: 1.12, elbow_flare: 0.94 },
+    // 3: Long lunge-pull
+    CrawlStyle { reach_scale: 1.04, width_scale: 0.94, lift_scale: 1.06, chest_bias:  0.007, roll_scale: 0.92, cadence_scale: 1.08, arm_asym:  0.00, head_sway: 0.80, surge_scale: 1.22, elbow_flare: 0.88 },
+    // 4: Belly-flat slither
+    CrawlStyle { reach_scale: 0.98, width_scale: 1.08, lift_scale: 0.84, chest_bias: -0.012, roll_scale: 0.78, cadence_scale: 1.10, arm_asym: -0.02, head_sway: 0.72, surge_scale: 0.82, elbow_flare: 1.15 },
+    // 5: High-chest stalk
+    CrawlStyle { reach_scale: 1.02, width_scale: 0.92, lift_scale: 1.08, chest_bias:  0.012, roll_scale: 0.85, cadence_scale: 1.12, arm_asym:  0.00, head_sway: 0.65, surge_scale: 1.05, elbow_flare: 0.85 },
+    // 6: Uneven wounded pull
+    CrawlStyle { reach_scale: 0.94, width_scale: 1.10, lift_scale: 0.94, chest_bias: -0.006, roll_scale: 1.38, cadence_scale: 1.04, arm_asym:  0.06, head_sway: 1.15, surge_scale: 0.95, elbow_flare: 1.08 },
+    // 7: Low-drag
+    CrawlStyle { reach_scale: 0.92, width_scale: 1.04, lift_scale: 0.88, chest_bias: -0.010, roll_scale: 0.88, cadence_scale: 1.18, arm_asym: -0.04, head_sway: 0.78, surge_scale: 0.76, elbow_flare: 1.06 },
+    // 8: Brisk claw-reach
+    CrawlStyle { reach_scale: 1.03, width_scale: 1.05, lift_scale: 1.14, chest_bias:  0.011, roll_scale: 1.18, cadence_scale: 0.88, arm_asym:  0.00, head_sway: 1.30, surge_scale: 1.18, elbow_flare: 1.04 },
+    // 9: Heavy lurch
+    CrawlStyle { reach_scale: 0.97, width_scale: 1.09, lift_scale: 0.92, chest_bias:  0.004, roll_scale: 1.32, cadence_scale: 1.14, arm_asym:  0.03, head_sway: 0.92, surge_scale: 1.30, elbow_flare: 1.12 },
+    // 10: Left-arm dominant injured drag
+    CrawlStyle { reach_scale: 0.95, width_scale: 1.06, lift_scale: 0.96, chest_bias: -0.004, roll_scale: 1.58, cadence_scale: 1.08, arm_asym:  0.10, head_sway: 1.18, surge_scale: 1.08, elbow_flare: 1.14 },
+    // 11: Right-arm dominant injured drag
+    CrawlStyle { reach_scale: 0.95, width_scale: 1.06, lift_scale: 0.96, chest_bias: -0.004, roll_scale: 1.58, cadence_scale: 1.08, arm_asym: -0.10, head_sway: 1.18, surge_scale: 1.08, elbow_flare: 1.14 },
+    // 12: Frantic rapid scramble
+    CrawlStyle { reach_scale: 0.87, width_scale: 0.98, lift_scale: 1.16, chest_bias:  0.008, roll_scale: 1.42, cadence_scale: 0.78, arm_asym:  0.01, head_sway: 1.72, surge_scale: 1.15, elbow_flare: 0.96 },
+    // 13: Low belly-slither ambush
+    CrawlStyle { reach_scale: 0.99, width_scale: 1.16, lift_scale: 0.76, chest_bias: -0.024, roll_scale: 0.62, cadence_scale: 1.16, arm_asym:  0.00, head_sway: 0.58, surge_scale: 0.78, elbow_flare: 1.28 },
+    // 14: High-chest snarling stalk
+    CrawlStyle { reach_scale: 1.03, width_scale: 0.91, lift_scale: 1.10, chest_bias:  0.026, roll_scale: 0.72, cadence_scale: 1.24, arm_asym:  0.00, head_sway: 0.52, surge_scale: 1.12, elbow_flare: 0.82 },
+    // 15: Wide crab-elbow haul
+    CrawlStyle { reach_scale: 0.96, width_scale: 1.22, lift_scale: 0.98, chest_bias: -0.009, roll_scale: 1.22, cadence_scale: 1.02, arm_asym:  0.00, head_sway: 1.05, surge_scale: 1.32, elbow_flare: 1.32 },
+    // 16: Thrashing desperate lunge
+    CrawlStyle { reach_scale: 1.05, width_scale: 1.04, lift_scale: 1.28, chest_bias:  0.016, roll_scale: 1.48, cadence_scale: 0.85, arm_asym: -0.03, head_sway: 1.85, surge_scale: 1.40, elbow_flare: 1.08 },
+    // 17: Sluggish exhausted drag
+    CrawlStyle { reach_scale: 0.90, width_scale: 1.08, lift_scale: 0.74, chest_bias: -0.016, roll_scale: 0.68, cadence_scale: 1.32, arm_asym:  0.02, head_sway: 0.62, surge_scale: 0.60, elbow_flare: 1.12 },
+    // 18: Convulsive twitch-pull
+    CrawlStyle { reach_scale: 0.88, width_scale: 1.02, lift_scale: 1.18, chest_bias:  0.003, roll_scale: 1.70, cadence_scale: 0.82, arm_asym: -0.09, head_sway: 1.65, surge_scale: 1.26, elbow_flare: 1.02 },
+    // 19: Narrow predator reach
+    CrawlStyle { reach_scale: 1.07, width_scale: 0.85, lift_scale: 1.04, chest_bias:  0.014, roll_scale: 0.82, cadence_scale: 1.05, arm_asym:  0.00, head_sway: 0.56, surge_scale: 1.10, elbow_flare: 0.65 },
 ];
 
 /// How far ahead of the shoulder a hand lands, how far behind that it lets go, and how wide.
@@ -159,6 +201,7 @@ struct Hand {
 pub struct CrawlBody {
     scale: f32,
     seed: u32,
+    style: usize,
     /// The way the body lies, from stump to chest.
     lie: Vec2,
     chest: Spring,
@@ -279,6 +322,7 @@ impl CrawlBody {
         let mut body = Self {
             scale,
             seed: mix,
+            style: (seed as usize) % CRAWL_STYLES,
             lie: ahead,
             chest: Spring { position: floor(position) + CHEST_UP_FLAT * scale, velocity: 0.0 },
             stump: floor(stump) + STUMP_UP * scale,
@@ -322,6 +366,21 @@ impl CrawlBody {
         &self.guts
     }
 
+    /// Which style index in [`CRAWL_STYLE_TABLE`] this crawler uses.
+    pub fn style_index(&self) -> usize {
+        self.style
+    }
+
+    /// This crawler's biomechanical style entry.
+    pub fn style(&self) -> CrawlStyle {
+        CRAWL_STYLE_TABLE[self.style_index()]
+    }
+
+    /// Accumulated animation age in seconds, useful for secondary motion such as trailing legs.
+    pub fn age(&self) -> f32 {
+        self.age
+    }
+
     /// Whether a grabbing hand has hold of `leg`.
     pub fn has_hold_of(&self, leg: Vec3) -> bool {
         self.hands
@@ -362,7 +421,7 @@ impl CrawlBody {
         let stump_at = chest_at - self.lie * trail;
 
         // Heights, eased so a step in the floor does not jolt it. A dead one drops with a bounce.
-        let style = CRAWL_STYLE_TABLE[(self.seed as usize) % CRAWL_STYLES];
+        let style = self.style();
         let bias = if input.grab.is_some() { 0.0 } else { style.chest_bias };
         let chest_base = (if input.carriage == Carriage::Upright { CHEST_UP_HIGH } else { CHEST_UP_FLAT }
             + bias)
@@ -378,7 +437,9 @@ impl CrawlBody {
         // Rolls off the reaching arm; a dead one slumps the way it was pushed.
         let lean = match input.dead {
             Some(push) => 0.55 * if push.dot(left) + 0.01 * sign((self.seed & 1) as usize) >= 0.0 { 1.0 } else { -1.0 },
-            None => (0..2).map(|i| if self.hands[i].hold == Hold::Planted { 0.0 } else { -0.16 * sign(i) }).sum(),
+            None => (0..2)
+                .map(|i| if self.hands[i].hold == Hold::Planted { 0.0 } else { -0.16 * style.roll_scale * sign(i) })
+                .sum(),
         };
         self.roll.update(lean, 60.0, 11.0, dt);
         self.crane.update(1.0 - 1.35 * limp, 90.0, 13.0, dt);
@@ -390,14 +451,14 @@ impl CrawlBody {
         let roll = Quat::from_axis_angle(along, -(self.roll.position + flinch.roll));
         let trunk = roll * aim(Vec3::Y, Vec3::Z, along, -Vec3::Y);
         let arch = Quat::from_rotation_x(-0.05 * (1.0 - limp));
-        let look = (self.age * 0.9).sin() * 0.16 + (self.age * 2.3).sin() * 0.06;
+        let look = ((self.age * 0.9).sin() * 0.16 + (self.age * 2.3).sin() * 0.06) * style.head_sway;
         // Its last twitches.
         let twitch = if limp > 0.0 { (-self.dead_for * 2.2).exp() * (self.dead_for * 23.0).sin() * 0.12 } else { 0.0 };
         let turn_head = look * (1.0 - limp) + (0.7 * limp + twitch) * lean.signum() * limp - bend * 0.5;
         let crane = 0.52 * self.crane.position + flinch.snap + 0.15 * rear;
         let neck = Quat::from_rotation_x(-crane) * Quat::from_rotation_y(turn_head * 0.4);
         let head = Quat::from_rotation_x(-crane) * Quat::from_rotation_y(turn_head * 0.6 + flinch.whip)
-            * Quat::from_rotation_z(0.12 * (self.age * 0.7).cos() * (1.0 - limp));
+            * Quat::from_rotation_z(0.12 * style.head_sway * (self.age * 0.7).cos() * (1.0 - limp));
         let chest_turn = trunk * arch * arch * arch;
         let chest = hips
             + trunk * (HIPS_TO_SPINE * k)
@@ -415,8 +476,12 @@ impl CrawlBody {
             let hand = &mut self.hands[i];
             let tip = hand.turn * (fingertip(s) * k);
             // The elbow stands out to the side, back and a little up: a way the arm itself never
-            // points, or the elbow would flip over.
-            let pole = flat(left) * (s * 0.8) + Vec3::Y * 0.45 - flat(ahead) * 0.8;
+            // points, or the elbow would flip over. Higher `elbow_flare` spreads wide and low;
+            // keep lateral clearance so low-flare styles do not hit the forward-down grab singularity.
+            let flare = style.elbow_flare.clamp(0.6, 1.35);
+            let pole = flat(left) * (s * 0.8 * flare.max(1.0))
+                + Vec3::Y * (0.45 / flare.sqrt())
+                - flat(ahead) * (0.8 * flare.min(1.0));
             let mut wrist = hand.tip - tip;
             let (upper, lower) = (UPPER_ARM.length() * k, FOREARM.length() * k);
             // A free arm slows as it straightens; its elbow would snap otherwise.
@@ -487,8 +552,9 @@ impl CrawlBody {
         let other_holds = self.hands[1 - i].hold == Hold::Planted;
         let alive = input.dead.is_none();
         // Each crawler has its own stride, so no two keep time.
-        let style = CRAWL_STYLE_TABLE[(self.seed as usize) % CRAWL_STYLES];
-        let stride = (REACH_AHEAD - 0.07 * (self.seed >> 24) as f32 / 255.0) * style.reach_scale;
+        let style = self.style();
+        let base_stride = (REACH_AHEAD - 0.07 * (self.seed >> 24) as f32 / 255.0) * style.reach_scale;
+        let stride = (base_stride * (1.0 + style.arm_asym * s)).clamp(0.32, 0.56);
 
         // Its turn to go for the leg?
         let grab = input.grab.filter(|(time, _)| {
@@ -512,7 +578,8 @@ impl CrawlBody {
             let spent = along < LET_GO || !(-0.12..0.34).contains(&wide);
             if straight > STRETCH || (alive && other_holds && spent && speed > STILL) {
                 // Quicker hands at a chase, slow and heavy ones when it is only wandering.
-                self.lift(i, (0.24 / speed.max(0.01)).clamp(0.34, 0.8));
+                let cadence = style.cadence_scale.clamp(0.75, 1.35);
+                self.lift(i, (0.24 / speed.max(0.01) * cadence).clamp(0.28, 1.05));
             }
         }
 
@@ -545,7 +612,7 @@ impl CrawlBody {
                     hand.hold = Hold::Planted;
                     if alive && speed > STILL {
                         // The haul: the chest is flung forward, then sinks back before the next.
-                        self.surge.velocity += 0.9 * (speed / 0.6).clamp(0.4, 1.2);
+                        self.surge.velocity += 0.9 * style.surge_scale * (speed / 0.6).clamp(0.4, 1.2);
                     }
                 }
             }
@@ -823,7 +890,7 @@ mod tests {
 
     #[test]
     fn nothing_jumps_from_crawling_to_grabbing_to_being_shot_to_death() {
-        for seed in 1..12 {
+        for seed in 0..(CRAWL_STYLES as u32) {
             let mut body = CrawlBody::new(Vec2::ZERO, 0.0, 1.0, seed, &level);
             let mut last = *body.pose();
             let mut worst = (0.0_f32, "");
@@ -948,6 +1015,101 @@ mod tests {
             }
             println!("{name}: lowest while moving {:.1} mm over the floor", lowest * 1e3);
             assert!(lowest >= 0.0, "{name}: {lowest}");
+        }
+    }
+
+    #[test]
+    fn all_twenty_crawl_styles_keep_hands_planted_and_distinct() {
+        assert_eq!(CRAWL_STYLES, 20);
+        let mut seen = [false; CRAWL_STYLES];
+        let mut chest_heights = [0.0_f32; CRAWL_STYLES];
+        let mut max_rolls = [0.0_f32; CRAWL_STYLES];
+        let mut left_right_gap = [0.0_f32; CRAWL_STYLES];
+
+        for (name, floor) in [("flat", level as fn(Vec2) -> f32), ("slope", hill)] {
+            for seed in 0..(CRAWL_STYLES as u32) {
+                let mut body = CrawlBody::new(Vec2::ZERO, 0.0, 1.0, seed, &floor);
+                let idx = body.style_index();
+                seen[idx] = true;
+                let mut held: [Option<Vec3>; 2] = [None; 2];
+                let (mut worst_slide, mut worst_gap, mut holds) = (0.0_f32, 0.0_f32, 0);
+                let (mut sum_chest, mut frames) = (0.0_f32, 0usize);
+                let mut peak_roll = 0.0_f32;
+                let mut reach_sum = [0.0_f32; 2];
+                let mut reach_n = [0usize; 2];
+                let mut was = body.planted();
+                let _ = crawl(&mut body, (Vec2::ZERO, 0.0), (CHASE, 0.0, 8.0), floor, |body, input| {
+                    let now = body.planted();
+                    assert!(now[0] || now[1], "{name} style {idx}: neither hand planted");
+                    for hand in 0..2 {
+                        if !now[hand] {
+                            held[hand] = None;
+                            was[hand] = false;
+                            continue;
+                        }
+                        let tip = through_bones(body, input, &floor, hand);
+                        assert!(
+                            tip.distance(body.fingertips()[hand]) < 1e-3,
+                            "{name} style {idx}: bone tip mismatch"
+                        );
+                        if !was[hand] {
+                            let along = ground(tip - Vec3::new(input.position.x, 0.0, input.position.y))
+                                .dot(forward(input.yaw));
+                            reach_sum[hand] += along;
+                            reach_n[hand] += 1;
+                        }
+                        was[hand] = true;
+                        let start = *held[hand].get_or_insert_with(|| {
+                            holds += 1;
+                            tip
+                        });
+                        worst_slide = worst_slide.max(tip.distance(start));
+                        worst_gap = worst_gap.max((tip.y - floor(ground(tip))).abs());
+                    }
+                    sum_chest += body.chest.position - floor(input.position);
+                    peak_roll = peak_roll.max(body.roll.position.abs());
+                    frames += 1;
+                });
+                assert!(holds >= 8, "{name} style {idx}: too few holds ({holds})");
+                assert!(worst_slide <= 0.02, "{name} style {idx}: slid {worst_slide}");
+                assert!(worst_gap <= 0.02, "{name} style {idx}: gap {worst_gap}");
+                if name == "flat" {
+                    chest_heights[idx] = sum_chest / frames as f32;
+                    max_rolls[idx] = peak_roll;
+                    if reach_n[0] > 0 && reach_n[1] > 0 {
+                        left_right_gap[idx] = (reach_sum[0] / reach_n[0] as f32) - (reach_sum[1] / reach_n[1] as f32);
+                    }
+                }
+            }
+        }
+
+        assert!(seen.iter().all(|&s| s), "every one of the 20 crawl styles must be reachable");
+        // High-chest stalk (14) rides noticeably higher than low belly-slither ambush (13).
+        assert!(
+            chest_heights[14] - chest_heights[13] > 0.04,
+            "expected style 14 chest higher than style 13: {} vs {}",
+            chest_heights[14],
+            chest_heights[13]
+        );
+        // Convulsive twitch-pull (18) rolls noticeably harder than low belly-slither ambush (13).
+        assert!(
+            max_rolls[18] > max_rolls[13] * 1.6,
+            "expected style 18 roll > 1.6x style 13: {} vs {}",
+            max_rolls[18],
+            max_rolls[13]
+        );
+        // Left-arm dominant (10) and right-arm dominant (11) show opposite reach asymmetry.
+        assert!(
+            left_right_gap[10] > 0.02 && left_right_gap[11] < -0.02,
+            "expected opposite arm asymmetry for 10/11: {} vs {}",
+            left_right_gap[10],
+            left_right_gap[11]
+        );
+        // Distinct style signatures across the full 20-entry table.
+        for a in 0..CRAWL_STYLES {
+            for b in (a + 1)..CRAWL_STYLES {
+                assert_ne!(CRAWL_STYLE_TABLE[a], CRAWL_STYLE_TABLE[b], "duplicate style {a} and {b}");
+            }
         }
     }
 }

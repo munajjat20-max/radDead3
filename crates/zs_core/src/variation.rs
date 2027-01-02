@@ -10,17 +10,24 @@ use std::ops::Range;
 use crate::rng::Rng;
 
 /// Every body there is. The numbers are handed out in [`Archetype::bodies`].
-pub const TOTAL_BODIES: usize = 30;
+pub const TOTAL_BODIES: usize = 37;
 
 /// The bodies only one of the special kinds wears.
 pub const BERSERKER_BODY: usize = 22;
 pub const CRAWLER_BODY: usize = 23;
-pub const SCREAMER_BODY: usize = 24;
-pub const BLOATER_BODY: usize = 25;
-pub const RIOT_BODY: usize = 26;
-pub const STALKER_BODY: usize = 27;
-pub const SPITTER_BODY: usize = 28;
-pub const HAZMAT_BODY: usize = 29;
+pub const CRAWLER_ONELEG_BODY: usize = 24;
+pub const SCREAMER_BODY: usize = 25;
+pub const BLOATER_BODY: usize = 26;
+pub const RIOT_BODY: usize = 27;
+pub const STALKER_BODY: usize = 28;
+pub const SPITTER_BODY: usize = 29;
+pub const HAZMAT_BODY: usize = 30;
+pub const SPIDER_BODY: usize = 31;
+pub const KNUCKLE_BODY: usize = 32;
+pub const LEAPER_BODY: usize = 33;
+pub const JUGGERNAUT_BODY: usize = 34;
+pub const CINDER_BODY: usize = 35;
+pub const MAW_BODY: usize = 36;
 
 /// Share of spawned zombies that stand and move upright instead of hunched.
 pub const UPRIGHT_SHARE: f32 = 0.5;
@@ -39,7 +46,7 @@ pub enum Carriage {
 pub fn is_female(body: usize) -> bool {
     matches!(
         body,
-        4 | 5 | 6 | 7 | 10 | 11 | 14 | 15 | 18 | 21 | SCREAMER_BODY | SPITTER_BODY
+        4 | 5 | 6 | 7 | 10 | 11 | 14 | 15 | 18 | 21 | SCREAMER_BODY | SPITTER_BODY | LEAPER_BODY
     )
 }
 
@@ -74,11 +81,23 @@ pub enum Archetype {
     Spitter,
     /// Torn yellow biohazard suit & respirator: tougher torso and gas resistance.
     Hazmat,
+    /// Four-legged spider crawler: nimble, low-profile flanker.
+    Spider,
+    /// Giant-hand knuckle walker with intact legs: heavy, wide-sweeping bruiser.
+    Knuckle,
+    /// Spring-legged pouncer: fast bounding surges to close distance.
+    Leaper,
+    /// Scrap-armored industrial tank: heavily plated head and torso.
+    Juggernaut,
+    /// Charred ember-fissured infected: aggressive and volatile.
+    Cinder,
+    /// Unhinged split-jaw tendril horror: long reach and vicious bite.
+    Maw,
 }
 
 impl Archetype {
     /// All kinds, for picking one at random.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 19] = [
         Self::Walker,
         Self::Brute,
         Self::Sprinter,
@@ -92,18 +111,32 @@ impl Archetype {
         Self::Stalker,
         Self::Spitter,
         Self::Hazmat,
+        Self::Spider,
+        Self::Knuckle,
+        Self::Leaper,
+        Self::Juggernaut,
+        Self::Cinder,
+        Self::Maw,
     ];
 
     /// How many of every hundred zombies are this kind.
     pub fn share(self) -> u32 {
         match self {
-            Self::Walker => 30,
-            Self::Limper | Self::Sprinter => 14,
-            Self::Crawler => 11,
-            Self::Listener | Self::Brute => 8,
+            Self::Walker => 26,
+            Self::Sprinter => 12,
+            Self::Limper => 11,
+            Self::Crawler => 9,
+            Self::Listener | Self::Brute => 7,
             Self::Berserker => 3,
-            Self::Screamer | Self::Bloater | Self::Stalker | Self::Spitter => 2,
-            Self::Riot | Self::Hazmat => 2,
+            Self::Screamer
+            | Self::Bloater
+            | Self::Riot
+            | Self::Stalker
+            | Self::Spitter
+            | Self::Hazmat => 2,
+            Self::Spider | Self::Knuckle => 3,
+            Self::Leaper | Self::Juggernaut | Self::Cinder => 2,
+            Self::Maw => 1,
         }
     }
 
@@ -135,13 +168,19 @@ impl Archetype {
             Self::Listener => 16..19,
             Self::Brute => 19..22,
             Self::Berserker => BERSERKER_BODY..BERSERKER_BODY + 1,
-            Self::Crawler => CRAWLER_BODY..CRAWLER_BODY + 1,
+            Self::Crawler => CRAWLER_BODY..CRAWLER_ONELEG_BODY + 1,
             Self::Screamer => SCREAMER_BODY..SCREAMER_BODY + 1,
             Self::Bloater => BLOATER_BODY..BLOATER_BODY + 1,
             Self::Riot => RIOT_BODY..RIOT_BODY + 1,
             Self::Stalker => STALKER_BODY..STALKER_BODY + 1,
             Self::Spitter => SPITTER_BODY..SPITTER_BODY + 1,
             Self::Hazmat => HAZMAT_BODY..HAZMAT_BODY + 1,
+            Self::Spider => SPIDER_BODY..SPIDER_BODY + 1,
+            Self::Knuckle => KNUCKLE_BODY..KNUCKLE_BODY + 1,
+            Self::Leaper => LEAPER_BODY..LEAPER_BODY + 1,
+            Self::Juggernaut => JUGGERNAUT_BODY..JUGGERNAUT_BODY + 1,
+            Self::Cinder => CINDER_BODY..CINDER_BODY + 1,
+            Self::Maw => MAW_BODY..MAW_BODY + 1,
         }
     }
 
@@ -149,6 +188,7 @@ impl Archetype {
     pub fn max_water_depth(self) -> f32 {
         match self {
             Self::Crawler => 0.3,
+            Self::Spider => 0.35,
             _ => 0.9,
         }
     }
@@ -158,8 +198,12 @@ impl Archetype {
         match self {
             Self::Crawler => 0.6,
             Self::Screamer | Self::Spitter => 0.45,
-            Self::Stalker => 0.7,
-            Self::Hazmat => 1.35,
+            Self::Stalker | Self::Spider => 0.70,
+            Self::Leaper => 0.75,
+            Self::Cinder => 0.95,
+            Self::Maw => 1.15,
+            Self::Hazmat | Self::Knuckle => 1.35,
+            Self::Juggernaut => 2.10,
             _ => 1.0,
         }
     }
@@ -168,6 +212,9 @@ impl Archetype {
     pub fn reach(self) -> f32 {
         match self {
             Self::Crawler => 0.55,
+            Self::Spider => 0.75,
+            Self::Knuckle | Self::Leaper => 1.15,
+            Self::Maw => 1.30,
             _ => 1.0,
         }
     }
@@ -188,6 +235,12 @@ impl Archetype {
             Self::Stalker => (0.72, 1.45, 0.96),
             Self::Spitter => (0.85, 0.82, 0.98),
             Self::Hazmat => (1.45, 0.88, 1.03),
+            Self::Spider => (0.65, 1.35, 0.96),
+            Self::Knuckle => (1.85, 0.92, 1.06),
+            Self::Leaper => (0.80, 1.48, 0.97),
+            Self::Juggernaut => (2.80, 0.72, 1.12),
+            Self::Cinder => (0.95, 1.18, 1.00),
+            Self::Maw => (1.15, 0.96, 1.05),
         }
     }
 
@@ -197,6 +250,12 @@ impl Archetype {
             Self::Berserker => 1.4,
             Self::Spitter => 1.25,
             Self::Stalker => 1.15,
+            Self::Spider => 0.85,
+            Self::Knuckle => 1.55,
+            Self::Leaper => 1.10,
+            Self::Juggernaut => 1.60,
+            Self::Cinder => 1.30,
+            Self::Maw => 1.35,
             Self::Crawler | Self::Screamer => 0.6,
             _ => 1.0,
         }
@@ -258,7 +317,12 @@ impl Variant {
         let body = bodies.start + (rng.next_u32() as usize) % bodies.len();
         let limp = match archetype {
             Archetype::Limper => 0.6 + unit(rng) * 0.4,
-            Archetype::Berserker | Archetype::Crawler | Archetype::Riot => 0.0,
+            Archetype::Berserker
+            | Archetype::Crawler
+            | Archetype::Riot
+            | Archetype::Spider
+            | Archetype::Knuckle
+            | Archetype::Juggernaut => 0.0,
             _ => (unit(rng) - 0.75).max(0.0) * 1.2,
         };
         let scale = scale * spread(rng, 0.05);
@@ -355,8 +419,8 @@ mod tests {
         let mut rng = Rng::new(9);
         let mut bodies = [false; TOTAL_BODIES];
         let mut kinds = Vec::new();
-        // Enough for the rarest: one in a hundred is a riot zombie.
-        for _ in 0..3000 {
+        // Enough for the rarest: one in a hundred is a maw zombie.
+        for _ in 0..8000 {
             let v = Variant::roll_any(&mut rng);
             bodies[v.body] = true;
             if !kinds.contains(&v.archetype) {
@@ -384,6 +448,7 @@ mod tests {
                 Archetype::Walker => assert_eq!((worn.len(), women), (8, 4)),
                 Archetype::Sprinter | Archetype::Limper => assert_eq!((worn.len(), women), (4, 2), "{kind:?}"),
                 Archetype::Listener | Archetype::Brute => assert_eq!((worn.len(), women), (3, 1), "{kind:?}"),
+                Archetype::Crawler => assert_eq!(worn.len(), 2, "{kind:?}"),
                 _ => assert_eq!(worn.len(), 1, "{kind:?}"),
             }
         }
@@ -439,7 +504,9 @@ mod tests {
         for kind in Archetype::ALL {
             match kind {
                 Archetype::Berserker => {}
-                Archetype::Brute => assert!((size(kind) - berserker).abs() < 0.02, "{}", size(kind)),
+                Archetype::Brute | Archetype::Juggernaut => {
+                    assert!((size(kind) - berserker).abs() < 0.02, "{}", size(kind))
+                }
                 _ => assert!(size(kind) < berserker - 0.02, "{kind:?} {}", size(kind)),
             }
         }
@@ -464,7 +531,11 @@ mod tests {
     #[test]
     fn only_a_crawler_minds_shallow_water() {
         for kind in Archetype::ALL {
-            let deepest = if kind == Archetype::Crawler { 0.3 } else { 0.9 };
+            let deepest = match kind {
+                Archetype::Crawler => 0.3,
+                Archetype::Spider => 0.35,
+                _ => 0.9,
+            };
             assert_eq!(kind.max_water_depth(), deepest);
         }
     }
